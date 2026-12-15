@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <title>AR 공간 페인팅 툴 (MVP)</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        -webkit-tap-highlight-color: transparent;
+      }
+      html,
+      body,
+      #app {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #111318;
+        color: #f5f7fa;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        touch-action: none;
+        user-select: none;
+      }
+      #hud {
+        position: fixed;
+        inset: 0;
+        pointer-events: auto;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 16px;
+        z-index: 10;
+        touch-action: none;
+      }
+      .hud-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        pointer-events: none;
+      }
+      .badge {
+        background: rgba(20, 24, 33, 0.78);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 12px;
+        backdrop-filter: blur(8px);
+      }
+      .hud-center {
+        align-self: center;
+        background: rgba(20, 24, 33, 0.82);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 14px;
+        padding: 10px 16px;
+        font-size: 14px;
+        text-align: center;
+        max-width: 92%;
+        pointer-events: none;
+      }
+      .hud-bottom {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        pointer-events: auto;
+      }
+      button {
+        pointer-events: auto;
+        border: none;
+        border-radius: 14px;
+        padding: 13px 18px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        color: #0e1116;
+        background: #5ce1e6;
+      }
+      button.secondary {
+        color: #f5f7fa;
+        background: rgba(36, 42, 56, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+      }
+      button.danger {
+        color: #fff5f5;
+        background: rgba(190, 52, 68, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+      }
+      button:disabled {
+        opacity: 0.42;
+        cursor: not-allowed;
+      }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://esm.sh/three@0.170.0"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <div id="hud">
+        <div class="hud-top">
+          <span id="version-label" class="badge">v0.2.1 · schema 1</span>
+          <span id="mode-label" class="badge">대기 중</span>
+        </div>
+        <div id="status-message" class="hud-center">
+          시작 버튼을 눌러 AR 세션 또는 미리보기를 열어 주세요.
+        </div>
+        <div class="hud-bottom">
+          <button id="btn-start-ar" type="button">AR 시작</button>
+          <button id="btn-preview" class="secondary" type="button">미리보기</button>
+          <button id="btn-clear" class="danger" type="button" disabled>전체 지우기</button>
+          <button id="btn-stop" class="secondary" type="button" disabled>종료</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module">
+      import { XRSessionController } from "./src/core/xr-session.js";
+      import { HudController } from "./src/ui/hud.js";
+
+      const containerEl = document.getElementById("app");
+      const hudEl = document.getElementById("hud");
+
+      let controller = null;
+
+      const hud = new HudController({
+        onStartAR: async () => {
+          if (controller) await controller.startAR();
+        },
+        onStartPreview: () => {
+          if (controller) controller.startPreview();
+        },
+        onClear: () => {
+          if (controller) controller.clearStrokes();
+        },
+        onStop: async () => {
+          if (controller) await controller.stop();
+        },
+      });
+
+      controller = new XRSessionController({
+        container: containerEl,
+        overlayRoot: hudEl,
+        onStatusChange: ({ message, mode }) => {
+          hud.setStatus(message, mode);
+        },
+        onStateChange: ({ running, strokeCount }) => {
+          hud.setSessionState({ running, strokeCount });
+        },
+      });
+
+      controller.checkSupport().then(({ arSupported }) => {
+        if (arSupported) {
+          hud.setStatus(
+            "WebXR AR 지원 기기입니다. [AR 시작] 후 바닥을 비추고 드래그해 선을 그려 보세요.",
+            "AR 준비됨"
+          );
+        } else {
+          hud.setStatus(
+            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 먼저 선 긋기를 테스트해 보세요.",
+            "미리보기 가능"
+          );
+        }
+      });
+    </script>
+  </body>
+</html>
