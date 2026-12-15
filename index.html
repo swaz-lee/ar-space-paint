@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-    <title>AR 공간 페인팅 툴 (v0.3.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.4.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -33,6 +33,14 @@
         padding: 14px;
         z-index: 10;
         touch-action: none;
+      }
+      /* 상단 묶음: 배지 + 상태 문구를 위에 붙여 화면 중앙(폰 붓이 그리는 지점)을 비워 둡니다 */
+      .hud-top-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        width: 100%;
+        pointer-events: none;
       }
       .hud-top {
         display: flex;
@@ -67,6 +75,13 @@
         text-align: center;
         max-width: 94%;
       }
+      .hud-bottom-column {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        pointer-events: auto;
+      }
       .mode-bar {
         display: flex;
         flex-wrap: wrap;
@@ -82,12 +97,13 @@
         border-radius: 14px;
         background: rgba(20, 24, 33, 0.88);
         border: 1px solid rgba(255, 255, 255, 0.16);
+        pointer-events: auto;
       }
       .chip-btn {
         pointer-events: auto;
         border: 1px solid transparent;
         border-radius: 10px;
-        padding: 7px 12px;
+        padding: 7px 11px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
@@ -98,13 +114,6 @@
         color: #091017;
         background: #5ce1e6;
         border-color: #9ff3f6;
-      }
-      .hud-bottom-column {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 8px;
-        pointer-events: none;
       }
       .hud-bottom {
         display: flex;
@@ -153,21 +162,24 @@
   <body>
     <div id="app">
       <div id="hud">
-        <div class="hud-top">
-          <span id="version-label" class="badge">v0.3.0 · schema 1</span>
-          <span id="mode-label" class="badge">표면 · 대기 중</span>
-        </div>
+        <div class="hud-top-stack">
+          <div class="hud-top">
+            <span id="version-label" class="badge">v0.4.0 · schema 1</span>
+            <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
+          </div>
 
-        <div class="hud-center-wrap">
-          <div id="status-message" class="hud-center">
-            시작 버튼을 눌러 AR 세션 또는 미리보기를 열어 주세요.
+          <div class="hud-center-wrap">
+            <div id="status-message" class="hud-center">
+              시작 버튼을 눌러 AR 세션 또는 미리보기를 열어 주세요.
+            </div>
           </div>
         </div>
 
         <div class="hud-bottom-column">
           <div class="mode-bar" data-ui-control="true">
             <div class="chip-group" role="group" aria-label="그리기 모드">
-              <button id="btn-mode-surface" class="chip-btn active" type="button">표면</button>
+              <button id="btn-mode-phone-brush" class="chip-btn active" type="button">폰 붓</button>
+              <button id="btn-mode-surface" class="chip-btn" type="button">표면</button>
               <button id="btn-mode-air" class="chip-btn" type="button">공중</button>
             </div>
             <div id="air-distance-group" class="chip-group" role="group" aria-label="공중 거리">
@@ -223,8 +235,14 @@
         onStatusChange: ({ message, mode }) => {
           hud.setStatus(message, mode);
         },
-        onStateChange: ({ running, strokeCount, drawMode, airDistanceMeters }) => {
-          hud.setSessionState({ running, strokeCount, drawMode, airDistanceMeters });
+        onStateChange: ({ running, strokeCount, drawMode, airDistanceMeters, phoneBrushDistanceMeters }) => {
+          hud.setSessionState({
+            running,
+            strokeCount,
+            drawMode,
+            airDistanceMeters,
+            phoneBrushDistanceMeters,
+          });
         },
       });
 
@@ -233,12 +251,13 @@
         strokeCount: 0,
         drawMode: controller.drawMode,
         airDistanceMeters: controller.airDistanceMeters,
+        phoneBrushDistanceMeters: controller.phoneBrushDistanceMeters,
       });
 
       controller.checkSupport().then(({ arSupported }) => {
         if (arSupported) {
           hud.setStatus(
-            "WebXR AR 지원 기기입니다. [AR 시작] 후 표면/공중 모드를 선택해 그려 보세요.",
+            "WebXR AR 지원 기기입니다. [AR 시작] 후 폰을 붓처럼 움직이며 그려 보세요.",
             "AR 준비됨"
           );
         } else {

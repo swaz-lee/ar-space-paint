@@ -1,4 +1,4 @@
-// [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle 및 선 그룹 관리
+// [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터 및 선 그룹 관리
 
 import * as THREE from "three";
 import { XR_CONFIG, HIT_TEST_CONFIG } from "../config.js";
@@ -34,10 +34,10 @@ export class SceneManager {
     canvas.style.touchAction = "none";
     this.container.insertBefore(canvas, this.overlayRoot);
 
-    const ambientLight = new THREE.AmbientLight(0xffffff, 1.1);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.15);
     this.scene.add(ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
     dirLight.position.set(1, 3, 2);
     this.scene.add(dirLight);
 
@@ -60,7 +60,56 @@ export class SceneManager {
     this.reticle.visible = false;
     this.scene.add(this.reticle);
 
+    this.brushTipIndicator = null;
+    this.ensureBrushTipIndicator();
+
     this.previewGrid = null;
+  }
+
+  ensureBrushTipIndicator() {
+    if (this.brushTipIndicator) return this.brushTipIndicator;
+
+    const tipGroup = new THREE.Group();
+    tipGroup.name = "brushTipIndicator";
+
+    const sphereGeo = new THREE.SphereGeometry(HIT_TEST_CONFIG.brushTipSphereRadius, 20, 16);
+    const sphereMat = new THREE.MeshBasicMaterial({
+      color: HIT_TEST_CONFIG.brushTipColor,
+    });
+    const sphereMesh = new THREE.Mesh(sphereGeo, sphereMat);
+    sphereMesh.name = "brushTipSphere";
+    tipGroup.add(sphereMesh);
+
+    const outerRingGeo = new THREE.RingGeometry(
+      HIT_TEST_CONFIG.brushTipRingInnerRadius,
+      HIT_TEST_CONFIG.brushTipRingOuterRadius,
+      32
+    );
+    const outerRingMat = new THREE.MeshBasicMaterial({
+      color: HIT_TEST_CONFIG.brushTipColor,
+      side: THREE.DoubleSide,
+    });
+    const outerRingMesh = new THREE.Mesh(outerRingGeo, outerRingMat);
+    outerRingMesh.name = "brushTipRing";
+    tipGroup.add(outerRingMesh);
+
+    tipGroup.visible = false;
+    this.scene.add(tipGroup);
+    this.brushTipIndicator = tipGroup;
+    return this.brushTipIndicator;
+  }
+
+  setBrushTipPosition(worldPos) {
+    const tip = this.ensureBrushTipIndicator();
+    if (!worldPos) return;
+    tip.position.copy(worldPos);
+    tip.quaternion.copy(this.camera.quaternion);
+    tip.updateMatrix();
+  }
+
+  setBrushTipVisible(visible) {
+    const tip = this.ensureBrushTipIndicator();
+    tip.visible = Boolean(visible);
   }
 
   getCanvas() {
@@ -77,6 +126,7 @@ export class SceneManager {
 
   hideCanvas() {
     this.reticle.visible = false;
+    this.setBrushTipVisible(false);
     this.renderer.domElement.style.display = "none";
   }
 

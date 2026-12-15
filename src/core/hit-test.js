@@ -1,4 +1,4 @@
-// [MODULE] src/core/hit-test.js — WebXR hit-test(position + normal), 표면 잠금 평면 교점 및 공중 구면 좌표 계산
+// [MODULE] src/core/hit-test.js — WebXR hit-test(position + normal), 폰 붓/공중 3D 점 계산 및 표면 잠금 평면 교점 계산
 
 import * as THREE from "three";
 import { DRAW_CONFIG, HIT_TEST_CONFIG } from "../config.js";
@@ -18,7 +18,6 @@ function extractPosePositionAndNormal(pose, outPos, outNormal) {
   const scale = new THREE.Vector3();
   mat.decompose(pos, quat, scale);
 
-  // WebXR hit-test pose의 +Y 축을 표면 법선으로 사용(수평 바닥 기준 (0, 1, 0))
   outNormal.set(0, 1, 0).applyQuaternion(quat).normalize();
   if (outNormal.lengthSq() < 0.0001) {
     outNormal.set(0, 1, 0);
@@ -42,7 +41,7 @@ export class HitTestManager {
     this.raycaster = new THREE.Raycaster();
     this._tempPos = new THREE.Vector3();
     this._tempNormal = new THREE.Vector3();
-    this._tempHit = new THREE.Vector3();
+    this._tempForward = new THREE.Vector3();
   }
 
   async initForSession(session) {
@@ -67,9 +66,10 @@ export class HitTestManager {
   }
 
   lockSurfacePlane(point, normal) {
-    const safeNormal = normal && normal.lengthSq() > 0.0001
-      ? normal.clone().normalize()
-      : new THREE.Vector3(0, 1, 0);
+    const safeNormal =
+      normal && normal.lengthSq() > 0.0001
+        ? normal.clone().normalize()
+        : new THREE.Vector3(0, 1, 0);
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(safeNormal, point);
     this.lockedPlane = plane;
     return plane;
@@ -83,6 +83,35 @@ export class HitTestManager {
     return this.lockedPlane !== null;
   }
 
+  /**
+   * 폰 붓 모드: 카메라 월드 자세(정면 방향 * phoneBrushDistanceMeters)에서 붓끝 3D 좌표 계산
+   */
+  computePhoneBrushPoint(camera, distanceMeters = DRAW_CONFIG.phoneBrushDistanceMeters) {
+    if (!camera) return null;
+    camera.updateMatrixWorld();
+
+    const dist =
+      typeof distanceMeters === "number" && distanceMeters > 0
+        ? distanceMeters
+        : DRAW_CONFIG.phoneBrushDistanceMeters;
+
+    const worldPos = new THREE.Vector3();
+    const forwardDir = new THREE.Vector3();
+    camera.getWorldPosition(worldPos);
+    camera.getWorldDirection(forwardDir);
+
+    if (forwardDir.lengthSq() < 0.0001) {
+      forwardDir.set(0, 0, -1);
+    } else {
+      forwardDir.normalize();
+    }
+
+    return worldPos.addScaledVector(forwardDir, dist);
+  }
+
+  /**
+   * 공중 모드: 카메라 광선 방향으로 airDistanceMeters 만큼 뻗은 3D 구면 좌표 계산
+   */
   computeAirPoint(ndcX, ndcY, camera, airDistanceMeters) {
     if (!camera) return null;
     camera.updateMatrixWorld();
@@ -115,12 +144,6 @@ export class HitTestManager {
     return hitPoint;
   }
 
-  /**
-   * AR 프레임 갱신:
-   * - viewerHitTestSource로 중앙 reticle 정보 반환
-   * - transientInputSource 우선으로 터치 위치의 position + normal 추출
-   * - transient 결과가 없으면 viewerHitTestSource 결과로 대체
-   */
   updateARFrame(frame, refSpace) {
     let reticleHit = null;
     let viewerHitWithNormal = null;
@@ -177,11 +200,6 @@ export class HitTestManager {
     };
   }
 
-  /**
-   * 미리보기 모드용:
-   * - 잠긴 표면 평면이 있으면 해당 평면 교점만 반환
-   * - 새 표면 시작 시 가상 바닥 평면(y = fallbackFloorHeightMeters) 교점 반환
-   */
   hitTestPreviewSurface(ndcX, ndcY, camera, useLockedPlane = false) {
     if (!camera) return null;
     camera.updateMatrixWorld();

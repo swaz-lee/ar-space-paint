@@ -1,5 +1,6 @@
-// [MODULE] src/core/xr-session.js — 세션 관리, 표면 잠금(Surface Lock)/공중 고정 거리(Air) 분기 및 프레임 루프 제어
+// [MODULE] src/core/xr-session.js — 세션 관리, 폰 붓(0.45m)/표면 잠금/공중 고정 거리 분기 및 getBrushTipWorldPoint() 통합
 
+import * as THREE from "three";
 import { XR_CONFIG, DRAW_MODES, DRAW_CONFIG } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -14,8 +15,9 @@ export class XRSessionController {
     this.onStatusChange = onStatusChange || (() => {});
     this.onStateChange = onStateChange || (() => {});
 
-    this.drawMode = DRAW_CONFIG.defaultMode; // 'surface' | 'air'
+    this.drawMode = DRAW_CONFIG.defaultMode; // 'phoneBrush' | 'surface' | 'air'
     this.airDistanceMeters = DRAW_CONFIG.defaultAirDistanceMeters;
+    this.phoneBrushDistanceMeters = DRAW_CONFIG.phoneBrushDistanceMeters;
     this.smoothPoint = smoothPointEMA;
 
     this.sceneManager = new SceneManager(container, overlayRoot);
@@ -36,6 +38,12 @@ export class XRSessionController {
     this._waitingForSurfaceLock = false;
     this._isStrokeActive = false;
     this._latestPointer = null;
+    this._lastARFrame = null;
+
+    this._previewYaw = 0;
+    this._previewPitch = 0.6;
+    this._previewTarget = new THREE.Vector3(0, -1.0, -0.7);
+    this._previewRadius = 3.1;
 
     this.pointerManager = new PointerInputManager({
       overlayTarget: this.overlayRoot,
@@ -59,30 +67,106 @@ export class XRSessionController {
       strokeCount: this.strokeManager.getStrokeCount(),
       drawMode: this.drawMode,
       airDistanceMeters: this.airDistanceMeters,
+      phoneBrushDistanceMeters: this.phoneBrushDistanceMeters,
     });
   }
 
   _getModePrefix() {
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+      return `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m)`;
+    }
     if (this.drawMode === DRAW_MODES.AIR) {
       return `공중(${this.airDistanceMeters.toFixed(1)}m)`;
     }
     return "표면";
   }
 
+  _getSessionModeLabel() {
+    if (!this.isRunning) return "대기 중";
+    return this.mode === "ar" ? "AR 실행 중" : "미리보기";
+  }
+
+  _syncBrushTipIndicatorVisibility() {
+    const showTip = this.isRunning && this.drawMode === DRAW_MODES.PHONE_BRUSH;
+    this.sceneManager.setBrushTipVisible(showTip);
+  }
+
+  /**
+   * 붓끝 3D 월드 좌표를 정하는 단일 진입점
+   * - 폰 붓: 카메라 정면 phoneBrushDistanceMeters(0.45m)
+   * - 표면: 잠긴 평면 교점(또는 미리보기 가상 표면 교점)
+   * - 공중: 포인터 광선 * airDistanceMeters
+   */
+  getBrushTipWorldPoint(pointer = null) {
+    const camera = this.sceneManager.camera;
+    if (!camera) return null;
+
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+      return this.hitTestManager.computePhoneBrushPoint(
+        camera,
+        this.phoneBrushDistanceMeters
+      );
+    }
+
+    const activePtr = pointer || this._latestPointer || { ndcX: 0, ndcY: 0 };
+
+    if (this.drawMode === DRAW_MODES.AIR) {
+      return this.hitTestManager.computeAirPoint(
+        activePtr.ndcX,
+        activePtr.ndcY,
+        camera,
+        this.airDistanceMeters
+      );
+    }
+
+    if (this.drawMode === DRAW_MODES.SURFACE) {
+      if (this.hitTestManager.isSurfaceLocked()) {
+        return this.hitTestManager.intersectLockedPlane(
+          activePtr.ndcX,
+          activePtr.ndcY,
+          camera
+        );
+      }
+      if (this.mode === "preview") {
+        const hit = this.hitTestManager.hitTestPreviewSurface(
+          activePtr.ndcX,
+          activePtr.ndcY,
+          camera,
+          false
+        );
+        return hit ? hit.position : null;
+      }
+    }
+
+    return null;
+  }
+
   setDrawMode(nextMode) {
-    if (nextMode !== DRAW_MODES.SURFACE && nextMode !== DRAW_MODES.AIR) return;
+    const validModes = [DRAW_MODES.PHONE_BRUSH, DRAW_MODES.SURFACE, DRAW_MODES.AIR];
+    if (!validModes.includes(nextMode)) return;
     if (this.drawMode === nextMode) return;
 
     this._finishCurrentStrokeAndUnlock();
     this.strokeManager.resetSmoothingState();
     this.drawMode = nextMode;
+    this._syncBrushTipIndicatorVisibility();
+
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH && this.isRunning) {
+      const tip = this.getBrushTipWorldPoint();
+      if (tip) {
+        this.sceneManager.setBrushTipPosition(tip);
+      }
+      this.sceneManager.hideReticle();
+    }
 
     this._emitState();
     this.onStatusChange({
       message:
-        this.drawMode === DRAW_MODES.AIR
-          ? `공중 모드(${this.airDistanceMeters.toFixed(1)}m 고정 거리)로 전환했습니다.`
-          : "표면 모드(터치 시 평면 잠금)로 전환했습니다.",
+        this.drawMode === DRAW_MODES.PHONE_BRUSH
+          ? `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m) 모드 — 화면 아무 곳이나 누른 채 폰을 붓처럼 움직여 보세요.`
+          : this.drawMode === DRAW_MODES.AIR
+            ? `공중 모드(${this.airDistanceMeters.toFixed(1)}m 고정 거리)로 전환했습니다.`
+            : "표면 모드(터치 시 평면 잠금)로 전환했습니다.",
       mode: `${this._getModePrefix()} · ${this._getSessionModeLabel()}`,
     });
   }
@@ -103,11 +187,6 @@ export class XRSessionController {
       message: `공중 거리를 ${this.airDistanceMeters.toFixed(1)}m로 설정했습니다.`,
       mode: `${this._getModePrefix()} · ${this._getSessionModeLabel()}`,
     });
-  }
-
-  _getSessionModeLabel() {
-    if (!this.isRunning) return "대기 중";
-    return this.mode === "ar" ? "AR 실행 중" : "미리보기";
   }
 
   _finishCurrentStrokeAndUnlock() {
@@ -161,6 +240,7 @@ export class XRSessionController {
       this.mode = "ar";
       this.isRunning = true;
       this._finishCurrentStrokeAndUnlock();
+      this._syncBrushTipIndicatorVisibility();
 
       this.sceneManager.showCanvas(true);
 
@@ -175,9 +255,11 @@ export class XRSessionController {
       this._emitState();
       this.onStatusChange({
         message:
-          this.drawMode === DRAW_MODES.AIR
-            ? `AR 시작됨 — 공중(${this.airDistanceMeters.toFixed(1)}m)에서 화면을 드래그해 그려 보세요.`
-            : "AR 시작됨 — 바닥/벽 평면을 비춘 뒤 터치·드래그로 평면을 잠그고 그려 보세요.",
+          this.drawMode === DRAW_MODES.PHONE_BRUSH
+            ? "AR 시작됨 — 화면 아무 곳이나 누른 채 폰을 붓처럼 휘둘러 그려 보세요."
+            : this.drawMode === DRAW_MODES.AIR
+              ? `AR 시작됨 — 공중(${this.airDistanceMeters.toFixed(1)}m)에서 화면을 드래그해 그려 보세요.`
+              : "AR 시작됨 — 바닥/벽 평면을 비춘 뒤 터치·드래그로 평면을 잠그고 그려 보세요.",
         mode: `${this._getModePrefix()} · AR 실행 중`,
       });
 
@@ -190,6 +272,17 @@ export class XRSessionController {
     }
   }
 
+  _applyPreviewCameraOrbit() {
+    const cam = this.sceneManager.camera;
+    const cosPitch = Math.cos(this._previewPitch);
+    const x = this._previewTarget.x + this._previewRadius * cosPitch * Math.sin(this._previewYaw);
+    const y = this._previewTarget.y + this._previewRadius * Math.sin(this._previewPitch);
+    const z = this._previewTarget.z + this._previewRadius * cosPitch * Math.cos(this._previewYaw);
+    cam.position.set(x, y, z);
+    cam.lookAt(this._previewTarget);
+    cam.updateMatrixWorld();
+  }
+
   startPreview() {
     if (this.isRunning) return;
 
@@ -197,28 +290,43 @@ export class XRSessionController {
     this.isRunning = true;
     this._finishCurrentStrokeAndUnlock();
 
+    this._previewYaw = 0;
+    this._previewPitch = 0.6;
+
     this.sceneManager.showCanvas(false);
     this.sceneManager.setupPreviewEnvironment();
+    this._applyPreviewCameraOrbit();
+    this._syncBrushTipIndicatorVisibility();
 
-    const previewHit = this.hitTestManager.hitTestPreviewSurface(
-      0,
-      0,
-      this.sceneManager.camera,
-      false
-    );
-    if (previewHit) {
-      this.sceneManager.setReticleFromPosition(
-        previewHit.position,
-        this.drawMode === DRAW_MODES.AIR
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+      const tip = this.getBrushTipWorldPoint();
+      if (tip) {
+        this.sceneManager.setBrushTipPosition(tip);
+      }
+      this.sceneManager.hideReticle();
+    } else {
+      const previewHit = this.hitTestManager.hitTestPreviewSurface(
+        0,
+        0,
+        this.sceneManager.camera,
+        false
       );
+      if (previewHit) {
+        this.sceneManager.setReticleFromPosition(
+          previewHit.position,
+          this.drawMode === DRAW_MODES.AIR
+        );
+      }
     }
 
     this._emitState();
     this.onStatusChange({
       message:
-        this.drawMode === DRAW_MODES.AIR
-          ? `미리보기 공중 모드(${this.airDistanceMeters.toFixed(1)}m) — 드래그해 그려 보세요.`
-          : "미리보기 표면 모드 — 드래그하면 가상 바닥 평면에 잠긴 채 그려집니다.",
+        this.drawMode === DRAW_MODES.PHONE_BRUSH
+          ? "미리보기 폰 붓(0.45m) — 누른 채 드래그하면 시점이 회전하며 붓끝 궤적이 그려집니다."
+          : this.drawMode === DRAW_MODES.AIR
+            ? `미리보기 공중 모드(${this.airDistanceMeters.toFixed(1)}m) — 드래그해 그려 보세요.`
+            : "미리보기 표면 모드 — 드래그하면 가상 바닥 평면에 잠긴 채 그려집니다.",
       mode: `${this._getModePrefix()} · 미리보기`,
     });
 
@@ -239,9 +347,21 @@ export class XRSessionController {
     if (!this.isRunning) return;
     this._latestPointer = { ...pointer };
 
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+      // 폰 붓 모드에서 pointerdown은 획 시작 트리거일 뿐 좌표원은 현재 프레임의 붓끝 좌표
+      this._waitingForSurfaceLock = false;
+      this._isStrokeActive = true;
+      const tip = this.getBrushTipWorldPoint(pointer);
+      if (tip) {
+        this.sceneManager.setBrushTipPosition(tip);
+        this.strokeManager.beginStroke(tip);
+        this._emitState();
+      }
+      return;
+    }
+
     if (this.drawMode === DRAW_MODES.SURFACE) {
       if (this.mode === "ar") {
-        // 다음 XRFrame에서 hit-test 결과가 확보되면 평면을 잠그고 획 시작
         this._waitingForSurfaceLock = true;
         this._isStrokeActive = false;
         return;
@@ -271,13 +391,7 @@ export class XRSessionController {
       return;
     }
 
-    // 공중 모드(AIR): hit-test 무시, 카메라 기준 고정 거리(airDistanceMeters) 구면 좌표 사용
-    const airPoint = this.hitTestManager.computeAirPoint(
-      pointer.ndcX,
-      pointer.ndcY,
-      this.sceneManager.camera,
-      this.airDistanceMeters
-    );
+    const airPoint = this.getBrushTipWorldPoint(pointer);
     if (airPoint) {
       this._waitingForSurfaceLock = false;
       this._isStrokeActive = true;
@@ -291,13 +405,25 @@ export class XRSessionController {
     if (!this.isRunning) return;
     this._latestPointer = { ...pointer };
 
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+      // 폰 붓 모드: 미리보기에서 누른 채 이동할 때 시점 회전 + 붓끝 궤적 동시 처리
+      if (this.mode === "preview" && this._isStrokeActive) {
+        this._previewYaw -= pointer.deltaX * DRAW_CONFIG.previewYawSpeed;
+        this._previewPitch = Math.max(
+          -DRAW_CONFIG.previewMaxPitch,
+          Math.min(
+            DRAW_CONFIG.previewMaxPitch,
+            this._previewPitch + pointer.deltaY * DRAW_CONFIG.previewPitchSpeed
+          )
+        );
+        this._applyPreviewCameraOrbit();
+      }
+      return;
+    }
+
     if (this.drawMode === DRAW_MODES.SURFACE) {
       if (this.mode === "preview" && this._isStrokeActive) {
-        const lockedPoint = this.hitTestManager.intersectLockedPlane(
-          pointer.ndcX,
-          pointer.ndcY,
-          this.sceneManager.camera
-        );
+        const lockedPoint = this.getBrushTipWorldPoint(pointer);
         if (lockedPoint) {
           this.strokeManager.appendPoint(lockedPoint);
           this.sceneManager.setReticleFromPosition(lockedPoint, false);
@@ -307,12 +433,7 @@ export class XRSessionController {
     }
 
     if (this.drawMode === DRAW_MODES.AIR && this._isStrokeActive) {
-      const airPoint = this.hitTestManager.computeAirPoint(
-        pointer.ndcX,
-        pointer.ndcY,
-        this.sceneManager.camera,
-        this.airDistanceMeters
-      );
+      const airPoint = this.getBrushTipWorldPoint(pointer);
       if (airPoint) {
         this.strokeManager.appendPoint(airPoint);
         this.sceneManager.setReticleFromPosition(airPoint, true);
@@ -328,8 +449,59 @@ export class XRSessionController {
     }
   }
 
+  /**
+   * AR·미리보기 공통 폰 붓 프레임 갱신:
+   * 카메라 월드 자세에서 0.45m 앞 붓끝을 계산하고 인디케이터 및 획 점을 갱신
+   */
+  _updatePhoneBrushFrame() {
+    const cam = this.sceneManager.camera;
+    if (cam) {
+      cam.updateMatrixWorld();
+    }
+
+    this.sceneManager.hideReticle();
+    this.sceneManager.setBrushTipVisible(true);
+
+    const tip = this.getBrushTipWorldPoint(this._latestPointer);
+    if (!tip) return;
+
+    this.sceneManager.setBrushTipPosition(tip);
+
+    if (this._isStrokeActive) {
+      if (!this.strokeManager.activeStroke) {
+        this.strokeManager.beginStroke(tip);
+        this._emitState();
+      } else {
+        const appended = this.strokeManager.appendPoint(tip);
+        if (appended) {
+          this._emitState();
+        }
+      }
+    }
+
+    this.onStatusChange({
+      message: this._isStrokeActive
+        ? `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m) 그리는 중 — 폰을 붓처럼 움직이세요.`
+        : `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m) — 화면 아무 곳이나 누른 채 폰을 움직이면 초록 붓끝이 선을 그립니다.`,
+      mode: `${this._getModePrefix()} · ${this._isStrokeActive ? "그리기 중" : this._getSessionModeLabel()}`,
+    });
+  }
+
   _onXRFrame(time, frame) {
     if (!frame || !this.isRunning || this.mode !== "ar") return;
+    this._lastARFrame = frame;
+
+    if (this.sceneManager.camera) {
+      this.sceneManager.camera.updateMatrixWorld();
+    }
+
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+      this._updatePhoneBrushFrame();
+      this.sceneManager.render();
+      return;
+    }
+
+    this.sceneManager.setBrushTipVisible(false);
 
     const { reticleHit, touchSurfaceHit } = this.hitTestManager.updateARFrame(
       frame,
@@ -339,7 +511,6 @@ export class XRSessionController {
     if (this.drawMode === DRAW_MODES.SURFACE) {
       if (this._waitingForSurfaceLock) {
         if (!touchSurfaceHit) {
-          // 평면 미인식 시 획 시작을 보류하고 안내만 표시(다음 프레임에 재시도)
           this.onStatusChange({
             message: "평면을 비춰 주세요",
             mode: `${this._getModePrefix()} · 평면 대기`,
@@ -356,12 +527,7 @@ export class XRSessionController {
         this.sceneManager.setReticleFromPosition(touchSurfaceHit.position, false);
         this._emitState();
       } else if (this._isStrokeActive && this._latestPointer) {
-        // 잠금 이후에는 매 프레임 ray.intersectPlane(lockedPlane) 교점만 사용
-        const lockedPoint = this.hitTestManager.intersectLockedPlane(
-          this._latestPointer.ndcX,
-          this._latestPointer.ndcY,
-          this.sceneManager.camera
-        );
+        const lockedPoint = this.getBrushTipWorldPoint(this._latestPointer);
         if (lockedPoint) {
           this.strokeManager.appendPoint(lockedPoint);
           this.sceneManager.setReticleFromPosition(lockedPoint, false);
@@ -381,25 +547,14 @@ export class XRSessionController {
         mode: `${this._getModePrefix()} · ${this._isStrokeActive ? "잠금 그리기" : reticleHit ? "평면 감지" : "탐색 중"}`,
       });
     } else {
-      // 공중 모드(AIR): hit-test 무시, 카메라 기준 airDistanceMeters 고정 구면 사용
       if (this._isStrokeActive && this._latestPointer) {
-        const airPoint = this.hitTestManager.computeAirPoint(
-          this._latestPointer.ndcX,
-          this._latestPointer.ndcY,
-          this.sceneManager.camera,
-          this.airDistanceMeters
-        );
+        const airPoint = this.getBrushTipWorldPoint(this._latestPointer);
         if (airPoint) {
           this.strokeManager.appendPoint(airPoint);
           this.sceneManager.setReticleFromPosition(airPoint, true);
         }
       } else {
-        const centerAir = this.hitTestManager.computeAirPoint(
-          0,
-          0,
-          this.sceneManager.camera,
-          this.airDistanceMeters
-        );
+        const centerAir = this.getBrushTipWorldPoint({ ndcX: 0, ndcY: 0 });
         if (centerAir) {
           this.sceneManager.setReticleFromPosition(centerAir, true);
         }
@@ -418,6 +573,17 @@ export class XRSessionController {
 
   _onPreviewFrame() {
     if (!this.isRunning || this.mode !== "preview") return;
+
+    if (this.sceneManager.camera) {
+      this.sceneManager.camera.updateMatrixWorld();
+    }
+
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+      this._updatePhoneBrushFrame();
+    } else {
+      this.sceneManager.setBrushTipVisible(false);
+    }
+
     this.sceneManager.render();
     this.previewRafId = requestAnimationFrame(this._onPreviewFrame);
   }
@@ -449,6 +615,7 @@ export class XRSessionController {
     this.sceneManager.teardownPreviewEnvironment();
     this.sceneManager.hideCanvas();
 
+    this._lastARFrame = null;
     this.xrSession = null;
     this.refSpace = null;
     this.isRunning = false;

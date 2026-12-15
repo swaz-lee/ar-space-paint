@@ -1,4 +1,4 @@
-// [MODULE] src/input/pointer.js — dom-overlay/캔버스 포인터 이벤트를 정규화된 화면 좌표와 드래그 상태로 변환
+// [MODULE] src/input/pointer.js — dom-overlay/캔버스 포인터 이벤트를 정규화된 화면 좌표와 이동 델타로 변환
 
 export class PointerInputManager {
   constructor({ overlayTarget, canvasTarget, onDrawStart, onDrawMove, onDrawEnd }) {
@@ -9,11 +9,16 @@ export class PointerInputManager {
     this.onDrawEnd = onDrawEnd || (() => {});
 
     this.activePointerId = null;
+    this._lastClientX = 0;
+    this._lastClientY = 0;
+
     this.state = {
       active: false,
       phase: "idle", // 'idle' | 'start' | 'move'
       ndcX: 0,
       ndcY: 0,
+      deltaX: 0,
+      deltaY: 0,
       strength: 0,
     };
 
@@ -49,8 +54,12 @@ export class PointerInputManager {
 
   reset() {
     this.activePointerId = null;
+    this._lastClientX = 0;
+    this._lastClientY = 0;
     this.state.active = false;
     this.state.phase = "idle";
+    this.state.deltaX = 0;
+    this.state.deltaY = 0;
     this.state.strength = 0;
   }
 
@@ -75,9 +84,14 @@ export class PointerInputManager {
     if (this.activePointerId !== null) return;
 
     this.activePointerId = event.pointerId;
+    this._lastClientX = event.clientX;
+    this._lastClientY = event.clientY;
     this._updateNDC(event.clientX, event.clientY);
+
     this.state.active = true;
     this.state.phase = "start";
+    this.state.deltaX = 0;
+    this.state.deltaY = 0;
     this.state.strength =
       typeof event.pressure === "number" && event.pressure > 0 ? event.pressure : 1.0;
 
@@ -89,6 +103,13 @@ export class PointerInputManager {
     if (event.cancelable) {
       event.preventDefault();
     }
+
+    const width = Math.max(window.innerWidth, 1);
+    const height = Math.max(window.innerHeight, 1);
+    this.state.deltaX = (event.clientX - this._lastClientX) / width;
+    this.state.deltaY = (event.clientY - this._lastClientY) / height;
+    this._lastClientX = event.clientX;
+    this._lastClientY = event.clientY;
 
     this._updateNDC(event.clientX, event.clientY);
     this.state.phase = "move";
