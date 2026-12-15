@@ -18,6 +18,7 @@ export class XRSessionController {
     this.drawMode = DRAW_CONFIG.defaultMode; // 'phoneBrush' | 'surface' | 'air'
     this.airDistanceMeters = DRAW_CONFIG.defaultAirDistanceMeters;
     this.phoneBrushDistanceMeters = DRAW_CONFIG.phoneBrushDistanceMeters;
+    this.phoneBrushStrokeWidth = DRAW_CONFIG.phoneBrushStrokeWidth;
     this.smoothPoint = smoothPointEMA;
 
     this.sceneManager = new SceneManager(container, overlayRoot);
@@ -354,7 +355,7 @@ export class XRSessionController {
       const tip = this.getBrushTipWorldPoint(pointer);
       if (tip) {
         this.sceneManager.setBrushTipPosition(tip);
-        this.strokeManager.beginStroke(tip);
+        this.strokeManager.beginStroke(tip, { width: this.phoneBrushStrokeWidth });
         this._emitState();
       }
       return;
@@ -469,7 +470,7 @@ export class XRSessionController {
 
     if (this._isStrokeActive) {
       if (!this.strokeManager.activeStroke) {
-        this.strokeManager.beginStroke(tip);
+        this.strokeManager.beginStroke(tip, { width: this.phoneBrushStrokeWidth });
         this._emitState();
       } else {
         const appended = this.strokeManager.appendPoint(tip);

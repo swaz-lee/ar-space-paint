@@ -15,6 +15,7 @@ export const DRAW_CONFIG = {
   defaultMode: DRAW_MODES.PHONE_BRUSH,
   defaultAirDistanceMeters: 1.5,
   phoneBrushDistanceMeters: 0.45,
+  phoneBrushStrokeWidth: 0.01, // 폰 붓은 눈앞 0.45m라 기본(0.02m)보다 얇은 펜 굵기
   smoothingAlpha: 0.42, // 0.35 ~ 0.5 사이 지수이동평균(EMA) 계수
   maxSurfaceRayDistanceMeters: 8.0,
   previewYawSpeed: 2.2,

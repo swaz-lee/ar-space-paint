@@ -3,6 +3,36 @@
 import * as THREE from "three";
 import { SCHEMA_VERSION, DRAW_CONFIG, STROKE_DEFAULTS } from "../config.js";
 
+// 점(Points)이 사각형으로 보이지 않도록 둥근 스프라이트 텍스처를 한 번만 만들어 공유한다.
+// 브라우저에 canvas가 없는 헤드리스 환경에서는 false를 돌려주고 스프라이트 없이 진행한다.
+let _roundSpriteTexture = null;
+function getRoundSpriteTexture() {
+  if (_roundSpriteTexture !== null) return _roundSpriteTexture;
+  if (typeof document === "undefined" || typeof document.createElement !== "function") {
+    _roundSpriteTexture = false;
+    return _roundSpriteTexture;
+  }
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+  if (!ctx || typeof ctx.createRadialGradient !== "function") {
+    _roundSpriteTexture = false;
+    return _roundSpriteTexture;
+  }
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, "rgba(255,255,255,1)");
+  gradient.addColorStop(0.72, "rgba(255,255,255,1)");
+  gradient.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  _roundSpriteTexture = texture;
+  return _roundSpriteTexture;
+}
+
 /**
  * 순수 계산 함수: 지수이동평균(EMA) 스무딩
  * - prevSmoothed가 없으면 rawPoint를 복제해 반환
@@ -79,12 +109,17 @@ export class StrokeManager {
     strokeGroup.add(line);
 
     // 기존 보완 유지: 같은 geometry를 PointsMaterial로 겹쳐 그려 폰에서 선 굵기 체감 강화
+    // 0.4.0: 둥근 스프라이트를 씌워 폰 붓(0.45m 근거리)에서도 점이 사각형으로 보이지 않게 함
+    const sprite = getRoundSpriteTexture();
     const pointsMaterial = new THREE.PointsMaterial({
       color: new THREE.Color(brush.color),
       size: Math.max(0.014, brush.width * 1.15),
-      transparent: brush.opacity < 1.0,
+      transparent: true,
       opacity: brush.opacity,
       sizeAttenuation: true,
+      map: sprite || null,
+      alphaTest: sprite ? 0.03 : 0,
+      depthWrite: false,
     });
     const points = new THREE.Points(geometry, pointsMaterial);
     points.frustumCulled = false;
