@@ -78,7 +78,8 @@ export class PointerInputManager {
     this._updateNDC(event.clientX, event.clientY);
     this.state.active = true;
     this.state.phase = "start";
-    this.state.strength = typeof event.pressure === "number" && event.pressure > 0 ? event.pressure : 1.0;
+    this.state.strength =
+      typeof event.pressure === "number" && event.pressure > 0 ? event.pressure : 1.0;
 
     this.onDrawStart({ ...this.state });
   }
@@ -91,7 +92,8 @@ export class PointerInputManager {
 
     this._updateNDC(event.clientX, event.clientY);
     this.state.phase = "move";
-    this.state.strength = typeof event.pressure === "number" && event.pressure > 0 ? event.pressure : 1.0;
+    this.state.strength =
+      typeof event.pressure === "number" && event.pressure > 0 ? event.pressure : 1.0;
 
     this.onDrawMove({ ...this.state });
   }

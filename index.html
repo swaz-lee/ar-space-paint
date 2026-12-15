@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-    <title>AR 공간 페인팅 툴 (MVP)</title>
+    <title>AR 공간 페인팅 툴 (v0.3.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -30,7 +30,7 @@
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        padding: 16px;
+        padding: 14px;
         z-index: 10;
         touch-action: none;
       }
@@ -42,55 +42,104 @@
         pointer-events: none;
       }
       .badge {
-        background: rgba(20, 24, 33, 0.78);
-        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(20, 24, 33, 0.84);
+        border: 1px solid rgba(255, 255, 255, 0.16);
         border-radius: 999px;
         padding: 6px 12px;
         font-size: 12px;
+        font-weight: 600;
         backdrop-filter: blur(8px);
       }
+      .hud-center-wrap {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        pointer-events: none;
+      }
       .hud-center {
-        align-self: center;
-        background: rgba(20, 24, 33, 0.82);
-        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(20, 24, 33, 0.86);
+        border: 1px solid rgba(255, 255, 255, 0.18);
         border-radius: 14px;
-        padding: 10px 16px;
-        font-size: 14px;
+        padding: 9px 15px;
+        font-size: 13px;
+        line-height: 1.4;
         text-align: center;
-        max-width: 92%;
+        max-width: 94%;
+      }
+      .mode-bar {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        pointer-events: auto;
+      }
+      .chip-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 14px;
+        background: rgba(20, 24, 33, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+      }
+      .chip-btn {
+        pointer-events: auto;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        padding: 7px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        color: #cbd5e1;
+        background: transparent;
+      }
+      .chip-btn.active {
+        color: #091017;
+        background: #5ce1e6;
+        border-color: #9ff3f6;
+      }
+      .hud-bottom-column {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
         pointer-events: none;
       }
       .hud-bottom {
         display: flex;
         flex-wrap: wrap;
         justify-content: center;
-        gap: 10px;
+        gap: 8px;
         pointer-events: auto;
       }
-      button {
+      .action-btn {
         pointer-events: auto;
-        border: none;
+        border: 1px solid rgba(255, 255, 255, 0.18);
         border-radius: 14px;
-        padding: 13px 18px;
+        padding: 12px 16px;
         font-size: 14px;
         font-weight: 600;
         cursor: pointer;
         color: #0e1116;
         background: #5ce1e6;
       }
-      button.secondary {
+      .action-btn.secondary {
         color: #f5f7fa;
-        background: rgba(36, 42, 56, 0.92);
-        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(36, 42, 56, 0.94);
       }
-      button.danger {
+      .action-btn.danger {
         color: #fff5f5;
-        background: rgba(190, 52, 68, 0.92);
-        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(190, 52, 68, 0.94);
       }
-      button:disabled {
-        opacity: 0.42;
+      button:disabled,
+      .action-btn:disabled,
+      .chip-btn:disabled {
+        opacity: 0.36;
         cursor: not-allowed;
+        background: #2b303a !important;
+        color: #7c8594 !important;
+        border-color: rgba(255, 255, 255, 0.08) !important;
       }
     </style>
     <script type="importmap">
@@ -105,17 +154,35 @@
     <div id="app">
       <div id="hud">
         <div class="hud-top">
-          <span id="version-label" class="badge">v0.2.1 · schema 1</span>
-          <span id="mode-label" class="badge">대기 중</span>
+          <span id="version-label" class="badge">v0.3.0 · schema 1</span>
+          <span id="mode-label" class="badge">표면 · 대기 중</span>
         </div>
-        <div id="status-message" class="hud-center">
-          시작 버튼을 눌러 AR 세션 또는 미리보기를 열어 주세요.
+
+        <div class="hud-center-wrap">
+          <div id="status-message" class="hud-center">
+            시작 버튼을 눌러 AR 세션 또는 미리보기를 열어 주세요.
+          </div>
         </div>
-        <div class="hud-bottom">
-          <button id="btn-start-ar" type="button">AR 시작</button>
-          <button id="btn-preview" class="secondary" type="button">미리보기</button>
-          <button id="btn-clear" class="danger" type="button" disabled>전체 지우기</button>
-          <button id="btn-stop" class="secondary" type="button" disabled>종료</button>
+
+        <div class="hud-bottom-column">
+          <div class="mode-bar" data-ui-control="true">
+            <div class="chip-group" role="group" aria-label="그리기 모드">
+              <button id="btn-mode-surface" class="chip-btn active" type="button">표면</button>
+              <button id="btn-mode-air" class="chip-btn" type="button">공중</button>
+            </div>
+            <div id="air-distance-group" class="chip-group" role="group" aria-label="공중 거리">
+              <button id="btn-dist-10" class="chip-btn" type="button" data-air-dist="1.0">1.0m</button>
+              <button id="btn-dist-15" class="chip-btn active" type="button" data-air-dist="1.5">1.5m</button>
+              <button id="btn-dist-20" class="chip-btn" type="button" data-air-dist="2.0">2.0m</button>
+            </div>
+          </div>
+
+          <div class="hud-bottom">
+            <button id="btn-start-ar" class="action-btn" type="button">AR 시작</button>
+            <button id="btn-preview" class="action-btn secondary" type="button">미리보기</button>
+            <button id="btn-clear" class="action-btn danger" type="button" disabled>전체 지우기</button>
+            <button id="btn-stop" class="action-btn secondary" type="button" disabled>종료</button>
+          </div>
         </div>
       </div>
     </div>
@@ -136,6 +203,12 @@
         onStartPreview: () => {
           if (controller) controller.startPreview();
         },
+        onSelectDrawMode: (mode) => {
+          if (controller) controller.setDrawMode(mode);
+        },
+        onSelectAirDistance: (meters) => {
+          if (controller) controller.setAirDistance(meters);
+        },
         onClear: () => {
           if (controller) controller.clearStrokes();
         },
@@ -150,20 +223,27 @@
         onStatusChange: ({ message, mode }) => {
           hud.setStatus(message, mode);
         },
-        onStateChange: ({ running, strokeCount }) => {
-          hud.setSessionState({ running, strokeCount });
+        onStateChange: ({ running, strokeCount, drawMode, airDistanceMeters }) => {
+          hud.setSessionState({ running, strokeCount, drawMode, airDistanceMeters });
         },
+      });
+
+      hud.setSessionState({
+        running: false,
+        strokeCount: 0,
+        drawMode: controller.drawMode,
+        airDistanceMeters: controller.airDistanceMeters,
       });
 
       controller.checkSupport().then(({ arSupported }) => {
         if (arSupported) {
           hud.setStatus(
-            "WebXR AR 지원 기기입니다. [AR 시작] 후 바닥을 비추고 드래그해 선을 그려 보세요.",
+            "WebXR AR 지원 기기입니다. [AR 시작] 후 표면/공중 모드를 선택해 그려 보세요.",
             "AR 준비됨"
           );
         } else {
           hud.setStatus(
-            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 먼저 선 긋기를 테스트해 보세요.",
+            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 먼저 테스트해 보세요.",
             "미리보기 가능"
           );
         }

@@ -1,12 +1,24 @@
-// [MODULE] src/ui/hud.js — 상·하단 HUD 버튼 상태, 버전 배지 및 상태 안내 메시지 제어
+// [MODULE] src/ui/hud.js — 모드 토글([표면]/[공중]), 공중 거리([1.0m][1.5m][2.0m]), 액션 버튼 및 상태 표시 제어
 
-import { APP_VERSION, SCHEMA_VERSION } from "../config.js";
+import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES } from "../config.js";
 
 export class HudController {
-  constructor({ onStartAR, onStartPreview, onClear, onStop }) {
+  constructor({
+    onStartAR,
+    onStartPreview,
+    onSelectDrawMode,
+    onSelectAirDistance,
+    onClear,
+    onStop,
+  }) {
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
     this.statusEl = document.getElementById("status-message");
+
+    this.btnModeSurface = document.getElementById("btn-mode-surface");
+    this.btnModeAir = document.getElementById("btn-mode-air");
+    this.airDistanceGroup = document.getElementById("air-distance-group");
+    this.distButtons = Array.from(document.querySelectorAll("[data-air-dist]"));
 
     this.btnStartAr = document.getElementById("btn-start-ar");
     this.btnPreview = document.getElementById("btn-preview");
@@ -17,6 +29,21 @@ export class HudController {
     this._lastMode = "";
 
     this.versionEl.textContent = `v${APP_VERSION} · schema ${SCHEMA_VERSION}`;
+
+    this.btnModeSurface.addEventListener("click", () => {
+      if (onSelectDrawMode) onSelectDrawMode(DRAW_MODES.SURFACE);
+    });
+
+    this.btnModeAir.addEventListener("click", () => {
+      if (onSelectDrawMode) onSelectDrawMode(DRAW_MODES.AIR);
+    });
+
+    for (const btn of this.distButtons) {
+      btn.addEventListener("click", () => {
+        const meters = Number(btn.dataset.airDist);
+        if (onSelectAirDistance) onSelectAirDistance(meters);
+      });
+    }
 
     this.btnStartAr.addEventListener("click", () => {
       if (onStartAR) onStartAR();
@@ -46,10 +73,28 @@ export class HudController {
     }
   }
 
-  setSessionState({ running, strokeCount = 0 }) {
+  setSessionState({
+    running = false,
+    strokeCount = 0,
+    drawMode = DRAW_MODES.SURFACE,
+    airDistanceMeters = 1.5,
+  }) {
     this.btnStartAr.disabled = running;
     this.btnPreview.disabled = running;
     this.btnStop.disabled = !running;
     this.btnClear.disabled = strokeCount === 0;
+
+    const isSurface = drawMode === DRAW_MODES.SURFACE;
+    const isAir = drawMode === DRAW_MODES.AIR;
+
+    this.btnModeSurface.classList.toggle("active", isSurface);
+    this.btnModeAir.classList.toggle("active", isAir);
+
+    for (const btn of this.distButtons) {
+      const btnDist = Number(btn.dataset.airDist);
+      const isSelected = Math.abs(btnDist - Number(airDistanceMeters)) < 0.001;
+      btn.classList.toggle("active", isSelected);
+      btn.disabled = !isAir;
+    }
   }
 }

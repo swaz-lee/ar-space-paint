@@ -41,12 +41,10 @@ export class SceneManager {
     dirLight.position.set(1, 3, 2);
     this.scene.add(dirLight);
 
-    // 3D 선들이 배치될 월드 그룹
     this.strokeGroup = new THREE.Group();
     this.strokeGroup.name = "strokeGroup";
     this.scene.add(this.strokeGroup);
 
-    // 평면 감지 표시용 reticle 링
     const ringGeo = new THREE.RingGeometry(
       HIT_TEST_CONFIG.reticleInnerRadius,
       HIT_TEST_CONFIG.reticleOuterRadius,
@@ -103,22 +101,22 @@ export class SceneManager {
     }
   }
 
-  setReticleFromMatrix(matrixArray, isFallback = false) {
+  setReticleFromMatrix(matrixArray, isAirMode = false) {
     this.reticle.visible = true;
     this.reticle.matrix.fromArray(matrixArray);
     this.reticleMaterial.color.setHex(
-      isFallback ? HIT_TEST_CONFIG.reticleFallbackColor : HIT_TEST_CONFIG.reticleColor
+      isAirMode ? HIT_TEST_CONFIG.reticleAirColor : HIT_TEST_CONFIG.reticleColor
     );
   }
 
-  setReticleFromPosition(position, isFallback = false) {
+  setReticleFromPosition(position, isAirMode = false) {
     this.reticle.visible = true;
     this.reticle.position.copy(position);
     this.reticle.quaternion.identity();
     this.reticle.scale.set(1, 1, 1);
     this.reticle.updateMatrix();
     this.reticleMaterial.color.setHex(
-      isFallback ? HIT_TEST_CONFIG.reticleFallbackColor : HIT_TEST_CONFIG.reticleColor
+      isAirMode ? HIT_TEST_CONFIG.reticleAirColor : HIT_TEST_CONFIG.reticleColor
     );
   }
 
