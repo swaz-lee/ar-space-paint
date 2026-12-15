@@ -162,6 +162,9 @@ export class StrokeManager {
       return false;
     }
 
+    // 빠른 카메라 이동으로 한 프레임에 크게 건너뛰면 점을 사이에 채워 선이 점선처럼 끊기지 않게 한다
+    this._fillGapToPoint(smoothed);
+
     const localPoint = this.anchorManager.worldToLocal(smoothed);
     this.activeStroke.localPoints.push(localPoint);
     this.activeStroke.worldPoints.push(smoothed.clone());
@@ -169,6 +172,23 @@ export class StrokeManager {
 
     this._syncGeometry(this.activeStroke);
     return true;
+  }
+
+  /**
+   * 이전 점과 새 점 사이가 최소 간격보다 크게 벌어졌을 때 중간 점을 채운다.
+   * (프레임 간 이동이 큰 빠른 획에서 끊긴 점선으로 보이지 않도록 하는 보간)
+   */
+  _fillGapToPoint(target) {
+    const step = STROKE_DEFAULTS.minPointDistanceMeters;
+    const gap = this._lastAcceptedPoint.distanceTo(target);
+    if (gap <= step * 1.5) return;
+
+    const segments = Math.min(32, Math.floor(gap / step));
+    for (let i = 1; i < segments; i += 1) {
+      const between = this._lastAcceptedPoint.clone().lerp(target, i / segments);
+      this.activeStroke.localPoints.push(this.anchorManager.worldToLocal(between));
+      this.activeStroke.worldPoints.push(between);
+    }
   }
 
   endStroke() {
