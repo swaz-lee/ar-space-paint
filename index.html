@@ -2,8 +2,8 @@
 <html lang="ko">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-    <title>AR 공간 페인팅 툴 (v0.4.0)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>AR 공간 페인팅 툴 (v0.5.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -30,7 +30,7 @@
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        padding: 14px;
+        padding: 10px 10px calc(10px + env(safe-area-inset-bottom, 0px));
         z-index: 10;
         touch-action: none;
       }
@@ -53,10 +53,14 @@
         background: rgba(20, 24, 33, 0.84);
         border: 1px solid rgba(255, 255, 255, 0.16);
         border-radius: 999px;
-        padding: 6px 12px;
-        font-size: 12px;
+        padding: 6px 11px;
+        font-size: 11px;
         font-weight: 600;
         backdrop-filter: blur(8px);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 49%;
       }
       .hud-center-wrap {
         display: flex;
@@ -69,46 +73,95 @@
         background: rgba(20, 24, 33, 0.86);
         border: 1px solid rgba(255, 255, 255, 0.18);
         border-radius: 14px;
-        padding: 9px 15px;
-        font-size: 13px;
-        line-height: 1.4;
+        padding: 8px 13px;
+        font-size: 12px;
+        line-height: 1.45;
         text-align: center;
-        max-width: 94%;
+        max-width: 96%;
       }
+      /* 하단: 편집 탭 + 탭별 칩 + 세션 버튼. 세로 화면에서 겹치지 않게 스크롤 여유를 둡니다 */
       .hud-bottom-column {
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 8px;
+        gap: 7px;
+        width: 100%;
+        max-height: 56vh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
         pointer-events: auto;
+        padding-top: 2px;
+      }
+      .tab-bar {
+        display: flex;
+        width: 100%;
+        gap: 6px;
+        padding: 4px;
+        border-radius: 14px;
+        background: rgba(20, 24, 33, 0.9);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+      .tab-btn {
+        flex: 1 1 0;
+        pointer-events: auto;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        padding: 9px 6px;
+        font-size: 13px;
+        font-weight: 700;
+        color: #cbd5e1;
+        background: transparent;
+        cursor: pointer;
+      }
+      .tab-btn.active {
+        color: #091017;
+        background: #5ce1e6;
+        border-color: #9ff3f6;
+      }
+      .tab-panel {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+      }
+      .tab-panel[hidden],
+      .tab-panel.is-hidden {
+        display: none;
       }
       .mode-bar {
         display: flex;
         flex-wrap: wrap;
         justify-content: center;
-        gap: 8px;
+        gap: 6px;
+        width: 100%;
         pointer-events: auto;
       }
       .chip-group {
         display: inline-flex;
+        flex-wrap: wrap;
         align-items: center;
+        justify-content: center;
         gap: 4px;
         padding: 4px;
-        border-radius: 14px;
+        border-radius: 13px;
         background: rgba(20, 24, 33, 0.88);
         border: 1px solid rgba(255, 255, 255, 0.16);
         pointer-events: auto;
+        max-width: 100%;
       }
       .chip-btn {
         pointer-events: auto;
         border: 1px solid transparent;
-        border-radius: 10px;
-        padding: 7px 11px;
+        border-radius: 9px;
+        padding: 7px 10px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
         color: #cbd5e1;
         background: transparent;
+        white-space: nowrap;
       }
       .chip-btn.active {
         color: #091017;
@@ -119,15 +172,16 @@
         display: flex;
         flex-wrap: wrap;
         justify-content: center;
-        gap: 8px;
+        gap: 6px;
+        width: 100%;
         pointer-events: auto;
       }
       .action-btn {
         pointer-events: auto;
         border: 1px solid rgba(255, 255, 255, 0.18);
-        border-radius: 14px;
-        padding: 12px 16px;
-        font-size: 14px;
+        border-radius: 13px;
+        padding: 11px 14px;
+        font-size: 13px;
         font-weight: 600;
         cursor: pointer;
         color: #0e1116;
@@ -143,12 +197,32 @@
       }
       button:disabled,
       .action-btn:disabled,
-      .chip-btn:disabled {
-        opacity: 0.36;
+      .chip-btn:disabled,
+      .tab-btn:disabled {
+        opacity: 0.38;
         cursor: not-allowed;
-        background: #2b303a !important;
-        color: #7c8594 !important;
+        background: #262b34 !important;
+        color: #79828f !important;
         border-color: rgba(255, 255, 255, 0.08) !important;
+      }
+      /* 좁은 세로 화면: 칩을 한 단계 작게 */
+      @media (max-width: 420px) {
+        .chip-btn {
+          padding: 6px 9px;
+          font-size: 11px;
+        }
+        .action-btn {
+          padding: 10px 12px;
+          font-size: 12px;
+        }
+        .tab-btn {
+          padding: 8px 4px;
+          font-size: 12px;
+        }
+        .hud-center {
+          font-size: 11px;
+          padding: 7px 11px;
+        }
       }
     </style>
     <script type="importmap">
@@ -164,7 +238,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.4.0 · schema 1</span>
+            <span id="version-label" class="badge">v0.5.0 · schema 1</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -175,21 +249,61 @@
           </div>
         </div>
 
-        <div class="hud-bottom-column">
-          <div class="mode-bar" data-ui-control="true">
-            <div class="chip-group" role="group" aria-label="그리기 모드">
-              <button id="btn-mode-phone-brush" class="chip-btn active" type="button">폰 붓</button>
-              <button id="btn-mode-surface" class="chip-btn" type="button">표면</button>
-              <button id="btn-mode-air" class="chip-btn" type="button">공중</button>
-            </div>
-            <div id="air-distance-group" class="chip-group" role="group" aria-label="공중 거리">
-              <button id="btn-dist-10" class="chip-btn" type="button" data-air-dist="1.0">1.0m</button>
-              <button id="btn-dist-15" class="chip-btn active" type="button" data-air-dist="1.5">1.5m</button>
-              <button id="btn-dist-20" class="chip-btn" type="button" data-air-dist="2.0">2.0m</button>
+        <div class="hud-bottom-column" data-ui-control="true">
+          <div class="tab-bar" role="tablist" aria-label="편집 탭" data-ui-control="true">
+            <button id="btn-edit-paint" class="tab-btn active" type="button">그리기</button>
+            <button id="btn-edit-zone" class="tab-btn" type="button">구역</button>
+            <button id="btn-edit-entity" class="tab-btn" type="button">개체</button>
+          </div>
+
+          <div id="group-paint" class="tab-panel">
+            <div class="mode-bar" data-ui-control="true">
+              <div class="chip-group" role="group" aria-label="그리기 모드">
+                <button id="btn-mode-phone-brush" class="chip-btn active" type="button">폰 붓</button>
+                <button id="btn-mode-surface" class="chip-btn" type="button">표면</button>
+                <button id="btn-mode-air" class="chip-btn" type="button">공중</button>
+              </div>
+              <div id="air-distance-group" class="chip-group" role="group" aria-label="공중 거리">
+                <button id="btn-dist-10" class="chip-btn" type="button" data-air-dist="1.0">1.0m</button>
+                <button id="btn-dist-15" class="chip-btn active" type="button" data-air-dist="1.5">1.5m</button>
+                <button id="btn-dist-20" class="chip-btn" type="button" data-air-dist="2.0">2.0m</button>
+              </div>
             </div>
           </div>
 
-          <div class="hud-bottom">
+          <div id="group-zone" class="tab-panel" hidden>
+            <div class="chip-group" role="group" aria-label="구역">
+              <button id="btn-zone-add" class="chip-btn active" type="button">+ 구역</button>
+              <button id="btn-zone-wider" class="chip-btn" type="button">넓게</button>
+              <button id="btn-zone-narrower" class="chip-btn" type="button">좁게</button>
+              <button id="btn-zone-taller" class="chip-btn" type="button">높게</button>
+              <button id="btn-zone-lower" class="chip-btn" type="button">낮게</button>
+              <button id="btn-zone-delete" class="chip-btn" type="button">삭제</button>
+              <button id="btn-zone-clear" class="chip-btn" type="button">전체 삭제</button>
+            </div>
+          </div>
+
+          <div id="group-entity" class="tab-panel" hidden>
+            <div class="chip-group" role="group" aria-label="개체 배치">
+              <button id="btn-entity-cube" class="chip-btn" type="button">큐브</button>
+              <button id="btn-entity-sphere" class="chip-btn" type="button">구체</button>
+              <button id="btn-entity-pillar" class="chip-btn" type="button">기둥</button>
+              <button id="btn-entity-panel" class="chip-btn" type="button">패널</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="선택 개체 편집">
+              <button id="btn-entity-bigger" class="chip-btn" type="button">크게</button>
+              <button id="btn-entity-smaller" class="chip-btn" type="button">작게</button>
+              <button id="btn-entity-delete" class="chip-btn" type="button">삭제</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="이동 규칙">
+              <button id="btn-motion-p2p" class="chip-btn" type="button">왕복</button>
+              <button id="btn-motion-wall" class="chip-btn" type="button">벽면</button>
+              <button id="btn-motion-spiral" class="chip-btn" type="button">기둥</button>
+              <button id="btn-motion-toggle" class="chip-btn" type="button">재생</button>
+            </div>
+          </div>
+
+          <div class="hud-bottom" data-ui-control="true">
             <button id="btn-start-ar" class="action-btn" type="button">AR 시작</button>
             <button id="btn-preview" class="action-btn secondary" type="button">미리보기</button>
             <button id="btn-clear" class="action-btn danger" type="button" disabled>전체 지우기</button>
@@ -227,6 +341,36 @@
         onStop: async () => {
           if (controller) await controller.stop();
         },
+        onSelectEditMode: (mode) => {
+          if (controller) controller.setEditMode(mode);
+        },
+        onAddZone: () => {
+          if (controller) controller.addZone();
+        },
+        onResizeZone: (axis, direction) => {
+          if (controller) controller.resizeSelectedZone(axis, direction);
+        },
+        onDeleteZone: () => {
+          if (controller) controller.deleteSelectedZone();
+        },
+        onClearZones: () => {
+          if (controller) controller.clearZones();
+        },
+        onPlaceEntity: (kind) => {
+          if (controller) controller.placeEntity(kind);
+        },
+        onDeleteEntity: () => {
+          if (controller) controller.deleteSelectedEntity();
+        },
+        onScaleEntity: (factor) => {
+          if (controller) controller.scaleSelectedEntity(factor);
+        },
+        onStartMotion: (type) => {
+          if (controller) controller.startMotion(type);
+        },
+        onToggleMotion: () => {
+          if (controller) controller.toggleSelectedMotion();
+        },
       });
 
       controller = new XRSessionController({
@@ -235,14 +379,8 @@
         onStatusChange: ({ message, mode }) => {
           hud.setStatus(message, mode);
         },
-        onStateChange: ({ running, strokeCount, drawMode, airDistanceMeters, phoneBrushDistanceMeters }) => {
-          hud.setSessionState({
-            running,
-            strokeCount,
-            drawMode,
-            airDistanceMeters,
-            phoneBrushDistanceMeters,
-          });
+        onStateChange: (state) => {
+          hud.setSessionState(state);
         },
       });
 
@@ -252,17 +390,25 @@
         drawMode: controller.drawMode,
         airDistanceMeters: controller.airDistanceMeters,
         phoneBrushDistanceMeters: controller.phoneBrushDistanceMeters,
+        editMode: controller.editMode,
+        zoneCount: 0,
+        entityCount: 0,
+        selectedZoneId: null,
+        selectedEntityId: null,
+        selectedEntityHasMotion: false,
+        motionPlaying: false,
+        pendingPick: null,
       });
 
       controller.checkSupport().then(({ arSupported }) => {
         if (arSupported) {
           hud.setStatus(
-            "WebXR AR 지원 기기입니다. [AR 시작] 후 폰을 붓처럼 움직이며 그려 보세요.",
+            "[그리기]에서 폰 붓으로 그려 보고, [구역]/[개체] 탭에서 공간 구역과 이동 규칙을 시험해 보세요.",
             "AR 준비됨"
           );
         } else {
           hud.setStatus(
-            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 먼저 테스트해 보세요.",
+            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 구역·개체 조작을 먼저 테스트해 보세요.",
             "미리보기 가능"
           );
         }
