@@ -437,14 +437,19 @@ export class SceneManager {
       this._geoMarker.visible = false;
       return;
     }
-    const radius = Math.max(GEO_CONFIG.errorRingMinRadiusM, Number(errorRadius) || GEO_CONFIG.errorRingMinRadiusM);
+    const raw = Number(errorRadius) || GEO_CONFIG.errorRingMinRadiusM;
+    // 실제 오차(수 m~수십 m)는 화면을 벗어나므로, 보이는 링은 최대 반경까지 줄여 그린다(수치는 HUD에 그대로)
+    const radius = Math.max(
+      GEO_CONFIG.errorRingMinRadiusM,
+      Math.min(GEO_CONFIG.errorRingMaxRadiusM, raw)
+    );
     const color = corrected ? GEO_CONFIG.correctedRingColor : GEO_CONFIG.errorRingColor;
     this._geoRing.visible = true;
-    this._geoRing.position.set(position[0], position[1], position[2]);
+    this._geoRing.position.set(position[0], position[1] + 0.012, position[2]);
     this._geoRing.scale.set(radius, 1, radius);
     this._geoRing.material.color.setHex(color);
     this._geoMarker.visible = true;
-    this._geoMarker.position.set(position[0], position[1], position[2]);
+    this._geoMarker.position.set(position[0], position[1] + 0.02, position[2]);
     this._geoMarker.material.color.setHex(color);
   }
 

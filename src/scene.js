@@ -1,0 +1,557 @@
+// [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
+
+import * as THREE from "three";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG } from "../config.js";
+
+const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+const UNIT_BOX_EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+
+function makeZoneColor(color) {
+  return new THREE.Color(color);
+}
+
+export class SceneManager {
+  constructor(container, overlayRoot) {
+    this.container = container;
+    this.overlayRoot = overlayRoot;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(
+      70,
+      window.innerWidth / Math.max(window.innerHeight, 1),
+      0.01,
+      50
+    );
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.xr.enabled = true;
+    this.renderer.xr.setReferenceSpaceType(XR_CONFIG.referenceSpaceType);
+
+    const canvas = this.renderer.domElement;
+    canvas.style.position = "absolute";
+    canvas.style.inset = "0";
+    canvas.style.width = "100%";
+    canvas.style.height = "100%";
+    canvas.style.display = "none";
+    canvas.style.touchAction = "none";
+    this.container.insertBefore(canvas, this.overlayRoot);
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.15);
+    this.scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
+    dirLight.position.set(1, 3, 2);
+    this.scene.add(dirLight);
+
+    this.strokeGroup = new THREE.Group();
+    this.strokeGroup.name = "strokeGroup";
+    this.scene.add(this.strokeGroup);
+
+    // 공간 구역(반투명 박스)과 그 경계선
+    this.zoneGroup = new THREE.Group();
+    this.zoneGroup.name = "zoneGroup";
+    this.scene.add(this.zoneGroup);
+
+    // 배치한 3D 개체들
+    this.entityGroup = new THREE.Group();
+    this.entityGroup.name = "entityGroup";
+    this.scene.add(this.entityGroup);
+
+    // 기준점(GPS 앵커) 시각화 — 오차 반경 링과 기준점 마커
+    this.geoGroup = new THREE.Group();
+    this.geoGroup.name = "geoGroup";
+    this.scene.add(this.geoGroup);
+    this._geoRing = null;
+    this._geoMarker = null;
+    this.contentOffset = [0, 0, 0];
+
+    const ringGeo = new THREE.RingGeometry(
+      HIT_TEST_CONFIG.reticleInnerRadius,
+      HIT_TEST_CONFIG.reticleOuterRadius,
+      36
+    );
+    ringGeo.rotateX(-Math.PI / 2);
+    this.reticleMaterial = new THREE.MeshBasicMaterial({
+      color: HIT_TEST_CONFIG.reticleColor,
+      side: THREE.DoubleSide,
+    });
+    this.reticle = new THREE.Mesh(ringGeo, this.reticleMaterial);
+    this.reticle.matrixAutoUpdate = false;
+    this.reticle.visible = false;
+    this.scene.add(this.reticle);
+
+    this.brushTipIndicator = null;
+    this.ensureBrushTipIndicator();
+
+    this.previewGrid = null;
+    this._zoneMeshes = new Map();
+    this._entityMeshes = new Map();
+    this._pickRaycaster = new THREE.Raycaster();
+  }
+
+  ensureBrushTipIndicator() {
+    if (this.brushTipIndicator) return this.brushTipIndicator;
+
+    const tipGroup = new THREE.Group();
+    tipGroup.name = "brushTipIndicator";
+
+    const sphereGeo = new THREE.SphereGeometry(HIT_TEST_CONFIG.brushTipSphereRadius, 20, 16);
+    const sphereMat = new THREE.MeshBasicMaterial({
+      color: HIT_TEST_CONFIG.brushTipColor,
+    });
+    const sphereMesh = new THREE.Mesh(sphereGeo, sphereMat);
+    sphereMesh.name = "brushTipSphere";
+    tipGroup.add(sphereMesh);
+
+    const outerRingGeo = new THREE.RingGeometry(
+      HIT_TEST_CONFIG.brushTipRingInnerRadius,
+      HIT_TEST_CONFIG.brushTipRingOuterRadius,
+      32
+    );
+    const outerRingMat = new THREE.MeshBasicMaterial({
+      color: HIT_TEST_CONFIG.brushTipColor,
+      side: THREE.DoubleSide,
+    });
+    const outerRingMesh = new THREE.Mesh(outerRingGeo, outerRingMat);
+    outerRingMesh.name = "brushTipRing";
+    tipGroup.add(outerRingMesh);
+
+    tipGroup.visible = false;
+    this.scene.add(tipGroup);
+    this.brushTipIndicator = tipGroup;
+    return this.brushTipIndicator;
+  }
+
+  setBrushTipPosition(worldPos) {
+    const tip = this.ensureBrushTipIndicator();
+    if (!worldPos) return;
+    tip.position.copy(worldPos);
+    tip.quaternion.copy(this.camera.quaternion);
+    tip.updateMatrix();
+  }
+
+  setBrushTipVisible(visible) {
+    const tip = this.ensureBrushTipIndicator();
+    tip.visible = Boolean(visible);
+  }
+
+  getCanvas() {
+    return this.renderer.domElement;
+  }
+
+  showCanvas(isAR) {
+    this.renderer.xr.enabled = isAR;
+    this.renderer.domElement.style.display = "block";
+    if (!isAR) {
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+  }
+
+  hideCanvas() {
+    this.reticle.visible = false;
+    this.setBrushTipVisible(false);
+    this.setGeoAnchor({ visible: false });
+    this.renderer.domElement.style.display = "none";
+  }
+
+  setupPreviewEnvironment() {
+    this.camera.position.set(0, 0.85, 1.85);
+    this.camera.lookAt(0, HIT_TEST_CONFIG.fallbackFloorHeightMeters, -0.7);
+
+    if (!this.previewGrid) {
+      this.previewGrid = new THREE.GridHelper(4, 16, 0x3b495e, 0x222936);
+      this.previewGrid.name = "previewGrid";
+      this.previewGrid.position.y = HIT_TEST_CONFIG.fallbackFloorHeightMeters;
+      this.scene.add(this.previewGrid);
+    }
+  }
+
+  teardownPreviewEnvironment() {
+    if (this.previewGrid) {
+      this.scene.remove(this.previewGrid);
+      this.previewGrid.geometry.dispose();
+      this.previewGrid.material.dispose();
+      this.previewGrid = null;
+    }
+  }
+
+  setReticleFromMatrix(matrixArray, isAirMode = false) {
+    this.reticle.visible = true;
+    this.reticle.matrix.fromArray(matrixArray);
+    this.reticleMaterial.color.setHex(
+      isAirMode ? HIT_TEST_CONFIG.reticleAirColor : HIT_TEST_CONFIG.reticleColor
+    );
+  }
+
+  setReticleFromPosition(position, isAirMode = false) {
+    this.reticle.visible = true;
+    this.reticle.position.copy(position);
+    this.reticle.quaternion.identity();
+    this.reticle.scale.set(1, 1, 1);
+    this.reticle.updateMatrix();
+    this.reticleMaterial.color.setHex(
+      isAirMode ? HIT_TEST_CONFIG.reticleAirColor : HIT_TEST_CONFIG.reticleColor
+    );
+  }
+
+  hideReticle() {
+    this.reticle.visible = false;
+  }
+
+  resize(isAR) {
+    const width = window.innerWidth;
+    const height = Math.max(window.innerHeight, 1);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    if (!isAR) {
+      this.renderer.setSize(width, height);
+    }
+  }
+
+  render() {
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  // ===================== 공간 구역(Zone) =====================
+
+  ensureZoneMesh(zone) {
+    const existing = this._zoneMeshes.get(zone.id);
+    if (existing) return existing;
+
+    const group = new THREE.Group();
+    group.name = `zone_${zone.id}`;
+
+    const fillMaterial = new THREE.MeshBasicMaterial({
+      color: makeZoneColor(ZONE_CONFIG.color),
+      transparent: true,
+      opacity: ZONE_CONFIG.fillOpacity,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const fill = new THREE.Mesh(UNIT_BOX, fillMaterial);
+    fill.userData.zoneId = zone.id;
+    fill.userData.objectKind = "zone";
+    group.add(fill);
+
+    const edgeMaterial = new THREE.LineBasicMaterial({
+      color: makeZoneColor(ZONE_CONFIG.color),
+      transparent: true,
+      opacity: ZONE_CONFIG.edgeOpacity,
+    });
+    const edges = new THREE.LineSegments(UNIT_BOX_EDGES, edgeMaterial);
+    edges.userData.zoneId = zone.id;
+    edges.userData.objectKind = "zone";
+    group.add(edges);
+
+    this.zoneGroup.add(group);
+    const entry = { group, fill, edges, fillMaterial, edgeMaterial };
+    this._zoneMeshes.set(zone.id, entry);
+    return entry;
+  }
+
+  setZoneTransform(id, center, size) {
+    const entry = this._zoneMeshes.get(id);
+    if (!entry) return;
+    entry.group.position.set(center[0], center[1], center[2]);
+    entry.group.scale.set(size[0], size[1], size[2]);
+  }
+
+  removeZoneMesh(id) {
+    const entry = this._zoneMeshes.get(id);
+    if (!entry) return;
+    this.zoneGroup.remove(entry.group);
+    entry.fillMaterial.dispose();
+    entry.edgeMaterial.dispose();
+    this._zoneMeshes.delete(id);
+  }
+
+  syncZones(zones, { selectedId = null, warningIds = [] } = {}) {
+    const alive = new Set(zones.map((z) => z.id));
+    for (const id of [...this._zoneMeshes.keys()]) {
+      if (!alive.has(id)) this.removeZoneMesh(id);
+    }
+
+    for (const zone of zones) {
+      const entry = this.ensureZoneMesh(zone);
+      this.setZoneTransform(zone.id, zone.center, zone.size);
+      const selected = zone.id === selectedId;
+      const warning = warningIds.includes(zone.id);
+      const color = warning ? ZONE_CONFIG.warningColor : selected ? ZONE_CONFIG.selectedColor : ZONE_CONFIG.color;
+      entry.fillMaterial.color.setHex(color);
+      entry.fillMaterial.opacity = selected ? ZONE_CONFIG.selectedFillOpacity : ZONE_CONFIG.fillOpacity;
+      entry.edgeMaterial.color.setHex(color);
+    }
+  }
+
+  // ===================== 개체(Entity) =====================
+
+  createEntityGeometry(kind) {
+    if (kind === ENTITY_CONFIG.KINDS.SPHERE) {
+      return new THREE.SphereGeometry(0.5, 24, 18);
+    }
+    if (kind === ENTITY_CONFIG.KINDS.PILLAR) {
+      return new THREE.CylinderGeometry(0.5, 0.5, 1, 20);
+    }
+    return UNIT_BOX;
+  }
+
+  ensureEntityMesh(entity) {
+    const existing = this._entityMeshes.get(entity.id);
+    if (existing) return existing;
+
+    const group = new THREE.Group();
+    group.name = `entity_${entity.id}`;
+
+    const geometry = this.createEntityGeometry(entity.kind);
+    const material = new THREE.MeshStandardMaterial({
+      color: makeZoneColor(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.cube),
+      roughness: 0.45,
+      metalness: 0.1,
+      emissive: new THREE.Color(0x000000),
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.userData.entityId = entity.id;
+    mesh.userData.objectKind = "entity";
+    group.add(mesh);
+
+    const outlineMaterial = new THREE.LineBasicMaterial({
+      color: makeZoneColor(ENTITY_CONFIG.selectedColor),
+      transparent: true,
+      opacity: 0.95,
+    });
+    const outline = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), outlineMaterial);
+    outline.userData.entityId = entity.id;
+    outline.userData.objectKind = "entity";
+    outline.visible = false;
+    group.add(outline);
+
+    this.entityGroup.add(group);
+    const entry = { group, mesh, outline, material, outlineMaterial, kind: entity.kind };
+    this._entityMeshes.set(entity.id, entry);
+    return entry;
+  }
+
+  /** 개체의 위치·크기·자세(회전/맥동/빌보드)를 적용한다 */
+  setEntityTransform(id, center, size, pose = null) {
+    const entry = this._entityMeshes.get(id);
+    if (!entry) return;
+    const scaleMul = pose && Number.isFinite(pose.scaleMul) ? pose.scaleMul : 1;
+    entry.group.position.set(center[0], center[1], center[2]);
+    entry.group.scale.set(size[0] * scaleMul, size[1] * scaleMul, size[2] * scaleMul);
+
+    let rotationY = pose && Number.isFinite(pose.rotationY) ? pose.rotationY : 0;
+    if (pose && pose.billboard && this.camera) {
+      // 카메라를 바라보게 — 위치 차이의 yaw 만 쓴다
+      const dx = this.camera.position.x - center[0];
+      const dz = this.camera.position.z - center[2];
+      rotationY = Math.atan2(dx, dz);
+    }
+    entry.group.rotation.set(0, rotationY, 0);
+  }
+
+  removeEntityMesh(id) {
+    const entry = this._entityMeshes.get(id);
+    if (!entry) return;
+    this.entityGroup.remove(entry.group);
+    entry.outline.geometry.dispose();
+    entry.outlineMaterial.dispose();
+    entry.material.dispose();
+    if (entry.mesh.geometry !== UNIT_BOX) entry.mesh.geometry.dispose();
+    this._entityMeshes.delete(id);
+  }
+
+  syncEntities(entities, { selectedId = null, warningIds = [] } = {}) {
+    const alive = new Set(entities.map((e) => e.id));
+    for (const id of [...this._entityMeshes.keys()]) {
+      if (!alive.has(id)) this.removeEntityMesh(id);
+    }
+
+    for (const entity of entities) {
+      const entry = this.ensureEntityMesh(entity);
+      this.setEntityTransform(entity.id, entity.center, entity.size, {
+        rotationY: entity.rotationY,
+        scaleMul: entity.scaleMul,
+        billboard: entity.billboard,
+      });
+      const warning = warningIds.includes(entity.id);
+      entry.outline.visible = warning || entity.id === selectedId;
+      entry.outlineMaterial.color.setHex(warning ? ENTITY_CONFIG.warningColor : ENTITY_CONFIG.selectedColor);
+      entry.material.emissive.setHex(warning ? 0x5a0d13 : 0x000000);
+    }
+  }
+
+  applyEntityTransforms(entities) {
+    for (const entity of entities) {
+      this.setEntityTransform(entity.id, entity.center, entity.size, {
+        rotationY: entity.rotationY,
+        scaleMul: entity.scaleMul,
+        billboard: entity.billboard,
+      });
+    }
+  }
+
+  // ===================== 기준점(GPS 앵커) 시각화 =====================
+
+  ensureGeoObjects() {
+    if (!this._geoRing) {
+      const ringGeo = new THREE.RingGeometry(0.92, 1.0, 48);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: GEO_CONFIG.errorRingColor,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      });
+      this._geoRing = new THREE.Mesh(ringGeo, ringMat);
+      this._geoRing.name = "geoErrorRing";
+      this._geoRing.visible = false;
+      this.geoGroup.add(this._geoRing);
+    }
+    if (!this._geoMarker) {
+      const markerGeo = new THREE.CylinderGeometry(
+        GEO_CONFIG.anchorMarkerRadiusM,
+        GEO_CONFIG.anchorMarkerRadiusM,
+        0.01,
+        16
+      );
+      const markerMat = new THREE.MeshBasicMaterial({ color: GEO_CONFIG.errorRingColor });
+      this._geoMarker = new THREE.Mesh(markerGeo, markerMat);
+      this._geoMarker.name = "geoAnchorMarker";
+      this._geoMarker.visible = false;
+      this.geoGroup.add(this._geoMarker);
+    }
+  }
+
+  /**
+   * 기준점 표시 — position(월드), errorRadius(미터). corrected 이면 색을 바꿔 '보정 적용 중'을 보인다.
+   */
+  setGeoAnchor({ visible = false, position = null, errorRadius = 1, corrected = false } = {}) {
+    this.ensureGeoObjects();
+    if (!visible || !position) {
+      this._geoRing.visible = false;
+      this._geoMarker.visible = false;
+      return;
+    }
+    const raw = Number(errorRadius) || GEO_CONFIG.errorRingMinRadiusM;
+    // 실제 오차(수 m~수십 m)는 화면을 벗어나므로, 보이는 링은 최대 반경까지 줄여 그린다(수치는 HUD에 그대로)
+    const radius = Math.max(
+      GEO_CONFIG.errorRingMinRadiusM,
+      Math.min(GEO_CONFIG.errorRingMaxRadiusM, raw)
+    );
+    const color = corrected ? GEO_CONFIG.correctedRingColor : GEO_CONFIG.errorRingColor;
+    this._geoRing.visible = true;
+    this._geoRing.position.set(position[0], position[1] + 0.012, position[2]);
+    this._geoRing.scale.set(radius, 1, radius);
+    this._geoRing.material.color.setHex(color);
+    this._geoMarker.visible = true;
+    this._geoMarker.position.set(position[0], position[1] + 0.02, position[2]);
+    this._geoMarker.material.color.setHex(color);
+  }
+
+  /**
+   * GPS 보정 오프셋을 콘텐츠 전체(선·구역·개체·기준점 표시)에 적용한다.
+   * 그리는 좌표계는 그대로 두고 '보이는 위치'만 옮겨, 두 기기 사이 기준을 맞춘다.
+   */
+  setContentOffset(offset) {
+    const o = Array.isArray(offset) ? offset : [0, 0, 0];
+    const changed =
+      Math.abs(o[0] - this.contentOffset[0]) > 1e-6 ||
+      Math.abs(o[1] - this.contentOffset[1]) > 1e-6 ||
+      Math.abs(o[2] - this.contentOffset[2]) > 1e-6;
+    if (!changed) return false;
+    this.contentOffset = [o[0] || 0, o[1] || 0, o[2] || 0];
+    for (const group of [this.strokeGroup, this.zoneGroup, this.entityGroup, this.geoGroup]) {
+      if (group) group.position.set(this.contentOffset[0], this.contentOffset[1], this.contentOffset[2]);
+    }
+    return true;
+  }
+
+  // ===================== 선택용 레이캐스트 =====================
+
+  _firstHitId(objects) {
+    for (const object of objects) {
+      let node = object;
+      while (node) {
+        if (node.userData && node.userData.entityId) {
+          return { type: "entity", id: node.userData.entityId };
+        }
+        if (node.userData && node.userData.zoneId) {
+          return { type: "zone", id: node.userData.zoneId };
+        }
+        node = node.parent;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 화면 좌표(NDC) 아래에 있는 개체를 먼저, 없으면 구역을 돌려준다.
+   * (구역은 부피라서 먼저 잡히면 안쪽 개체를 가리므로 개체 우선)
+   */
+  pick(ndcX, ndcY, camera) {
+    const cam = camera || this.camera;
+    if (!cam) return null;
+    this.scene.updateMatrixWorld(true);
+    cam.updateMatrixWorld();
+    this._pickRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), cam);
+
+    const entityHits = this._pickRaycaster.intersectObjects(this.entityGroup.children, true);
+    const entityPick = this._firstHitId(entityHits.map((h) => h.object));
+    if (entityPick) return entityPick;
+
+    // 구역은 부피라서 광선이 여러 구역을 통과할 수 있다.
+    // 탭한 지점에서 '중심이 광선에 가장 가까운' 구역을 고른다(앞뒤로 겹쳐 보일 때 예측 가능).
+    const zoneHits = this._pickRaycaster.intersectObjects(this.zoneGroup.children, true);
+    if (zoneHits.length === 0) return null;
+
+    const entryByZone = new Map();
+    for (const hit of zoneHits) {
+      let node = hit.object;
+      let zoneId = null;
+      while (node) {
+        if (node.userData && node.userData.zoneId) {
+          zoneId = node.userData.zoneId;
+          break;
+        }
+        node = node.parent;
+      }
+      if (!zoneId) continue;
+      const known = entryByZone.get(zoneId);
+      if (!known || hit.distance < known) entryByZone.set(zoneId, hit.distance);
+    }
+    if (entryByZone.size === 0) return null;
+
+    const ray = this._pickRaycaster.ray;
+    let best = null;
+    for (const [zoneId, distance] of entryByZone) {
+      const entry = this._zoneMeshes.get(zoneId);
+      if (!entry) continue;
+      const toCenter = entry.group.position.clone().sub(ray.origin);
+      const perpendicular = toCenter.clone().cross(ray.direction).length();
+      if (!best || perpendicular < best.perpendicular - 0.01 ||
+        (Math.abs(perpendicular - best.perpendicular) <= 0.01 && distance < best.distance)) {
+        best = { zoneId, distance, perpendicular };
+      }
+    }
+    return best ? { type: "zone", id: best.zoneId } : null;
+  }
+
+  /** 지정한 높이의 수평면과 화면 광선의 교점 (개체 끌기 이동에 사용) */
+  pointerToHorizontalPlane(ndcX, ndcY, heightY, camera) {
+    const cam = camera || this.camera;
+    if (!cam) return null;
+    this.scene.updateMatrixWorld(true);
+    cam.updateMatrixWorld();
+    this._pickRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), cam);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -heightY);
+    const point = new THREE.Vector3();
+    const hit = this._pickRaycaster.ray.intersectPlane(plane, point);
+    if (!hit) return null;
+    return point;
+  }
+}
