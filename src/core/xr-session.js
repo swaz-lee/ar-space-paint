@@ -1006,8 +1006,8 @@ export class XRSessionController {
       this.geoManager.startSimulation({ timeSeconds: 0 });
       this._simTime = 0;
       const point = this._surfacePoint(this._pointerNdc);
-      const arPosition = point ? [point.x, point.y, point.z] : this._cameraWorldPosition();
-      this.geoManager.lockAnchor({ arPosition });
+      const markerPosition = point ? [point.x, point.y, point.z] : null;
+      this.geoManager.lockAnchor({ arPosition: this._cameraWorldPosition(), markerPosition });
       this._status("시뮬레이션 기준점을 잡았습니다 — 실제 GPS 가 아니므로 표시되는 위치는 가상입니다.");
     }
     this._emitState();
@@ -1021,8 +1021,9 @@ export class XRSessionController {
       return null;
     }
     const point = this._surfacePoint(this._pointerNdc);
-    const arPosition = point ? [point.x, point.y, point.z] : this._cameraWorldPosition();
-    const reference = this.geoManager.lockAnchor({ arPosition });
+    const arPosition = this._cameraWorldPosition();
+    const markerPosition = point ? [point.x, point.y, point.z] : null;
+    const reference = this.geoManager.lockAnchor({ arPosition, markerPosition });
     if (!reference) return null;
     this._status(
       reference.altitudeUsed
@@ -1097,7 +1098,7 @@ export class XRSessionController {
     this._applyGeoOffset();
     this.sceneManager.setGeoAnchor({
       visible: true,
-      position: reference.arOrigin,
+      position: reference.marker || reference.arOrigin,
       errorRadius: snapshot.errorRadiusM || GEO_CONFIG.errorRingMinRadiusM,
       corrected: result.applied,
     });

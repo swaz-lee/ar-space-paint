@@ -307,7 +307,7 @@ export class GeoAnchorManager {
    * 기준점 잠금 — 지금의 GPS fix 를 절대 기준으로 삼고, 그 순간의 AR 월드 위치를 함께 기록한다.
    * AR 월드와 GPS 를 잇는 연결고리이므로, 기준점이 없으면 GPS 보정은 아무 일도 하지 않는다.
    */
-  lockAnchor({ arPosition = [0, 0, 0], yawRad = null } = {}) {
+  lockAnchor({ arPosition = [0, 0, 0], markerPosition = null, yawRad = null } = {}) {
     if (!this.fix) return null;
     const quality = fixQuality(this.fix, this.config);
     const useAlt = quality.altitudeUsable;
@@ -316,12 +316,16 @@ export class GeoAnchorManager {
       : this.headingDeg !== null
         ? -this.headingDeg * DEG_TO_RAD
         : this.reference?.yawRad || 0;
+    const marker = markerPosition || arPosition;
     this.reference = {
       lat: this.fix.lat,
       lon: this.fix.lon,
       alt: useAlt ? this.fix.alt : this.reference?.alt ?? 0,
       yawRad: yaw,
+      // arOrigin 은 '잠글 때의 기기(카메라) AR 위치' — GPS 이동량을 그대로 대응시키는 기준점
       arOrigin: [arPosition[0] || 0, arPosition[1] || 0, arPosition[2] || 0],
+      // marker 는 화면에 그리는 기준점 표시 위치(보통 사용자가 짚은 바닥 지점)
+      marker: [marker[0] || 0, marker[1] || 0, marker[2] || 0],
       altitudeUsed: useAlt,
       lockedAt: this.now(),
     };
@@ -431,7 +435,13 @@ export class GeoAnchorManager {
       manualOffset: [...this.manualOffset],
       hasReference: Boolean(this.reference),
       reference: this.reference
-        ? { lat: this.reference.lat, lon: this.reference.lon, alt: this.reference.alt, yawRad: this.reference.yawRad }
+        ? {
+            lat: this.reference.lat,
+            lon: this.reference.lon,
+            alt: this.reference.alt,
+            yawRad: this.reference.yawRad,
+            marker: [...(this.reference.marker || this.reference.arOrigin || [0, 0, 0])],
+          }
         : null,
       headingDeg: this.headingDeg,
       error: this.lastError,
