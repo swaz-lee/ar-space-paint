@@ -22,11 +22,15 @@ export class AnchorManager {
   }
 
   setOrigin(worldPosition, rotationY = 0) {
+    // Vector3 와 [x,y,z] 배열 둘 다 받는다(장면 복원 시 저장된 원점 배열 그대로 사용)
+    const x = Array.isArray(worldPosition) ? Number(worldPosition[0]) || 0 : worldPosition.x;
+    const y = Array.isArray(worldPosition) ? Number(worldPosition[1]) || 0 : worldPosition.y;
+    const z = Array.isArray(worldPosition) ? Number(worldPosition[2]) || 0 : worldPosition.z;
     this.origin = {
-      position: [worldPosition.x, worldPosition.y, worldPosition.z],
-      rotationY,
+      position: [x, y, z],
+      rotationY: Number.isFinite(rotationY) ? rotationY : 0,
     };
-    this._originVec.set(worldPosition.x, worldPosition.y, worldPosition.z);
+    this._originVec.set(x, y, z);
     this.isOriginSet = true;
   }
 

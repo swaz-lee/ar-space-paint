@@ -355,6 +355,41 @@ export class GeoAnchorManager {
     return this.manualOffset;
   }
 
+  /** 장면 복원 — 저장해 둔 GPS 기준점 힌트(월드 좌표로 되돌린 arOrigin/marker)와 수동 오프셋을 되살린다.
+   *  실제 위치 fix 는 다시 들어오기 전까지는 비어 있으므로 상태는 꺼짐으로 둔다. */
+  restoreHint({ reference = null, manualOffset = [0, 0, 0] } = {}) {
+    this.correction = [0, 0, 0];
+    this.manualOffset = (Array.isArray(manualOffset) ? manualOffset : [0, 0, 0]).map((v) =>
+      isFiniteNumber(v) ? clamp(v, -this.config.maxManualOffsetMeters, this.config.maxManualOffsetMeters) : 0
+    );
+    if (reference && isFiniteNumber(reference.lat) && isFiniteNumber(reference.lon)) {
+      const arOrigin = Array.isArray(reference.arOrigin) ? reference.arOrigin : [0, 0, 0];
+      const marker = Array.isArray(reference.marker) ? reference.marker : arOrigin;
+      this.reference = {
+        lat: reference.lat,
+        lon: reference.lon,
+        alt: isFiniteNumber(reference.alt) ? reference.alt : 0,
+        yawRad: isFiniteNumber(reference.yawRad) ? reference.yawRad : 0,
+        arOrigin: [arOrigin[0], arOrigin[1], arOrigin[2]],
+        marker: [marker[0], marker[1], marker[2]],
+        altitudeUsed: Boolean(reference.altitudeUsed),
+        lockedAt: this.now(),
+      };
+    } else {
+      this.reference = null;
+    }
+    return this.reference;
+  }
+
+  clearRestored() {
+    this.reference = null;
+    this.correction = [0, 0, 0];
+    this.manualOffset = [0, 0, 0];
+    this.fix = null;
+    this.simulated = false;
+    this.status = "off";
+  }
+
   /**
    * AR 추적 위치와 GPS 힌트를 비교해 '콘텐츠에 적용할 보정 벡터'를 부드럽게 갱신한다.
    *  delta  = gpsWorld - arPosition      (기기 기준점이 어긋난 양)

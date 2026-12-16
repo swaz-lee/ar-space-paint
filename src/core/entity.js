@@ -217,6 +217,38 @@ export class EntityManager {
     return true;
   }
 
+  /** 장면 복원 — 검증·월드 변환이 끝난 개체 목록으로 통째로 교체한다 */
+  restore(entities = []) {
+    this.entities = (entities || []).map((e) => {
+      const motion = e.motion ? normalizeRig(e.motion) : null;
+      const pose = e.pose || {};
+      return {
+        id: e.id,
+        kind: e.kind,
+        center: [e.center[0], e.center[1], e.center[2]],
+        size: [e.size[0], e.size[1], e.size[2]],
+        zoneId: e.zoneId ?? null,
+        motion,
+        motionPlaying: Boolean(e.motionPlaying),
+        motionTime: Number.isFinite(e.motionTime) ? e.motionTime : 0,
+        motionBase: motion && !motion.path ? [e.center[0], e.center[1], e.center[2]] : null,
+        pose: {
+          rotationY: Number.isFinite(pose.rotationY) ? pose.rotationY : 0,
+          scaleMul: Number.isFinite(pose.scaleMul) ? pose.scaleMul : 1,
+          billboard: Boolean(pose.billboard),
+        },
+      };
+    });
+    this.selectedId = null;
+    let maxSeq = 0;
+    for (const entity of this.entities) {
+      const m = /^e_(\d+)$/.exec(entity.id);
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+    }
+    this._seq = Math.max(this._seq, maxSeq);
+    return this.entities.length;
+  }
+
   /** 모션(경로+레이어 조합) 붙이기 — 예전 단일 프리셋 객체도 rig 로 정규화해 받는다 */
   setMotion(id, motion) {
     const entity = this.get(id);
@@ -330,6 +362,11 @@ export class EntityManager {
             baseCenter[1] + (sample.offset ? sample.offset[1] : 0),
             baseCenter[2] + (sample.offset ? sample.offset[2] : 0),
           ];
+
+      // 비정상 수치(NaN/Infinity)가 섞이면 이번 프레임은 건너뛴다 — 메시가 사라지는 일 방지
+      if (!desired.every((v) => Number.isFinite(v)) || !Number.isFinite(sample.rotationY || 0) || !Number.isFinite(sample.scaleMul || 1)) {
+        continue;
+      }
 
       const ownZone = zones.find((z) => z.id === entity.zoneId) || null;
       const otherZones = ownZone

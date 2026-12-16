@@ -81,6 +81,9 @@ export class PointerInputManager {
 
   _onPointerDown(event) {
     if (this._isInteractiveUI(event.target)) return;
+    // 마우스 오른쪽/가운데 버튼과 보조 손가락(멀티터치 두 번째 손가락)은 무시 — 첫 손가락만 추적한다
+    if (typeof event.button === "number" && event.button > 0) return;
+    if (event.isPrimary === false) return;
     if (this.activePointerId !== null) return;
 
     this.activePointerId = event.pointerId;

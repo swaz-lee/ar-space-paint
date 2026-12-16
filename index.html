@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.6.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.7.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -253,7 +253,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.6.0 · schema 1</span>
+            <span id="version-label" class="badge">v0.7.0 · schema 2</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -272,6 +272,7 @@
             <button id="btn-edit-zone" class="tab-btn" type="button">구역</button>
             <button id="btn-edit-entity" class="tab-btn" type="button">개체</button>
             <button id="btn-edit-anchor" class="tab-btn" type="button">기준점</button>
+            <button id="btn-edit-scene" class="tab-btn" type="button">장면</button>
           </div>
 
           <div id="group-paint" class="tab-panel">
@@ -359,6 +360,19 @@
               <button id="btn-geo-z-plus" class="chip-btn" type="button">Z+</button>
               <button id="btn-geo-reset" class="chip-btn" type="button">수동 0</button>
             </div>
+          </div>
+
+          <div id="group-scene" class="tab-panel" hidden>
+            <div class="chip-group" role="group" aria-label="장면 저장">
+              <button id="btn-scene-save" class="chip-btn" type="button">지금 저장</button>
+              <button id="btn-scene-export" class="chip-btn" type="button">JSON 내보내기</button>
+              <button id="btn-scene-import" class="chip-btn" type="button">JSON 가져오기</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="장면 위치">
+              <button id="btn-scene-place" class="chip-btn" type="button">기준점 놓기</button>
+            </div>
+            <input id="scene-import-file" type="file" accept="application/json,.json" hidden />
+            <div id="scene-status" class="hud-note">장면 · 아직 저장 없음</div>
           </div>
 
           <div class="hud-bottom" data-ui-control="true">
@@ -471,6 +485,18 @@
         onGeoResetManual: () => {
           if (controller) controller.resetGeoManual();
         },
+        onSceneSave: () => {
+          if (controller) controller.saveScene();
+        },
+        onSceneExport: () => {
+          if (controller) controller.exportSceneJsonFile();
+        },
+        onSceneImportFile: (file) => {
+          if (controller) controller.importSceneFile(file);
+        },
+        onScenePlace: () => {
+          if (controller) controller.beginScenePlacement();
+        },
       });
 
       controller = new XRSessionController({
@@ -489,12 +515,12 @@
       controller.checkSupport().then(({ arSupported }) => {
         if (arSupported) {
           hud.setStatus(
-            "[그리기]에서 폰 붓으로 그려 보고, [구역]/[개체]에서 공간·이동 조합을, [기준점]에서 GPS 보정을 시험해 보세요.",
+            "[그리기]에서 폰 붓으로 그려 보고, [구역]/[개체]에서 공간·이동 조합을, [기준점]에서 GPS 보정을, [장면]에서 저장·내보내기를 해 보세요.",
             "AR 준비됨"
           );
         } else {
           hud.setStatus(
-            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 구역·개체·모션·기준점을 먼저 테스트해 보세요.",
+            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 구역·개체·모션·기준점·장면 저장을 먼저 테스트해 보세요.",
             "미리보기 가능"
           );
         }

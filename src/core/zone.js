@@ -193,6 +193,24 @@ export class ZoneManager {
     return true;
   }
 
+  /** 장면 복원 — 이미 검증된 구역 목록으로 통째로 교체하고 id 번호(_seq)를 이어 간다 */
+  restore(zones = []) {
+    this.zones = (zones || []).map((z, index) => ({
+      id: z.id,
+      label: z.label || `${this.config.labelPrefix} ${index + 1}`,
+      center: [z.center[0], z.center[1], z.center[2]],
+      size: [z.size[0], z.size[1], z.size[2]],
+    }));
+    this.selectedId = null;
+    let maxSeq = 0;
+    for (const zone of this.zones) {
+      const m = /^z_(\d+)$/.exec(zone.id);
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+    }
+    this._seq = Math.max(this._seq, maxSeq);
+    return this.zones.length;
+  }
+
   /**
    * world 좌표가 들어 있는 구역(여럿이면 가장 작은 구역).
    * tolerance: 바닥에 놓인 구역은 밑면이 감지 평면보다 살짝 떠 있으므로,

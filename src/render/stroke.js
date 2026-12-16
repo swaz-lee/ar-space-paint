@@ -75,24 +75,8 @@ export class StrokeManager {
     this.smoothingAlpha = alpha;
   }
 
-  beginStroke(rawWorldPoint, brushOverride = null) {
-    if (!rawWorldPoint) return null;
-
-    if (this.activeStroke) {
-      this.endStroke();
-    }
-
-    // 새 획 시작 시 스무딩 상태 초기화 후 첫 점은 raw 그대로 사용
-    this.resetSmoothingState();
-    const firstSmoothed = smoothPointEMA(rawWorldPoint, null, this.smoothingAlpha);
-
-    this.anchorManager.ensureOrigin(firstSmoothed, 0);
-
-    const brush = {
-      ...STROKE_DEFAULTS.brush,
-      ...(brushOverride || {}),
-    };
-
+  /** 선 하나를 그리는 Three.js 객체 묶음 생성(획 시작·장면 복원 공용) */
+  _createStrokeScene(brush) {
     const strokeGroup = new THREE.Group();
     strokeGroup.frustumCulled = false;
 
@@ -125,7 +109,29 @@ export class StrokeManager {
     points.frustumCulled = false;
     strokeGroup.add(points);
 
-    this.parentGroup.add(strokeGroup);
+    return { strokeGroup, geometry, line, lineMaterial, points, pointsMaterial };
+  }
+
+  beginStroke(rawWorldPoint, brushOverride = null) {
+    if (!rawWorldPoint) return null;
+
+    if (this.activeStroke) {
+      this.endStroke();
+    }
+
+    // 새 획 시작 시 스무딩 상태 초기화 후 첫 점은 raw 그대로 사용
+    this.resetSmoothingState();
+    const firstSmoothed = smoothPointEMA(rawWorldPoint, null, this.smoothingAlpha);
+
+    this.anchorManager.ensureOrigin(firstSmoothed, 0);
+
+    const brush = {
+      ...STROKE_DEFAULTS.brush,
+      ...(brushOverride || {}),
+    };
+
+    const objects = this._createStrokeScene(brush);
+    this.parentGroup.add(objects.strokeGroup);
 
     const localPoint = this.anchorManager.worldToLocal(firstSmoothed);
     this.activeStroke = {
@@ -133,12 +139,7 @@ export class StrokeManager {
       brush,
       localPoints: [localPoint],
       worldPoints: [firstSmoothed.clone()],
-      strokeGroup,
-      line,
-      points,
-      geometry,
-      lineMaterial,
-      pointsMaterial,
+      ...objects,
     };
 
     this._lastSmoothedPoint = firstSmoothed.clone();
@@ -224,6 +225,58 @@ export class StrokeManager {
 
   getStrokeCount() {
     return this.strokes.length + (this.activeStroke ? 1 : 0);
+  }
+
+  /** 저장용 — 완료된 선들의 로컬 좌표(localPoints)와 브러시만 돌려준다(Three 객체 제외) */
+  exportStrokes() {
+    return this.strokes.map((s) => ({
+      id: s.id,
+      brush: { ...s.brush },
+      points: s.localPoints.map((pt) =>
+        Array.isArray(pt) ? [pt[0], pt[1], pt[2]] : [pt.x, pt.y, pt.z]
+      ),
+    }));
+  }
+
+  /**
+   * 장면 복원 — 현재 앵커 원점 기준 로컬 좌표 목록으로 선 객체를 다시 만든다(앵커는 건드리지 않음).
+   * 반환값: 복원한 선 개수
+   */
+  restoreStrokes(list = []) {
+    this.resetSmoothingState();
+    if (this.activeStroke) {
+      this._disposeStrokeObject(this.activeStroke);
+      this.activeStroke = null;
+    }
+    for (const stroke of this.strokes) {
+      this._disposeStrokeObject(stroke);
+    }
+    this.strokes = [];
+
+    let restored = 0;
+    for (const item of list || []) {
+      const localPoints = (item.points || [])
+        .filter((pt) => pt && (Array.isArray(pt) || typeof pt === "object"))
+        .map((pt) => (Array.isArray(pt) ? [pt[0], pt[1], pt[2]] : [pt.x, pt.y, pt.z]))
+        .filter((pt) => pt.every((v) => Number.isFinite(v)));
+      if (localPoints.length < STROKE_DEFAULTS.minPointsForLine) continue;
+
+      const brush = { ...STROKE_DEFAULTS.brush, ...(item.brush || {}) };
+      const objects = this._createStrokeScene(brush);
+      this.parentGroup.add(objects.strokeGroup);
+      const worldPoints = localPoints.map((pt) => this.anchorManager.localToWorld(pt));
+      const stroke = {
+        id: item.id || `s_restored_${restored + 1}`,
+        brush,
+        localPoints,
+        worldPoints,
+        ...objects,
+      };
+      this._syncGeometry(stroke);
+      this.strokes.push(stroke);
+      restored += 1;
+    }
+    return restored;
   }
 
   _syncGeometry(stroke) {

@@ -1,7 +1,7 @@
-// [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점), 범용 모션(경로+레이어) 상수, GPS 기준점 상수 정의
+// [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 범용 모션(경로+레이어) 상수, GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.6.0";
-export const SCHEMA_VERSION = 1;
+export const APP_VERSION = "0.7.0";
+export const SCHEMA_VERSION = 2;
 
 export const DRAW_MODES = {
   PHONE_BRUSH: "phoneBrush",
@@ -9,12 +9,13 @@ export const DRAW_MODES = {
   AIR: "air",
 };
 
-// 상단 HUD 편집 탭 — 그리기(0.4.0 기능 유지) / 공간 구역 / 개체 제어 / 기준점(0.6.0 신규)
+// 상단 HUD 편집 탭 — 그리기(0.4.0 기능 유지) / 공간 구역 / 개체 제어 / 기준점(0.6.0) / 장면(0.7.0 저장·불러오기)
 export const EDIT_MODES = {
   PAINT: "paint",
   ZONE: "zone",
   ENTITY: "entity",
   ANCHOR: "anchor",
+  SCENE: "scene",
 };
 
 export const AIR_DISTANCE_OPTIONS = [1.0, 1.5, 2.0];
@@ -204,6 +205,7 @@ export const MOTION_CONFIG = {
  */
 export const GEO_CONFIG = {
   enabledByDefault: false,
+  updateIntervalSeconds: 0.1, // 보정 재계산 주기 — 매 프레임 대신 10Hz로 제한(발열·배터리)
   // 정확도(m) 임계값 — 좋음/보통/나쁨 판정과 보정 가중치
   accuracyGoodM: 10,
   accuracyFairM: 30,
@@ -233,4 +235,32 @@ export const GEO_CONFIG = {
   errorRingMaxRadiusM: 0.9, // 화면에 보이도록 그리는 링의 최대 반경(실제 오차 수치는 HUD 에 표시)
   watchTimeoutMs: 10000,
   watchMaximumAgeMs: 1000,
+};
+
+/**
+ * 장면(Scene) 저장·불러오기 (0.7.0) — SCHEMA_VERSION 2.
+ * 모든 좌표는 로컬 앵커 원점 기준 미터(m) 좌표로 저장하고, 기기 절대좌표·Three.js 객체는 섞지 않는다.
+ */
+export const SCENE_CONFIG = {
+  schemaVersion: 2,
+  storageKey: "ar_space_paint:v2:autosave",
+  metaKey: "ar_space_paint:v2:meta",
+  corruptKeyPrefix: "ar_space_paint:corrupt:",
+  autosaveDebounceMs: 600, // 획 종료·구역/개체/모션 변경 뒤 잠시 모았다가 저장
+  exportFilePrefix: "ar-space-paint",
+  maxStrokes: 2000,
+  maxPointsPerStroke: 20000,
+  maxZones: 200,
+  maxEntities: 500,
+  maxCoordinateAbs: 5000, // 비정상적으로 먼 좌표(미터) 상한 — NaN/폭주 값 방어
+  minEntitySize: 0.02,
+  maxEntitySize: 8.0,
+  corruptBackupLimit: 3,
+};
+
+/** 세션·입력 안정성 상수 (0.7.0 — 백그라운드 복귀 dt 폭주 방지, 탭/드래그 판정) */
+export const SESSION_CONFIG = {
+  maxFrameDtSeconds: 0.05, // 프레임 간 시간 상한 — 화면 복귀 때 모션이 순간이동하지 않게
+  tapMoveThresholdNdc: 0.025, // NDC 기준 — 이보다 적게 움직이면 '탭'
+  tapMaxDurationMs: 700, // 탭으로 볼 최대 누름 시간 — 길게 누른 뒤 떼면 탭으로 보지 않는다
 };

@@ -1,4 +1,4 @@
-// [MODULE] src/ui/hud.js — 편집 탭(그리기/구역/개체/기준점), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점 버튼, 상태 표시 제어
+// [MODULE] src/ui/hud.js — 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
 
 import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG } from "../config.js";
 
@@ -42,6 +42,10 @@ export class HudController {
     onGeoToggleSimulation,
     onGeoNudge,
     onGeoResetManual,
+    onSceneSave,
+    onSceneExport,
+    onSceneImportFile,
+    onScenePlace,
   } = {}) {
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
@@ -71,6 +75,14 @@ export class HudController {
     this.groupZone = document.getElementById("group-zone");
     this.groupEntity = document.getElementById("group-entity");
     this.groupAnchor = document.getElementById("group-anchor");
+    this.tabScene = document.getElementById("btn-edit-scene");
+    this.groupScene = document.getElementById("group-scene");
+    this.btnSceneSave = document.getElementById("btn-scene-save");
+    this.btnSceneExport = document.getElementById("btn-scene-export");
+    this.btnSceneImport = document.getElementById("btn-scene-import");
+    this.btnScenePlace = document.getElementById("btn-scene-place");
+    this.sceneImportFile = document.getElementById("scene-import-file");
+    this.sceneStatusEl = document.getElementById("scene-status");
 
     this.btnZoneAdd = document.getElementById("btn-zone-add");
     this.btnZoneWider = document.getElementById("btn-zone-wider");
@@ -125,6 +137,7 @@ export class HudController {
     this._lastMode = "";
     this._lastAnchorText = "";
     this._lastMotionText = "";
+    this._lastSceneText = "";
 
     if (this.versionEl) {
       this.versionEl.textContent = `v${APP_VERSION} · schema ${SCHEMA_VERSION}`;
@@ -150,6 +163,26 @@ export class HudController {
     this._bind(this.tabZone, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ZONE));
     this._bind(this.tabEntity, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ENTITY));
     this._bind(this.tabAnchor, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ANCHOR));
+    this._bind(this.tabScene, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.SCENE));
+
+    this._bind(this.btnSceneSave, () => onSceneSave && onSceneSave());
+    this._bind(this.btnSceneExport, () => onSceneExport && onSceneExport());
+    this._bind(this.btnSceneImport, () => {
+      if (this.sceneImportFile && typeof this.sceneImportFile.click === "function") {
+        this.sceneImportFile.click();
+      }
+    });
+    this._bind(this.btnScenePlace, () => onScenePlace && onScenePlace());
+    if (this.sceneImportFile && typeof this.sceneImportFile.addEventListener === "function") {
+      this.sceneImportFile.addEventListener("change", (event) => {
+        const input = event && event.target ? event.target : this.sceneImportFile;
+        const file = input && input.files && input.files[0] ? input.files[0] : null;
+        if (file && onSceneImportFile) onSceneImportFile(file);
+        try {
+          input.value = "";
+        } catch (_) {}
+      });
+    }
 
     this._bind(this.btnZoneAdd, () => onAddZone && onAddZone());
     this._bind(this.btnZoneWider, () => onResizeZone && onResizeZone("width", 1));
@@ -264,16 +297,54 @@ export class HudController {
     const isZone = editMode === EDIT_MODES.ZONE;
     const isEntity = editMode === EDIT_MODES.ENTITY;
     const isAnchor = editMode === EDIT_MODES.ANCHOR;
+    const isScene = editMode === EDIT_MODES.SCENE;
 
     this._setActive(this.tabPaint, isPaint);
     this._setActive(this.tabZone, isZone);
     this._setActive(this.tabEntity, isEntity);
     this._setActive(this.tabAnchor, isAnchor);
+    this._setActive(this.tabScene, isScene);
 
     this._setHidden(this.groupPaint, !isPaint);
     this._setHidden(this.groupZone, !isZone);
     this._setHidden(this.groupEntity, !isEntity);
     this._setHidden(this.groupAnchor, !isAnchor);
+    this._setHidden(this.groupScene, !isScene);
+  }
+
+  /** 장면 탭 상태줄 — 저장 시각·개수·경고(용량 초과 등)를 한 줄로 */
+  setSceneInfo(info) {
+    if (!this.sceneStatusEl || !info) return;
+    let text;
+    const state = info.saveState || "idle";
+    if (state === "quota" || state === "no-storage" || state === "error" || state === "corrupt" || state === "invalid") {
+      text = `장면 · ${info.message || "저장에 문제가 있습니다."}`;
+    } else {
+      const parts = ["장면"];
+      const hasSaved = state === "saved" || state === "restored" || (Number(info.revision) > 0 && Boolean(info.savedAt));
+      if (hasSaved) {
+        let timeLabel = "";
+        if (info.savedAt) {
+          try {
+            const d = new Date(info.savedAt);
+            timeLabel = ` ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+          } catch (_) {}
+        }
+        parts.push(`저장됨${timeLabel}${info.revision ? ` r${info.revision}` : ""}`);
+      } else {
+        parts.push("아직 저장 없음");
+      }
+      parts.push(`구역 ${info.zoneCount || 0}`);
+      parts.push(`개체 ${info.entityCount || 0}`);
+      parts.push(`선 ${info.strokeCount || 0}`);
+      if (state === "restored") parts.push("불러옴");
+      text = parts.join(" · ");
+      if (info.message) text += ` · ${info.message}`;
+    }
+    if (text !== this._lastSceneText) {
+      this.sceneStatusEl.textContent = text;
+      this._lastSceneText = text;
+    }
   }
 
   setSessionState({
@@ -294,6 +365,8 @@ export class HudController {
     motionLoop = false,
     motionCurve = false,
     anchor = null,
+    placingScene = false,
+    sceneInfo = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -390,6 +463,11 @@ export class HudController {
       this._setDisabled(btn, !running);
     }
     this._setActive(this.btnGeoSim, anchorStatus === "simulated");
+
+    // 장면 탭 — 저장·내보내기·가져오기는 대기 중에도 쓰고, 기준점 놓기는 세션 실행 중에만
+    this._setDisabled(this.btnScenePlace, !running);
+    this._setActive(this.btnScenePlace, Boolean(placingScene));
+    this.setSceneInfo(sceneInfo);
 
     this.setAnchorStatus(anchor);
   }

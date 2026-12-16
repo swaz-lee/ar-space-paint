@@ -10,6 +10,8 @@ import {
   ENTITY_CONFIG,
   MOTION_CONFIG,
   GEO_CONFIG,
+  SCENE_CONFIG,
+  SESSION_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -30,11 +32,22 @@ import {
   MOTION_LAYERS,
 } from "./motion.js";
 import { boxFromCenterSize, shrinkBox } from "./collision.js";
+import {
+  exportSceneData,
+  importSceneData,
+  parseSceneJson,
+  exportJsonString,
+  saveToStorage,
+  loadFromStorage,
+  materializeScene,
+  sceneSummary,
+  createProjectId,
+} from "./scene-store.js";
 import { SceneManager } from "../render/scene.js";
 import { StrokeManager, smoothPointEMA } from "../render/stroke.js";
 import { PointerInputManager } from "../input/pointer.js";
 
-const TAP_MOVE_THRESHOLD = 0.02; // NDC 기준 — 이보다 적게 움직이면 '탭'으로 본다
+const TAP_MOVE_THRESHOLD = SESSION_CONFIG.tapMoveThresholdNdc; // NDC 기준 — 이보다 적게 움직이면 '탭'으로 본다
 const WARNING_FLASH_MS = 1500;
 
 export class XRSessionController {
@@ -94,6 +107,21 @@ export class XRSessionController {
     this._warningEntityIds = [];
     this._warningUntil = 0;
     this._lastFrameMs = 0;
+    this._pointerDownAt = 0;
+    this._geoAccumulator = 0;
+
+    // 장면(Scene) 저장·불러오기 상태 (0.7.0)
+    this.storage = this._resolveStorage();
+    this._projectId = null;
+    this._revision = 0;
+    this._lastSavedAt = null;
+    this._saveState = "idle";
+    this._saveMessage = "";
+    this._sceneDirty = false;
+    this._autosaveTimer = null;
+    this._applyingScene = false;
+    this._restoredScene = false;
+    this._placingScene = false;
 
     this._previewYaw = 0;
     this._previewPitch = 0.6;
@@ -113,10 +141,59 @@ export class XRSessionController {
     this._onXRFrame = this._onXRFrame.bind(this);
     this._onPreviewFrame = this._onPreviewFrame.bind(this);
     window.addEventListener("resize", this._handleResize);
+
+    // 백그라운드 전환·화면 끔: 진행 중인 획을 정리하고 저장을 밀어 넣은 뒤, 복귀 때 dt가 폭주하지 않게 시계를 리셋한다
+    this._onVisibilityChange = () => {
+      if (typeof document === "undefined") return;
+      if (document.visibilityState === "hidden") {
+        this._finishCurrentStrokeAndUnlock();
+        this.pointerManager.reset();
+        this._placingScene = false;
+        this.flushSceneSave();
+      } else {
+        this._lastFrameMs = 0;
+        this._geoAccumulator = 0;
+      }
+    };
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", this._onVisibilityChange);
+    }
+    this._onPageHide = () => {
+      this.flushSceneSave();
+    };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pagehide", this._onPageHide);
+    }
+
+    // 앱을 다시 열면 마지막 자동 저장 장면을 불러온다(없으면 빈 장면으로 시작)
+    this._restoreSavedSceneAtBoot();
+  }
+
+  _resolveStorage() {
+    try {
+      if (typeof window !== "undefined" && window.localStorage) return window.localStorage;
+    } catch (_) {}
+    return null;
   }
 
   _emitState() {
     this.onStateChange(this.getStateSnapshot());
+  }
+
+  _emitStateOnly() {
+    this.onStateChange(this.getStateSnapshot());
+  }
+
+  /** 장면 내용이 실제로 바뀐 시점에만 호출 — 디바운스 자동 저장을 예약한다 */
+  _touchScene() {
+    this._sceneDirty = true;
+    if (!this.storage) return;
+    if (this._applyingScene) return;
+    if (this._autosaveTimer !== null) return;
+    this._autosaveTimer = setTimeout(() => {
+      this._autosaveTimer = null;
+      this.flushSceneSave();
+    }, SCENE_CONFIG.autosaveDebounceMs);
   }
 
   /** HUD 가 필요로 하는 전체 상태 — 부팅 시·탭 변화·프레임 갱신에 같이 쓴다 */
@@ -143,6 +220,23 @@ export class XRSessionController {
       motionLoop: rig && rig.path ? rig.path.mode === MOTION_CONFIG.MODES.LOOP : this._routeMode === MOTION_CONFIG.MODES.LOOP,
       motionCurve: rig && rig.path ? rig.path.curve === MOTION_CONFIG.CURVES.SPLINE : this._routeCurve === MOTION_CONFIG.CURVES.SPLINE,
       anchor: this.geoManager.snapshot(),
+      placingScene: this._placingScene,
+      sceneInfo: this._sceneInfo(),
+    };
+  }
+
+  /** 장면 탭·상태줄이 쓰는 요약 정보 */
+  _sceneInfo() {
+    return {
+      projectId: this._projectId,
+      revision: this._revision,
+      savedAt: this._lastSavedAt,
+      saveState: this._saveState,
+      message: this._saveMessage,
+      restored: this._restoredScene,
+      zoneCount: this.zoneManager.count(),
+      entityCount: this.entityManager.count(),
+      strokeCount: this.strokeManager.getStrokeCount(),
     };
   }
 
@@ -160,6 +254,9 @@ export class XRSessionController {
     if (this.editMode === EDIT_MODES.ANCHOR) {
       const snapshot = this.geoManager.snapshot();
       return `기준점 ${snapshot.statusLabel}`;
+    }
+    if (this.editMode === EDIT_MODES.SCENE) {
+      return `장면${this._revision ? ` r${this._revision}` : ""}`;
     }
     if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
       return `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m)`;
@@ -349,9 +446,11 @@ export class XRSessionController {
 
       this._syncObjects();
       this._emitState();
+      const restoredHint = this._restoredScene && this._hasSceneContent();
       this.onStatusChange({
-        message:
-          this.editMode === EDIT_MODES.ZONE
+        message: restoredHint
+          ? "AR 시작됨 — 저장해 둔 장면이 있습니다. [장면] 탭 → [기준점 놓기]를 누르고 바닥을 탭하면 그 자리에 장면이 놓입니다."
+          : this.editMode === EDIT_MODES.ZONE
             ? "AR 시작됨 — 바닥을 비춘 뒤 [구역 추가]를 누르면 눈앞에 구역이 생깁니다."
             : this.editMode === EDIT_MODES.ENTITY
               ? "AR 시작됨 — [큐브]/[구체]/[기둥]/[패널]로 개체를 놓고 탭해서 선택하세요."
@@ -442,6 +541,7 @@ export class XRSessionController {
   clearStrokes() {
     this._finishCurrentStrokeAndUnlock();
     this.strokeManager.clearAll();
+    this._touchScene();
     this._emitState();
     this.onStatusChange({
       message: "그린 선을 모두 지웠습니다.",
@@ -449,10 +549,307 @@ export class XRSessionController {
     });
   }
 
+  // ===================== 장면(Scene) 저장·불러오기 (0.7.0) =====================
+
+  /** 내용이 바뀌면 디바운스 뒤 자동 저장 — 획 그리는 중에는 획이 끝난 뒤로 미룬다 */
+  _markSceneDirty() {
+    if (this.strokeManager.activeStroke) {
+      this._sceneDirty = true;
+      return;
+    }
+    this._touchScene();
+  }
+
+  _cancelAutosaveTimer() {
+    if (this._autosaveTimer !== null) {
+      clearTimeout(this._autosaveTimer);
+      this._autosaveTimer = null;
+    }
+  }
+
+  _exportGeoHint() {
+    const g = this.geoManager;
+    const ref = g.reference;
+    if (!ref) {
+      return { enabled: g.status !== "off", simulated: Boolean(g.simulated), reference: null, manualOffset: [...g.manualOffset] };
+    }
+    return {
+      enabled: true,
+      simulated: Boolean(g.simulated),
+      reference: {
+        lat: ref.lat,
+        lon: ref.lon,
+        alt: ref.alt,
+        yawRad: ref.yawRad,
+        arOrigin: [...ref.arOrigin],
+        marker: [...(ref.marker || ref.arOrigin)],
+        altitudeUsed: Boolean(ref.altitudeUsed),
+      },
+      manualOffset: [...g.manualOffset],
+    };
+  }
+
+  /** 현재 상태를 저장용 v2 장면 객체(로컬 앵커 좌표)로 뽑는다 */
+  _buildSceneData({ bumpRevision = false } = {}) {
+    if (!this._projectId) this._projectId = createProjectId();
+    const revision = Math.max(1, (this._revision || 0) + (bumpRevision ? 1 : 0));
+    return exportSceneData({
+      anchor: this.anchorManager.origin,
+      geo: this._exportGeoHint(),
+      zones: this.zoneManager.list(),
+      entities: this.entityManager.list(),
+      strokes: this.strokeManager.exportStrokes(),
+      projectId: this._projectId,
+      revision,
+      savedAt: new Date().toISOString(),
+    });
+  }
+
+  /** 대기 중인 자동 저장을 즉시 localStorage 로 밀어 넣는다 */
+  flushSceneSave({ force = false } = {}) {
+    this._cancelAutosaveTimer();
+    if (!this.storage) return { ok: false, reason: "no-storage" };
+    if (!force && !this._sceneDirty && this._revision > 0) return { ok: true, skipped: true };
+
+    const scene = this._buildSceneData({ bumpRevision: true });
+    const result = saveToStorage(this.storage, scene);
+    if (result.ok) {
+      this._revision = scene.revision;
+      this._lastSavedAt = scene.savedAt;
+      this._saveState = "saved";
+      this._saveMessage = "";
+      this._sceneDirty = false;
+    } else {
+      this._saveState = result.reason || "error";
+      this._saveMessage = result.message || "저장하지 못했습니다.";
+      this._sceneDirty = true;
+    }
+    this.onStateChange(this.getStateSnapshot());
+    return result;
+  }
+
+  /** [장면] 탭 — 지금 저장 버튼 */
+  saveScene() {
+    const result = this.flushSceneSave({ force: true });
+    if (result.ok) {
+      this._status(
+        `장면을 저장했습니다 — 구역 ${this.zoneManager.count()} · 개체 ${this.entityManager.count()} · 선 ${this.strokeManager.getStrokeCount()} (r${this._revision})`
+      );
+    } else if (result.reason === "no-storage") {
+      this._saveState = "no-storage";
+      this._saveMessage = "이 브라우저에서는 로컬 저장소를 쓸 수 없습니다 — [JSON 내보내기]로 백업하세요.";
+      this._status(this._saveMessage);
+    } else {
+      this._status(this._saveMessage || result.message || "저장하지 못했습니다.");
+    }
+    this._emitStateOnly();
+    return result;
+  }
+
+  /** 저장용 JSON 문자열 만들기(파일 내보내기의 바탕) */
+  exportSceneJson() {
+    const scene = this._buildSceneData({ bumpRevision: false });
+    const json = exportJsonString(scene);
+    const filename = `${SCENE_CONFIG.exportFilePrefix}-${scene.projectId}-r${scene.revision}.json`;
+    return { filename, json, scene };
+  }
+
+  /** [장면] 탭 — JSON 내보내기(브라우저 파일 다운로드) */
+  exportSceneJsonFile() {
+    const { filename, json } = this.exportSceneJson();
+    let downloaded = false;
+    try {
+      if (
+        typeof document !== "undefined" &&
+        typeof document.createElement === "function" &&
+        typeof URL !== "undefined" &&
+        typeof URL.createObjectURL === "function" &&
+        typeof Blob !== "undefined"
+      ) {
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        if (typeof link.click === "function") link.click();
+        else downloaded = false;
+        downloaded = true;
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(url);
+          } catch (_) {}
+        }, 1000);
+      }
+    } catch (_) {
+      downloaded = false;
+    }
+    this._status(
+      downloaded
+        ? `장면 JSON을 내보냈습니다 — ${filename}`
+        : `이 환경에서는 파일 다운로드를 열 수 없습니다 — ${filename}`
+    );
+    this._emitStateOnly();
+    return { filename, json, downloaded };
+  }
+
+  /** JSON 문자열을 검증해 장면을 통째로 교체한다(현재 장면은 대체됨) */
+  importSceneFromJson(text) {
+    const parsed = parseSceneJson(text);
+    if (!parsed.ok) {
+      this._status(`장면을 가져오지 못했습니다 — ${parsed.error}`);
+      return { ok: false, error: parsed.error, warnings: [] };
+    }
+    const result = importSceneData(parsed.raw);
+    if (!result.ok) {
+      this._status(`장면을 가져오지 못했습니다 — ${result.error}`);
+      return { ok: false, error: result.error, warnings: result.warnings || [] };
+    }
+    this._applyScene(result.scene, { origin: result.scene.anchor.localOrigin });
+    this._projectId = result.scene.projectId;
+    this._revision = Math.max(0, result.scene.revision - 1);
+    this._sceneDirty = true;
+    this.flushSceneSave({ force: true });
+    const warnings = result.warnings || [];
+    this._status(
+      `장면을 가져왔습니다 — 구역 ${result.scene.zones.length} · 개체 ${result.scene.entities.length} · 선 ${result.scene.strokes.length}` +
+        (warnings.length > 0 ? ` (경고 ${warnings.length}: ${warnings[0]})` : "")
+    );
+    this._emitStateOnly();
+    return { ok: true, scene: result.scene, warnings };
+  }
+
+  /** 파일 객체(File)를 읽어 가져오기 */
+  async importSceneFile(file) {
+    if (!file) return { ok: false, error: "파일이 없습니다.", warnings: [] };
+    try {
+      let text = null;
+      if (typeof file.text === "function") {
+        text = await file.text();
+      } else if (typeof FileReader !== "undefined") {
+        text = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsText(file);
+        });
+      }
+      if (text === null) {
+        this._status("이 환경에서는 파일을 읽을 수 없습니다.");
+        return { ok: false, error: "no-reader", warnings: [] };
+      }
+      return this.importSceneFromJson(text);
+    } catch (err) {
+      const message = `파일을 읽지 못했습니다 (${err?.message || "오류"}).`;
+      this._status(message);
+      return { ok: false, error: message, warnings: [] };
+    }
+  }
+
+  /** 검증된 v2 장면을 런타임(구역·개체·선·기준점)으로 펼쳐 통째로 교체한다 */
+  _applyScene(scene, { origin = null } = {}) {
+    this._applyingScene = true;
+    try {
+      this._finishCurrentStrokeAndUnlock();
+      this._pendingPick = null;
+      this._pickState = null;
+      this._draggingEntityId = null;
+      this._routePoints = [];
+
+      const o = origin || scene.anchor?.localOrigin || { position: [0, 0, 0], rotationY: 0 };
+      this.anchorManager.setOrigin(o.position, o.rotationY || 0);
+
+      const materialized = materializeScene(scene, o);
+      this.zoneManager.restore(materialized.zones);
+      this.entityManager.restore(materialized.entities);
+      this.strokeManager.restoreStrokes(materialized.strokes);
+
+      this.geoManager.clearRestored();
+      this.geoManager.restoreHint({
+        reference: materialized.geo.reference,
+        manualOffset: materialized.geo.manualOffset,
+      });
+      this.sceneManager.setContentOffset(this.geoManager.effectiveOffset());
+      this.sceneManager.setGeoAnchor({ visible: false });
+      this._lastGeoStatus = null;
+
+      this._warningZoneIds = [];
+      this._warningEntityIds = [];
+      this._warningUntil = 0;
+      this._placingScene = false;
+
+      this._projectId = scene.projectId || this._projectId || createProjectId();
+      this._revision = Number.isFinite(scene.revision) ? scene.revision : 0;
+      this._lastSavedAt = scene.savedAt || this._lastSavedAt;
+      this._syncObjects();
+      return materialized;
+    } finally {
+      this._applyingScene = false;
+    }
+  }
+
+  /** 앱 시작 시 localStorage 에서 마지막 자동 저장 장면을 불러온다 */
+  _restoreSavedSceneAtBoot() {
+    if (!this.storage) return { status: "no-storage" };
+    const result = loadFromStorage(this.storage, { now: () => Date.now() });
+    if (result.status === "loaded" && result.scene) {
+      this._applyScene(result.scene, { origin: result.scene.anchor.localOrigin });
+      this._restoredScene = true;
+      this._sceneDirty = false;
+      this._saveState = "restored";
+      this._saveMessage = result.warnings?.length ? result.warnings[0] : "";
+      this._emitStateOnly();
+      return result;
+    }
+    if (result.status === "corrupt" || result.status === "invalid") {
+      this._saveState = result.status;
+      this._saveMessage = result.warnings?.[0] || "저장된 장면을 불러오지 못했습니다.";
+    }
+    this._emitStateOnly();
+    return result;
+  }
+
+  _hasSceneContent() {
+    return this.zoneManager.count() + this.entityManager.count() + this.strokeManager.getStrokeCount() > 0;
+  }
+
+  /** [장면] 탭 — 기준점 놓기: 다음 탭 위치를 장면의 새 앵커 원점으로 삼는다 */
+  beginScenePlacement() {
+    if (!this.isRunning) {
+      this._status("AR 또는 미리보기를 시작한 뒤 [기준점 놓기]로 장면 자리를 정할 수 있습니다.");
+      return false;
+    }
+    this._placingScene = true;
+    this._finishCurrentStrokeAndUnlock();
+    this._status("장면 놓기 — 장면의 기준점으로 삼을 바닥 지점을 화면에서 한 번 탭하세요.");
+    this._emitState();
+    return true;
+  }
+
+  _placeSceneAtPointer() {
+    const point = this._surfacePoint(this._pointerNdc);
+    if (!point) {
+      this._status("바닥 지점을 찾지 못했습니다 — 평면을 비춰 주세요.");
+      return false;
+    }
+    const rotationY = this.anchorManager.origin.rotationY || 0;
+    // 현재 월드 상태를 로컬로 뽑아 새 원점 기준으로 다시 펼친다
+    const localScene = this._buildSceneData({ bumpRevision: false });
+    const newOrigin = { position: [point.x, point.y, point.z], rotationY };
+    localScene.anchor.localOrigin = newOrigin;
+    this._applyScene(localScene, { origin: newOrigin });
+    this._placingScene = false;
+    this._touchScene();
+    this._status(
+      `장면을 이 자리에 놓았습니다 — 기준점 (${point.x.toFixed(2)}, ${point.y.toFixed(2)}, ${point.z.toFixed(2)})m`
+    );
+    this._emitState();
+    return true;
+  }
+
   // ===================== 편집 탭 / 구역 / 개체 =====================
 
   setEditMode(nextMode) {
-    const valid = [EDIT_MODES.PAINT, EDIT_MODES.ZONE, EDIT_MODES.ENTITY, EDIT_MODES.ANCHOR];
+    const valid = [EDIT_MODES.PAINT, EDIT_MODES.ZONE, EDIT_MODES.ENTITY, EDIT_MODES.ANCHOR, EDIT_MODES.SCENE];
     if (!valid.includes(nextMode) || this.editMode === nextMode) return;
 
     this._finishCurrentStrokeAndUnlock();
@@ -480,6 +877,10 @@ export class XRSessionController {
     } else if (nextMode === EDIT_MODES.ANCHOR) {
       this._status(
         "기준점 탭 — [GPS 켜기]로 위치를 받고, 바닥을 탭해 그 지점을 공간 기준으로 [기준점 잠금]하세요. 권한이 없으면 [시뮬레이션]으로 같은 흐름을 볼 수 있습니다."
+      );
+    } else if (nextMode === EDIT_MODES.SCENE) {
+      this._status(
+        "장면 탭 — 구역·개체·모션·선·기준점은 바뀔 때마다 자동 저장됩니다. [지금 저장]·[JSON 내보내기]·[JSON 가져오기]·[기준점 놓기]를 쓸 수 있습니다."
       );
     } else {
       this._status(
@@ -591,6 +992,7 @@ export class XRSessionController {
     }
 
     this._syncObjects();
+    this._touchScene();
     this._status(
       result.pushed
         ? `${result.zone.label} 생성 — 기존 구역과 겹쳐 옆으로 밀어 배치했습니다.`
@@ -620,6 +1022,7 @@ export class XRSessionController {
     }
 
     this._syncObjects();
+    this._touchScene();
     const zone = this.zoneManager.get(selectedId);
     this._status(
       `${zone.label} 크기 ${zone.size[0].toFixed(1)}×${zone.size[1].toFixed(1)}×${zone.size[2].toFixed(1)}m`
@@ -641,6 +1044,7 @@ export class XRSessionController {
       if (entity.zoneId === selectedId) entity.zoneId = null;
     }
     this._syncObjects();
+    if (removed) this._touchScene();
     this._status(removed ? `${zone ? zone.label : "구역"}을(를) 삭제했습니다.` : "삭제할 구역이 없습니다.");
     this._emitState();
     return removed;
@@ -654,6 +1058,7 @@ export class XRSessionController {
     this._pendingPick = null;
     this._pickState = null;
     this._syncObjects();
+    this._touchScene();
     this._status("구역과 개체를 모두 지웠습니다.");
     this._emitState();
   }
@@ -698,6 +1103,7 @@ export class XRSessionController {
     }
 
     this._syncObjects();
+    this._touchScene();
     this._status(
       `${ENTITY_CONFIG.labels[kind] || "개체"} 배치 — 탭해서 선택하면 크기·이동을 지정할 수 있습니다.`
     );
@@ -729,6 +1135,7 @@ export class XRSessionController {
     }
 
     this._syncObjects();
+    this._touchScene();
     this._status(
       `크기 ${result.entity.size[0].toFixed(2)}×${result.entity.size[1].toFixed(2)}×${result.entity.size[2].toFixed(2)}m`
     );
@@ -744,6 +1151,7 @@ export class XRSessionController {
     }
     const removed = this.entityManager.remove(entity.id);
     this._syncObjects();
+    if (removed) this._touchScene();
     this._status("개체를 삭제했습니다.");
     this._emitState();
     return removed;
@@ -913,6 +1321,7 @@ export class XRSessionController {
     const next = before ? removeLayerFromRig(rig, kind) : addLayerToRig(rig, kind);
     if (!next || (!next.path && next.layers.length === 0)) {
       this.entityManager.clearMotion(entity.id);
+      this._touchScene();
       this._status("동작을 모두 빼서 이동이 없는 상태로 돌아왔습니다.");
       this._syncObjects();
       this._emitState();
@@ -922,6 +1331,7 @@ export class XRSessionController {
     this.entityManager.setMotion(entity.id, next);
     entity.motionTime = previousTime;
     this.entityManager.setMotionPlaying(entity.id, true);
+    this._touchScene();
     const label = MOTION_CONFIG.layerLabels[kind] || kind;
     this._status(`${label} ${before ? "끔" : "켬"} — ${describeMotion(next)}`);
     this._syncObjects();
@@ -940,6 +1350,7 @@ export class XRSessionController {
     const previousTime = entity.motionTime;
     this.entityManager.setMotion(entity.id, rig);
     entity.motionTime = previousTime;
+    this._touchScene();
     this._status(`속도를 ×${rig.speedScale.toFixed(2)}로 바꿨습니다 — ${describeMotion(rig)}`);
     this._emitState();
     return rig.speedScale;
@@ -950,6 +1361,7 @@ export class XRSessionController {
     if (!entity) return false;
     this.entityManager.clearMotion(entity.id);
     this._syncObjects();
+    this._touchScene();
     this._status("선택한 개체의 이동·동작을 모두 뺐습니다.");
     this._emitState();
     return true;
@@ -960,6 +1372,7 @@ export class XRSessionController {
     const rig = build(entity.motion || null);
     this.entityManager.setMotion(entity.id, rig);
     this.entityManager.setMotionPlaying(entity.id, true);
+    this._touchScene();
     this._syncObjects();
     if (message) this._status(message);
     this._emitState();
@@ -1002,14 +1415,17 @@ export class XRSessionController {
       this.geoManager.stop();
       this.sceneManager.setGeoAnchor({ visible: false });
       this._status("시뮬레이션을 껐습니다.");
+      this._touchScene();
     } else {
       this.geoManager.startSimulation({ timeSeconds: 0 });
       this._simTime = 0;
       const point = this._surfacePoint(this._pointerNdc);
       const markerPosition = point ? [point.x, point.y, point.z] : null;
       this.geoManager.lockAnchor({ arPosition: this._cameraWorldPosition(), markerPosition });
+      this._geoAccumulator = GEO_CONFIG.updateIntervalSeconds || 0.1; // 다음 프레임에 즉시 갱신
       this._status("시뮬레이션 기준점을 잡았습니다 — 실제 GPS 가 아니므로 표시되는 위치는 가상입니다.");
     }
+    this._touchScene();
     this._emitState();
     return this.geoManager.status;
   }
@@ -1025,6 +1441,8 @@ export class XRSessionController {
     const markerPosition = point ? [point.x, point.y, point.z] : null;
     const reference = this.geoManager.lockAnchor({ arPosition, markerPosition });
     if (!reference) return null;
+    this._geoAccumulator = GEO_CONFIG.updateIntervalSeconds || 0.1; // 다음 프레임에 즉시 갱신
+    this._touchScene();
     this._status(
       reference.altitudeUsed
         ? "기준점을 잠갔습니다 — GPS 보정과 로컬 구역 보정을 함께 씁니다."
@@ -1041,6 +1459,7 @@ export class XRSessionController {
       return null;
     }
     this.sceneManager.setContentOffset([0, 0, 0]);
+    this._geoAccumulator = GEO_CONFIG.updateIntervalSeconds || 0.1; // 다음 프레임에 즉시 갱신
     this._status("기준점을 다시 잡았습니다 — 누적 보정을 0으로 되돌렸습니다.");
     this._emitState();
     return reference;
@@ -1050,6 +1469,7 @@ export class XRSessionController {
     const delta = GEO_CONFIG.manualStepMeters * (Number(sign) < 0 ? -1 : 1);
     const offset = this.geoManager.nudge(axis, delta);
     this._applyGeoOffset();
+    this._touchScene();
     this._status(
       `수동 보정 ${axis.toUpperCase()} ${delta > 0 ? "+" : "-"}${GEO_CONFIG.manualStepMeters}m — 현재 (${offset[0].toFixed(1)}, ${offset[1].toFixed(1)}, ${offset[2].toFixed(1)})`
     );
@@ -1060,6 +1480,7 @@ export class XRSessionController {
   resetGeoManual() {
     this.geoManager.resetManual();
     this._applyGeoOffset();
+    this._touchScene();
     this._status("수동 보정을 0으로 되돌렸습니다.");
     this._emitState();
     return this.geoManager.manualOffset;
@@ -1080,9 +1501,16 @@ export class XRSessionController {
     const snapshot = manager.snapshot();
     const reference = manager.reference;
 
+    // 보정 재계산은 매 프레임 대신 10Hz 로 제한한다(발열·배터리 절약). 기준점을 잠그거나 바꿀 때는 즉시 한 번 돈다.
+    const interval = Math.max(0.016, Number(GEO_CONFIG.updateIntervalSeconds) || 0.1);
+    this._geoAccumulator = (this._geoAccumulator || 0) + Math.max(0, Number(dt) || 0);
+    if (this._geoAccumulator + 1e-9 < interval) return;
+    const step = this._geoAccumulator;
+    this._geoAccumulator = 0;
+
     // 시뮬레이션일 때는 가상 fix 를 조금씩 흘러가게 해서 보정 루프를 실제로 돌린다
     if (manager.simulated) {
-      this._simTime = (this._simTime || 0) + Math.max(0, Number(dt) || 0);
+      this._simTime = (this._simTime || 0) + step;
       manager.startSimulation({ timeSeconds: this._simTime });
     }
 
@@ -1117,6 +1545,7 @@ export class XRSessionController {
       return false;
     }
     const updated = this.entityManager.toggleMotion(entity.id);
+    this._touchScene();
     this._status(
       `${describeMotion(updated.motion)} ${updated.motionPlaying ? "재생" : "일시정지"}`
     );
@@ -1150,7 +1579,8 @@ export class XRSessionController {
     if (!last) return 0;
     const deltaSeconds = (now - last) / 1000;
     if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return 0;
-    return Math.min(deltaSeconds, MOTION_CONFIG.maxFrameStepSeconds);
+    // 화면을 꺼 두었다 돌아올 때처럼 dt 가 크게 뛰어도 모션이 순간이동하지 않게 더 짧게 제한
+    return Math.min(deltaSeconds, SESSION_CONFIG.maxFrameDtSeconds);
   }
 
   _clampPointForEntity(entity, point) {
@@ -1183,6 +1613,7 @@ export class XRSessionController {
         })
       : motion;
     this.entityManager.setMotion(entity.id, rig);
+    this._touchScene();
     this._pendingPick = null;
     this._pickState = null;
     this._syncObjects();
@@ -1389,6 +1820,7 @@ export class XRSessionController {
     }
 
     this._syncObjects();
+    this._touchScene();
     this._emitState();
   }
 
@@ -1397,6 +1829,10 @@ export class XRSessionController {
     this._latestPointer = { ...pointer };
     this._pointerNdc = { ndcX: pointer.ndcX ?? 0, ndcY: pointer.ndcY ?? 0 };
     this._pointerStartNdc = { ...this._pointerNdc };
+    this._pointerDownAt = Date.now();
+
+    // 장면 놓기 대기 중에는 그리기·선택을 시작하지 않고, 손을 뗐을 때 탭이면 그 자리에 놓는다
+    if (this._placingScene) return;
 
     if (this.editMode !== EDIT_MODES.PAINT) {
       if (this.editMode === EDIT_MODES.ENTITY && !this._pendingPick) {
@@ -1540,7 +1976,21 @@ export class XRSessionController {
           this._pointerNdc.ndcY - this._pointerStartNdc.ndcY
         )
       : Number.POSITIVE_INFINITY;
-    const wasTap = movedDistance < TAP_MOVE_THRESHOLD;
+    const heldMs = this._pointerDownAt ? Date.now() - this._pointerDownAt : 0;
+    const wasTap = movedDistance < TAP_MOVE_THRESHOLD && heldMs <= SESSION_CONFIG.tapMaxDurationMs;
+
+    if (this._placingScene) {
+      this._finishCurrentStrokeAndUnlock();
+      this._pointerStartNdc = null;
+      this._draggingEntityId = null;
+      if (wasTap) {
+        this._placeSceneAtPointer();
+      } else {
+        this._status("장면 놓기 — 바닥을 한 번 탭해 주세요.");
+        this._emitState();
+      }
+      return;
+    }
 
     if (wasEditMode) {
       const wasDragging = Boolean(this._draggingEntityId);
@@ -1558,6 +2008,7 @@ export class XRSessionController {
     const hadActiveOrWaiting = this._isStrokeActive || this._waitingForSurfaceLock;
     this._finishCurrentStrokeAndUnlock();
     if (hadActiveOrWaiting) {
+      this._touchScene();
       this._emitState();
     }
   }
@@ -1760,6 +2211,8 @@ export class XRSessionController {
     this.sceneManager.setGeoAnchor({ visible: false });
     this.sceneManager.setContentOffset([0, 0, 0]);
     this._lastGeoStatus = null;
+    this._geoAccumulator = 0;
+    this._placingScene = false;
 
     this.sceneManager.renderer.setAnimationLoop(null);
     this._finishCurrentStrokeAndUnlock();
@@ -1785,6 +2238,8 @@ export class XRSessionController {
     this._warningUntil = 0;
 
     this._emitState();
+    // 세션이 끝나기 전에 대기 중인 자동 저장을 밀어 넣는다
+    this.flushSceneSave();
     this.onStatusChange({
       message,
       mode: `${this._getModePrefix()} · ${modeLabel}`,
