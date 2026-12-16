@@ -533,7 +533,8 @@ export class XRSessionController {
   addZone() {
     if (!this.isRunning) return { ok: false, reason: "idle" };
 
-    const point = this._surfacePoint({ ndcX: 0, ndcY: 0 });
+    // 마지막으로 짚은 화면 위치(없으면 중앙)를 기준으로 놓는다. AR에서는 중앙 reticle 지점을 쓴다.
+    const point = this._surfacePoint(this._pointerNdc);
     if (!point) return { ok: false, reason: "noPoint" };
 
     const size = [...ZONE_CONFIG.defaultSize];
@@ -622,7 +623,7 @@ export class XRSessionController {
   placeEntity(kind = ENTITY_CONFIG.KINDS.CUBE) {
     if (!this.isRunning) return { ok: false, reason: "idle" };
 
-    const point = this._surfacePoint({ ndcX: 0, ndcY: 0 });
+    const point = this._surfacePoint(this._pointerNdc);
     if (!point) return { ok: false, reason: "noPoint" };
 
     const baseSize = ENTITY_CONFIG.defaultSizes[kind] || ENTITY_CONFIG.defaultSizes.cube;
