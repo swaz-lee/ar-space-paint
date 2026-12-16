@@ -1004,7 +1004,10 @@ export class XRSessionController {
       this._status("시뮬레이션을 껐습니다.");
     } else {
       this.geoManager.startSimulation({ timeSeconds: 0 });
-      this.geoManager.lockAnchor({ arPosition: this._cameraWorldPosition() });
+      this._simTime = 0;
+      const point = this._surfacePoint(this._pointerNdc);
+      const arPosition = point ? [point.x, point.y, point.z] : this._cameraWorldPosition();
+      this.geoManager.lockAnchor({ arPosition });
       this._status("시뮬레이션 기준점을 잡았습니다 — 실제 GPS 가 아니므로 표시되는 위치는 가상입니다.");
     }
     this._emitState();
@@ -1071,10 +1074,16 @@ export class XRSessionController {
    * 프레임마다 한 번: GPS 힌트와 AR 추적 위치를 비교해 보정량을 부드럽게 갱신하고,
    * 오차 반경 링과 HUD 상태를 함께 업데이트한다.
    */
-  _updateGeoFrame() {
+  _updateGeoFrame(dt = 0) {
     const manager = this.geoManager;
     const snapshot = manager.snapshot();
     const reference = manager.reference;
+
+    // 시뮬레이션일 때는 가상 fix 를 조금씩 흘러가게 해서 보정 루프를 실제로 돌린다
+    if (manager.simulated) {
+      this._simTime = (this._simTime || 0) + Math.max(0, Number(dt) || 0);
+      manager.startSimulation({ timeSeconds: this._simTime });
+    }
 
     if (!reference || !snapshot.latitude) {
       if (this._lastGeoStatus !== snapshot.status) {
@@ -1129,7 +1138,7 @@ export class XRSessionController {
 
   _updateObjectFrame(dt) {
     this.advanceMotions(dt);
-    this._updateGeoFrame();
+    this._updateGeoFrame(dt);
     this._clearExpiredWarnings();
   }
 
