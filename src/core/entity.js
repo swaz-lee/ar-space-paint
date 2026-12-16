@@ -1,4 +1,5 @@
-// [MODULE] src/core/entity.js — 3D 개체(큐브·구체·기둥·패널) 목록 관리: 배치·선택·이동·크기·삭제와 구역/개체 간섭 차단, 이동 규칙 재생
+// [MODULE] src/core/entity.js — 3D 개체(큐브·구체·기둥·패널) 목록 관리: 배치·선택·이동·크기·삭제와 구역/개체 간섭 차단, 범용 모션 조합 재생
+//  이동 결과의 실제 적용 위치는 spatial-solver 가 확정한다(구역 클램프·간섭 시 그 프레임 정지).
 
 import { ENTITY_CONFIG, MOTION_CONFIG } from "../config.js";
 import {
@@ -11,7 +12,18 @@ import {
   resolvePlacement,
   toVec3,
 } from "./collision.js";
-import { evaluateMotion } from "./motion.js";
+import {
+  evaluateMotion,
+  normalizeRig,
+  toggleLayerInRig,
+  setSpeedScale,
+  describeMotion,
+  createMotionRig,
+  withPath,
+} from "./motion.js";
+import { solveMotionStep } from "./spatial-solver.js";
+
+const DEFAULT_POSE = { rotationY: 0, scaleMul: 1, billboard: false };
 
 export class EntityManager {
   constructor({ config = ENTITY_CONFIG } = {}) {
@@ -36,6 +48,9 @@ export class EntityManager {
       motion: e.motion,
       motionPlaying: e.motionPlaying,
       motionTime: e.motionTime,
+      rotationY: e.pose ? e.pose.rotationY : 0,
+      scaleMul: e.pose ? e.pose.scaleMul : 1,
+      billboard: Boolean(e.pose && e.pose.billboard),
     }));
   }
 
@@ -114,6 +129,8 @@ export class EntityManager {
       motion: null,
       motionPlaying: false,
       motionTime: 0,
+      motionBase: null,
+      pose: { ...DEFAULT_POSE },
     };
     this.entities.push(entity);
     this.selectedId = entity.id;
@@ -140,6 +157,7 @@ export class EntityManager {
     }
 
     entity.center = boxCenter(result.box);
+    if (entity.motion && !entity.motion.path) entity.motionBase = [...entity.center];
     return { ok: true, entity, box: result.box, blockedBy: [] };
   }
 
@@ -199,12 +217,55 @@ export class EntityManager {
     return true;
   }
 
+  /** 모션(경로+레이어 조합) 붙이기 — 예전 단일 프리셋 객체도 rig 로 정규화해 받는다 */
   setMotion(id, motion) {
     const entity = this.get(id);
-    if (!entity || !motion) return null;
-    entity.motion = motion;
+    if (!entity) return null;
+    const rig = normalizeRig(motion);
+    if (!rig) return null;
+    entity.motion = rig;
+    entity.motionBase = rig.path ? null : [...entity.center];
     entity.motionTime = 0;
     entity.motionPlaying = true;
+    entity.pose = { ...DEFAULT_POSE };
+    return entity;
+  }
+
+  /** 경로만 교체(레이어·속도 유지) */
+  setMotionPath(id, path) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    const rig = entity.motion ? withPath(entity.motion, path) : createMotionRig({ path });
+    return this.setMotion(id, rig);
+  }
+
+  /** 레이어 하나를 켜고/끈다 */
+  toggleMotionLayer(id, kind) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    const rig = entity.motion ? toggleLayerInRig(entity.motion, kind) : toggleLayerInRig(createMotionRig({}), kind);
+    if (!rig) return null;
+    const wasPlaying = entity.motionPlaying;
+    const nextTime = entity.motionTime;
+    entity.motion = rig;
+    entity.motionBase = rig.path ? null : entity.motionBase || [...entity.center];
+    entity.motionTime = nextTime;
+    entity.motionPlaying = entity.motion ? wasPlaying || !entity.motion.path : wasPlaying;
+    if (!entity.motionPlaying && rig.layers.length > 0) entity.motionPlaying = true;
+    if (rig.layers.length === 0 && !rig.path) {
+      entity.motion = null;
+      entity.motionPlaying = false;
+      entity.pose = { ...DEFAULT_POSE };
+    }
+    return entity;
+  }
+
+  setMotionSpeedScale(id, factor) {
+    const entity = this.get(id);
+    if (!entity || !entity.motion) return null;
+    const rig = setSpeedScale(entity.motion, factor);
+    if (!rig) return null;
+    entity.motion = rig;
     return entity;
   }
 
@@ -212,8 +273,10 @@ export class EntityManager {
     const entity = this.get(id);
     if (!entity) return null;
     entity.motion = null;
+    entity.motionBase = null;
     entity.motionTime = 0;
     entity.motionPlaying = false;
+    entity.pose = { ...DEFAULT_POSE };
     return entity;
   }
 
@@ -236,9 +299,15 @@ export class EntityManager {
     return Boolean(entity && entity.motion && entity.motionPlaying);
   }
 
+  describeMotionOf(id) {
+    const entity = this.get(id);
+    if (!entity || !entity.motion) return "이동 없음";
+    return describeMotion(entity.motion);
+  }
+
   /**
-   * 재생 중인 개체의 위치를 dt초 만큼 진행시킨다.
-   * zones: [{ id, box }] — 자기 구역을 벗어나면 가장자리로 제한, 다른 구역에 닿으면 그 프레임은 멈춘다.
+   * 재생 중인 개체의 위치·자세를 dt초 만큼 진행시킨다.
+   * zones: [{ id, box }] — 자기 구역을 벗어나면 가장자리로 제한, 다른 구역/개체에 닿으면 그 프레임은 멈춘다.
    */
   advance(dt, { zones = [] } = {}) {
     const step = Math.max(0, Number(dt) || 0);
@@ -252,33 +321,52 @@ export class EntityManager {
       const sample = evaluateMotion(entity.motion, entity.motionTime);
       if (!sample) continue;
 
-      let nextBox = boxFromCenterSize(sample.position, entity.size);
+      // 경로가 없으면(레이어만) 붙일 때의 위치를 기준으로 오프셋만 적용한다
+      const baseCenter = sample.position || entity.motionBase || entity.center;
+      const desired = sample.position
+        ? sample.position
+        : [
+            baseCenter[0] + (sample.offset ? sample.offset[0] : 0),
+            baseCenter[1] + (sample.offset ? sample.offset[1] : 0),
+            baseCenter[2] + (sample.offset ? sample.offset[2] : 0),
+          ];
+
       const ownZone = zones.find((z) => z.id === entity.zoneId) || null;
-      if (ownZone) {
-        if (!boxFitsInside(nextBox, ownZone.box, 1e-6)) {
-          nextBox = clampBoxInside(nextBox, ownZone.box);
-        }
-      }
+      const otherZones = ownZone
+        ? zones.filter((z) => z.id !== ownZone.id).map((z) => z.box)
+        : [];
+      const otherEntities = this.entities
+        .filter((other) => other.id !== entity.id)
+        .map((other) => boxFromCenterSize(other.center, other.size));
 
-      let blocked = false;
-      if (ownZone) {
-        for (const zone of zones) {
-          if (zone.id === ownZone.id) continue;
-          if (boxesIntersect(nextBox, zone.box, 0.001)) {
-            blocked = true;
-            break;
-          }
-        }
-      }
-      if (blocked) continue;
+      const solved = solveMotionStep({
+        previousCenter: entity.center,
+        desiredCenter: desired,
+        size: entity.size,
+        ownZoneBox: ownZone ? ownZone.box : null,
+        otherZoneBoxes: otherZones,
+        otherEntityBoxes: otherEntities,
+        policy: MOTION_CONFIG.conflictPolicy,
+      });
 
-      const center = boxCenter(nextBox);
+      const pose = {
+        rotationY: sample.rotationY || 0,
+        scaleMul: sample.scaleMul || 1,
+        billboard: Boolean(sample.billboard),
+      };
+
       const moved =
-        Math.abs(center[0] - entity.center[0]) > 1e-6 ||
-        Math.abs(center[1] - entity.center[1]) > 1e-6 ||
-        Math.abs(center[2] - entity.center[2]) > 1e-6;
-      if (!moved) continue;
-      entity.center = center;
+        Math.abs(solved.center[0] - entity.center[0]) > 1e-6 ||
+        Math.abs(solved.center[1] - entity.center[1]) > 1e-6 ||
+        Math.abs(solved.center[2] - entity.center[2]) > 1e-6;
+      const poseChanged =
+        Math.abs(pose.rotationY - entity.pose.rotationY) > 1e-6 ||
+        Math.abs(pose.scaleMul - entity.pose.scaleMul) > 1e-6 ||
+        pose.billboard !== entity.pose.billboard;
+
+      if (!moved && !poseChanged) continue;
+      entity.center = solved.center;
+      entity.pose = pose;
       updated.push(entity);
     }
     return updated;

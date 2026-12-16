@@ -9,17 +9,25 @@ import {
   ZONE_CONFIG,
   ENTITY_CONFIG,
   MOTION_CONFIG,
+  GEO_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
 import { ZoneManager } from "./zone.js";
 import { EntityManager } from "./entity.js";
+import { GeoAnchorManager } from "./geo-anchor.js";
 import {
-  createPointToPointMotion,
+  createWaypointPath,
   createWallFollowMotion,
   createSpiralMotion,
+  createMotionRig,
+  addLayerToRig,
+  removeLayerFromRig,
+  hasLayer,
+  setSpeedScale,
   describeMotion,
   MOTION_TYPES,
+  MOTION_LAYERS,
 } from "./motion.js";
 import { boxFromCenterSize, shrinkBox } from "./collision.js";
 import { SceneManager } from "../render/scene.js";
@@ -48,6 +56,11 @@ export class XRSessionController {
     this.anchorManager = new AnchorManager();
     this.zoneManager = new ZoneManager();
     this.entityManager = new EntityManager();
+    this.geoManager = new GeoAnchorManager();
+    this.geoManager.onFix(() => {
+      // fix 가 들어오면 다음 프레임에서 보정·HUD 를 갱신한다
+      this._geoDirty = true;
+    });
     this.strokeManager = new StrokeManager(
       this.sceneManager.strokeGroup,
       this.anchorManager,
@@ -69,8 +82,13 @@ export class XRSessionController {
     this._pointerNdc = { ndcX: 0, ndcY: 0 };
     this._draggingEntityId = null;
     this._dragPlaneY = 0;
-    this._pendingPick = null; // 'motionA' | 'motionB' | 'wall' | 'spiral'
+    this._pendingPick = null; // 'motionA' | 'motionB' | 'route' | 'wall' | 'spiral'
     this._pickState = null;
+    this._routePoints = [];
+    this._routeMode = MOTION_CONFIG.MODES.PINGPONG;
+    this._routeCurve = MOTION_CONFIG.CURVES.LINEAR;
+    this._geoDirty = false;
+    this._lastGeoStatus = null;
     this._lastSurfaceHit = null;
     this._warningZoneIds = [];
     this._warningEntityIds = [];
@@ -98,8 +116,14 @@ export class XRSessionController {
   }
 
   _emitState() {
+    this.onStateChange(this.getStateSnapshot());
+  }
+
+  /** HUD 가 필요로 하는 전체 상태 — 부팅 시·탭 변화·프레임 갱신에 같이 쓴다 */
+  getStateSnapshot() {
     const selectedEntity = this.entityManager.get(this.entityManager.selectedId);
-    this.onStateChange({
+    const rig = selectedEntity && selectedEntity.motion ? selectedEntity.motion : null;
+    return {
       running: this.isRunning,
       mode: this.mode,
       strokeCount: this.strokeManager.getStrokeCount(),
@@ -111,10 +135,15 @@ export class XRSessionController {
       entityCount: this.entityManager.count(),
       selectedZoneId: this.zoneManager.selectedId,
       selectedEntityId: this.entityManager.selectedId,
-      selectedEntityHasMotion: Boolean(selectedEntity && selectedEntity.motion),
-      motionPlaying: Boolean(selectedEntity && selectedEntity.motion && selectedEntity.motionPlaying),
+      selectedEntityHasMotion: Boolean(rig),
+      motionPlaying: Boolean(selectedEntity && rig && selectedEntity.motionPlaying),
       pendingPick: this._pendingPick,
-    });
+      motionSummary: rig ? describeMotion(rig) : "",
+      activeLayers: rig ? rig.layers.map((layer) => layer.kind) : [],
+      motionLoop: rig && rig.path ? rig.path.mode === MOTION_CONFIG.MODES.LOOP : this._routeMode === MOTION_CONFIG.MODES.LOOP,
+      motionCurve: rig && rig.path ? rig.path.curve === MOTION_CONFIG.CURVES.SPLINE : this._routeCurve === MOTION_CONFIG.CURVES.SPLINE,
+      anchor: this.geoManager.snapshot(),
+    };
   }
 
   _status(message) {
@@ -127,6 +156,10 @@ export class XRSessionController {
     }
     if (this.editMode === EDIT_MODES.ENTITY) {
       return `개체 ${this.entityManager.count()}`;
+    }
+    if (this.editMode === EDIT_MODES.ANCHOR) {
+      const snapshot = this.geoManager.snapshot();
+      return `기준점 ${snapshot.statusLabel}`;
     }
     if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
       return `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m)`;
@@ -419,13 +452,14 @@ export class XRSessionController {
   // ===================== 편집 탭 / 구역 / 개체 =====================
 
   setEditMode(nextMode) {
-    const valid = [EDIT_MODES.PAINT, EDIT_MODES.ZONE, EDIT_MODES.ENTITY];
+    const valid = [EDIT_MODES.PAINT, EDIT_MODES.ZONE, EDIT_MODES.ENTITY, EDIT_MODES.ANCHOR];
     if (!valid.includes(nextMode) || this.editMode === nextMode) return;
 
     this._finishCurrentStrokeAndUnlock();
     this._pendingPick = null;
     this._pickState = null;
     this._draggingEntityId = null;
+    this._routePoints = [];
     this.editMode = nextMode;
     this._syncBrushTipIndicatorVisibility();
     if (nextMode !== EDIT_MODES.PAINT) {
@@ -441,7 +475,11 @@ export class XRSessionController {
       );
     } else if (nextMode === EDIT_MODES.ENTITY) {
       this._status(
-        "개체 탭 — [큐브]/[구체]/[기둥]/[패널]로 배치하고, 개체를 탭해 선택한 뒤 [왕복]/[벽면]/[기둥] 이동을 지정하세요."
+        "개체 탭 — 개체를 놓고 탭해 선택한 뒤 [왕복]/[경유지 경로]/[벽면]/[기둥] 경로와 [자전]/[공전]/[부유]/[맥동]/[빌보드] 동작을 조합해 보세요."
+      );
+    } else if (nextMode === EDIT_MODES.ANCHOR) {
+      this._status(
+        "기준점 탭 — [GPS 켜기]로 위치를 받고, 바닥을 탭해 그 지점을 공간 기준으로 [기준점 잠금]하세요. 권한이 없으면 [시뮬레이션]으로 같은 흐름을 볼 수 있습니다."
       );
     } else {
       this._status(
@@ -719,9 +757,9 @@ export class XRSessionController {
       return false;
     }
 
-    if (type === MOTION_TYPES.POINT_TO_POINT) {
+    if (type === MOTION_TYPES.WAYPOINTS || type === "pointToPoint") {
       this._pendingPick = "motionA";
-      this._pickState = { type, a: null };
+      this._pickState = { type: MOTION_TYPES.WAYPOINTS, a: null };
       this._status("왕복 이동 — 시작점을 화면에서 탭하세요 (구역 안으로 자동 제한됩니다).");
     } else if (type === MOTION_TYPES.WALL_FOLLOW) {
       this._pendingPick = "wall";
@@ -737,6 +775,329 @@ export class XRSessionController {
 
     this._emitState();
     return true;
+  }
+
+  /** 자유 경유지 경로 — 탭할 때마다 경유지가 쌓이고 [경로 완성]으로 닫는다 */
+  startRoute() {
+    if (!this.isRunning) return false;
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._status("먼저 이동시킬 개체를 탭해서 선택해 주세요.");
+      return false;
+    }
+    this._pendingPick = "route";
+    this._pickState = { type: MOTION_TYPES.WAYPOINTS };
+    this._routePoints = [];
+    this._status("경유지 경로 — 지나갈 지점을 차례대로 탭하세요. 2개 이상이면 [경로 완성]으로 닫을 수 있습니다.");
+    this._emitState();
+    return true;
+  }
+
+  finishRoute() {
+    if (this._pendingPick !== "route") return false;
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._pendingPick = null;
+      this._pickState = null;
+      this._routePoints = [];
+      this._emitState();
+      return false;
+    }
+    if (this._routePoints.length < 2) {
+      this._status("경유지가 2개 이상이어야 경로를 만들 수 있습니다 — 지점을 더 탭해 주세요.");
+      return false;
+    }
+    const path = createWaypointPath({
+      points: this._routePoints,
+      mode: this._routeMode,
+      curve: this._routeCurve,
+    });
+    this._routePoints = [];
+    this._pendingPick = null;
+    this._pickState = null;
+    const rig = this._applyMotionToRig(
+      entity,
+      (prev) =>
+        createMotionRig({
+          path,
+          layers: prev ? prev.layers : [],
+          speedScale: prev ? prev.speedScale : 1,
+        }),
+      "경유지 경로 시작"
+    );
+    this._status(`경유지 경로 시작 — ${describeMotion(rig)}`);
+    return true;
+  }
+
+  /** 순환(loop) ↔ 왕복(pingpong) */
+  toggleRouteLoop() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    const current = entity && entity.motion && entity.motion.path ? entity.motion.path : null;
+    const nextMode =
+      current && current.kind === MOTION_TYPES.WAYPOINTS
+        ? current.mode === MOTION_CONFIG.MODES.LOOP
+          ? MOTION_CONFIG.MODES.PINGPONG
+          : MOTION_CONFIG.MODES.LOOP
+        : this._routeMode === MOTION_CONFIG.MODES.LOOP
+          ? MOTION_CONFIG.MODES.PINGPONG
+          : MOTION_CONFIG.MODES.LOOP;
+    this._routeMode = nextMode;
+
+    if (entity && current && current.kind === MOTION_TYPES.WAYPOINTS) {
+      const path = createWaypointPath({
+        points: current.points,
+        mode: nextMode,
+        curve: current.curve,
+        speed: current.speed,
+      });
+      const rig = this._applyMotionToRig(
+        entity,
+        (prev) => createMotionRig({ path, layers: prev ? prev.layers : [], speedScale: prev ? prev.speedScale : 1 }),
+        null
+      );
+      this._status(`경로 방식을 ${nextMode === MOTION_CONFIG.MODES.LOOP ? "순환" : "왕복"}(으)로 바꿨습니다 — ${describeMotion(rig)}`);
+    } else {
+      this._status(`새 경로 방식을 ${nextMode === MOTION_CONFIG.MODES.LOOP ? "순환" : "왕복"}(으)로 정했습니다.`);
+      this._emitState();
+    }
+    return nextMode;
+  }
+
+  /** 곡선(스플라인) ↔ 직선 */
+  toggleRouteCurve() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    const current = entity && entity.motion && entity.motion.path ? entity.motion.path : null;
+    const nextCurve =
+      current && current.curve
+        ? current.curve === MOTION_CONFIG.CURVES.SPLINE
+          ? MOTION_CONFIG.CURVES.LINEAR
+          : MOTION_CONFIG.CURVES.SPLINE
+        : this._routeCurve === MOTION_CONFIG.CURVES.SPLINE
+          ? MOTION_CONFIG.CURVES.LINEAR
+          : MOTION_CONFIG.CURVES.SPLINE;
+    this._routeCurve = nextCurve;
+
+    if (entity && current && current.kind === MOTION_TYPES.WAYPOINTS) {
+      const path = createWaypointPath({
+        points: current.points,
+        mode: current.mode,
+        curve: nextCurve,
+        speed: current.speed,
+      });
+      const rig = this._applyMotionToRig(
+        entity,
+        (prev) => createMotionRig({ path, layers: prev ? prev.layers : [], speedScale: prev ? prev.speedScale : 1 }),
+        null
+      );
+      this._status(`경로를 ${nextCurve === MOTION_CONFIG.CURVES.SPLINE ? "곡선" : "직선"}(으)로 바꿨습니다 — ${describeMotion(rig)}`);
+    } else {
+      this._status(`새 경로를 ${nextCurve === MOTION_CONFIG.CURVES.SPLINE ? "곡선" : "직선"}(으)로 정했습니다.`);
+      this._emitState();
+    }
+    return nextCurve;
+  }
+
+  /** 동작/변형 레이어 켜고 끄기 — 경로는 그대로 두고 조합만 바뀐다 */
+  toggleMotionLayer(kind) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._status("먼저 동작을 붙일 개체를 탭해서 선택해 주세요.");
+      return null;
+    }
+    const before = entity.motion ? hasLayer(entity.motion, kind) : false;
+    const rig = entity.motion ? entity.motion : createMotionRig({});
+    if (!before && rig.layers.length >= MOTION_CONFIG.maxLayers) {
+      this._status(`동작은 ${MOTION_CONFIG.maxLayers}개까지만 겹칠 수 있습니다 — 하나를 끄고 더해 보세요.`);
+      return null;
+    }
+    const next = before ? removeLayerFromRig(rig, kind) : addLayerToRig(rig, kind);
+    if (!next || (!next.path && next.layers.length === 0)) {
+      this.entityManager.clearMotion(entity.id);
+      this._status("동작을 모두 빼서 이동이 없는 상태로 돌아왔습니다.");
+      this._syncObjects();
+      this._emitState();
+      return null;
+    }
+    const previousTime = entity.motionTime;
+    this.entityManager.setMotion(entity.id, next);
+    entity.motionTime = previousTime;
+    this.entityManager.setMotionPlaying(entity.id, true);
+    const label = MOTION_CONFIG.layerLabels[kind] || kind;
+    this._status(`${label} ${before ? "끔" : "켬"} — ${describeMotion(next)}`);
+    this._syncObjects();
+    this._emitState();
+    return next;
+  }
+
+  changeMotionSpeed(direction) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity || !entity.motion) {
+      this._status("먼저 이동이 붙은 개체를 탭해서 선택해 주세요.");
+      return null;
+    }
+    const step = MOTION_CONFIG.speedScaleStep * (Number(direction) < 0 ? -1 : 1);
+    const rig = setSpeedScale(entity.motion, (entity.motion.speedScale || 1) + step);
+    const previousTime = entity.motionTime;
+    this.entityManager.setMotion(entity.id, rig);
+    entity.motionTime = previousTime;
+    this._status(`속도를 ×${rig.speedScale.toFixed(2)}로 바꿨습니다 — ${describeMotion(rig)}`);
+    this._emitState();
+    return rig.speedScale;
+  }
+
+  clearSelectedMotion() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) return false;
+    this.entityManager.clearMotion(entity.id);
+    this._syncObjects();
+    this._status("선택한 개체의 이동·동작을 모두 뺐습니다.");
+    this._emitState();
+    return true;
+  }
+
+  /** rig 를 갱신하고 상태·씬·HUD 를 한 번에 맞춘다 */
+  _applyMotionToRig(entity, build, message) {
+    const rig = build(entity.motion || null);
+    this.entityManager.setMotion(entity.id, rig);
+    this.entityManager.setMotionPlaying(entity.id, true);
+    this._syncObjects();
+    if (message) this._status(message);
+    this._emitState();
+    return rig;
+  }
+
+  // ===================== 기준점(GPS 2중 보정) =====================
+
+  _cameraWorldPosition() {
+    const camera = this.sceneManager.camera;
+    if (!camera) return [0, 0, 0];
+    camera.updateMatrixWorld();
+    return [camera.position.x, camera.position.y, camera.position.z];
+  }
+
+  startGeo() {
+    const status = this.geoManager.start();
+    if (status === "unavailable") {
+      this._status("이 브라우저에서는 GPS 를 쓸 수 없습니다 — [시뮬레이션]으로 보정 흐름을 보거나 수동 보정(X/Y/Z)을 쓰세요.");
+    } else if (status === "denied") {
+      this._status("위치 권한이 거부되었습니다 — 기존 구역·개체는 그대로 두고 수동 보정만 쓸 수 있습니다.");
+    } else {
+      this._status("GPS 위치를 받는 중입니다 — 바닥을 탭해 공간 기준을 정한 뒤 [기준점 잠금]을 눌러 주세요.");
+    }
+    this._emitState();
+    return status;
+  }
+
+  stopGeo() {
+    this.geoManager.stop();
+    this.sceneManager.setGeoAnchor({ visible: false });
+    this.sceneManager.setContentOffset([0, 0, 0]);
+    this._status("GPS 기준점을 껐습니다 — 로컬 구역 좌표로 계속 동작합니다.");
+    this._emitState();
+    return this.geoManager.status;
+  }
+
+  toggleGeoSimulation() {
+    if (this.geoManager.status === "simulated") {
+      this.geoManager.stop();
+      this.sceneManager.setGeoAnchor({ visible: false });
+      this._status("시뮬레이션을 껐습니다.");
+    } else {
+      this.geoManager.startSimulation({ timeSeconds: 0 });
+      this.geoManager.lockAnchor({ arPosition: this._cameraWorldPosition() });
+      this._status("시뮬레이션 기준점을 잡았습니다 — 실제 GPS 가 아니므로 표시되는 위치는 가상입니다.");
+    }
+    this._emitState();
+    return this.geoManager.status;
+  }
+
+  /** 지금 짚고 있는 바닥 지점을 공간 기준으로 잠근다 */
+  lockGeoAnchor() {
+    if (!this.geoManager.fix) {
+      this._status("위치 값을 먼저 받아야 합니다 — [GPS 켜기] 또는 [시뮬레이션]을 눌러 주세요.");
+      return null;
+    }
+    const point = this._surfacePoint(this._pointerNdc);
+    const arPosition = point ? [point.x, point.y, point.z] : this._cameraWorldPosition();
+    const reference = this.geoManager.lockAnchor({ arPosition });
+    if (!reference) return null;
+    this._status(
+      reference.altitudeUsed
+        ? "기준점을 잠갔습니다 — GPS 보정과 로컬 구역 보정을 함께 씁니다."
+        : "기준점을 잠갔습니다 — 고도 신뢰도가 낮아 높이는 로컬 기준(수동 Y)을 씁니다."
+    );
+    this._emitState();
+    return reference;
+  }
+
+  recalibrateGeoAnchor() {
+    const reference = this.geoManager.recalibrate(this._cameraWorldPosition());
+    if (!reference) {
+      this._status("재보정할 위치 값이 없습니다 — [GPS 켜기]를 먼저 눌러 주세요.");
+      return null;
+    }
+    this.sceneManager.setContentOffset([0, 0, 0]);
+    this._status("기준점을 다시 잡았습니다 — 누적 보정을 0으로 되돌렸습니다.");
+    this._emitState();
+    return reference;
+  }
+
+  nudgeGeoAnchor(axis, sign) {
+    const delta = GEO_CONFIG.manualStepMeters * (Number(sign) < 0 ? -1 : 1);
+    const offset = this.geoManager.nudge(axis, delta);
+    this._applyGeoOffset();
+    this._status(
+      `수동 보정 ${axis.toUpperCase()} ${delta > 0 ? "+" : "-"}${GEO_CONFIG.manualStepMeters}m — 현재 (${offset[0].toFixed(1)}, ${offset[1].toFixed(1)}, ${offset[2].toFixed(1)})`
+    );
+    this._emitState();
+    return offset;
+  }
+
+  resetGeoManual() {
+    this.geoManager.resetManual();
+    this._applyGeoOffset();
+    this._status("수동 보정을 0으로 되돌렸습니다.");
+    this._emitState();
+    return this.geoManager.manualOffset;
+  }
+
+  _applyGeoOffset() {
+    const offset = this.geoManager.effectiveOffset();
+    this.sceneManager.setContentOffset(offset);
+    return offset;
+  }
+
+  /**
+   * 프레임마다 한 번: GPS 힌트와 AR 추적 위치를 비교해 보정량을 부드럽게 갱신하고,
+   * 오차 반경 링과 HUD 상태를 함께 업데이트한다.
+   */
+  _updateGeoFrame() {
+    const manager = this.geoManager;
+    const snapshot = manager.snapshot();
+    const reference = manager.reference;
+
+    if (!reference || !snapshot.latitude) {
+      if (this._lastGeoStatus !== snapshot.status) {
+        this._lastGeoStatus = snapshot.status;
+        this._emitState();
+      }
+      return;
+    }
+
+    const result = manager.reconcile({ arPosition: this._cameraWorldPosition() });
+    this._applyGeoOffset();
+    this.sceneManager.setGeoAnchor({
+      visible: true,
+      position: reference.arOrigin,
+      errorRadius: snapshot.errorRadiusM || GEO_CONFIG.errorRingMinRadiusM,
+      corrected: result.applied,
+    });
+
+    const nextStatus = `${manager.status}:${result.applied ? "1" : "0"}`;
+    if (nextStatus !== this._lastGeoStatus) {
+      this._lastGeoStatus = nextStatus;
+      this._emitState();
+    }
   }
 
   toggleSelectedMotion() {
@@ -768,6 +1129,7 @@ export class XRSessionController {
 
   _updateObjectFrame(dt) {
     this.advanceMotions(dt);
+    this._updateGeoFrame();
     this._clearExpiredWarnings();
   }
 
@@ -801,13 +1163,22 @@ export class XRSessionController {
       this._pickState = null;
       return null;
     }
-    this.entityManager.setMotion(entity.id, motion);
+    // 기존 동작 레이어는 유지하고 경로만 바꾼다
+    const prev = entity.motion;
+    const rig = prev
+      ? createMotionRig({
+          path: motion && motion.kind ? motion : motion ? prev.path : null,
+          layers: prev.layers,
+          speedScale: prev.speedScale,
+        })
+      : motion;
+    this.entityManager.setMotion(entity.id, rig);
     this._pendingPick = null;
     this._pickState = null;
     this._syncObjects();
     this._status(message);
     this._emitState();
-    return motion;
+    return rig;
   }
 
   _handleTap() {
@@ -843,13 +1214,26 @@ export class XRSessionController {
         this._syncObjects();
         this._status(
           `${ENTITY_CONFIG.labels[entity.kind] || "개체"} 선택 — ${
-            entity.motion ? describeMotion(entity.motion) + (entity.motionPlaying ? " 재생 중" : " 일시정지") : "이동 규칙 없음"
-          } · [크게]/[작게]/[삭제], [왕복]/[벽면]/[기둥]`
+            entity.motion ? describeMotion(entity.motion) + (entity.motionPlaying ? " 재생 중" : " 일시정지") : "이동 없음"
+          } · [왕복]/[경유지 경로]/[벽면]/[기둥] 경로에 [자전]/[공전]/[부유]/[맥동]/[빌보드] 동작을 더할 수 있습니다.`
         );
       } else {
         this.entityManager.select(null);
         this._syncObjects();
         this._status("선택을 풀었습니다 — 개체를 탭하면 선택됩니다.");
+      }
+      this._emitState();
+      return;
+    }
+
+    if (this.editMode === EDIT_MODES.ANCHOR) {
+      // 기준점 탭: 짚은 바닥 지점을 공간 기준 후보로 삼는다(잠금은 버튼으로 확정)
+      const point = this._surfacePoint(ndc);
+      if (point) {
+        this._lastSurfaceHit = { position: point.clone(), normal: new THREE.Vector3(0, 1, 0) };
+        this._status(
+          `기준점 자리로 (${point.x.toFixed(2)}, ${point.y.toFixed(2)}, ${point.z.toFixed(2)})m 를 짚었습니다 — [기준점 잠금]을 누르면 이 자리를 공간 기준으로 고정합니다.`
+        );
       }
       this._emitState();
     }
@@ -867,10 +1251,26 @@ export class XRSessionController {
     if (kind === "motionA") {
       const point = this._surfacePoint(ndc);
       if (!point) return;
-      this._pickState = { type: MOTION_TYPES.POINT_TO_POINT, a: this._clampPointForEntity(entity, point) };
+      this._pickState = { type: MOTION_TYPES.WAYPOINTS, a: this._clampPointForEntity(entity, point) };
       this._pendingPick = "motionB";
       this._emitState();
       this._status("시작점을 잡았습니다 — 이제 도착점을 탭하세요.");
+      return;
+    }
+
+    if (kind === "route") {
+      const point = this._surfacePoint(ndc);
+      if (!point) return;
+      const clamped = this._clampPointForEntity(entity, point);
+      if (this._routePoints.length >= MOTION_CONFIG.maxWaypoints) {
+        this._status(`경유지는 ${MOTION_CONFIG.maxWaypoints}개까지입니다 — [경로 완성]으로 닫아 주세요.`);
+        return;
+      }
+      this._routePoints.push(clamped);
+      this._emitState();
+      this._status(
+        `경유지 ${this._routePoints.length}개 — 계속 탭하거나 [경로 완성]을 누르세요.`
+      );
       return;
     }
 
@@ -879,10 +1279,10 @@ export class XRSessionController {
       if (!point || !this._pickState || !this._pickState.a) return;
       const a = this._pickState.a;
       const b = this._clampPointForEntity(entity, point);
-      const motion = createPointToPointMotion({ a, b });
+      const motion = createWaypointPath({ points: [a, b], mode: this._routeMode, curve: this._routeCurve });
       this._applyMotionToSelectedEntity(
         motion,
-        `${describeMotion(motion)} 시작 — 개체가 두 지점 사이를 왕복합니다. [재생]으로 멈추거나 다시 시작할 수 있습니다.`
+        `${describeMotion(motion)} 시작 — 개체가 두 지점 사이를 오갑니다. [순환]/[곡선]으로 방식을 바꿀 수 있습니다.`
       );
       return;
     }
@@ -1345,6 +1745,11 @@ export class XRSessionController {
       cancelAnimationFrame(this.previewRafId);
       this.previewRafId = null;
     }
+
+    this.geoManager.stop();
+    this.sceneManager.setGeoAnchor({ visible: false });
+    this.sceneManager.setContentOffset([0, 0, 0]);
+    this._lastGeoStatus = null;
 
     this.sceneManager.renderer.setAnimationLoop(null);
     this._finishCurrentStrokeAndUnlock();

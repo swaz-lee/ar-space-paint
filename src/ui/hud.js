@@ -1,8 +1,14 @@
-// [MODULE] src/ui/hud.js — 편집 탭(그리기/구역/개체) 전환, 그리기 모드·거리 칩, 구역·개체·이동 규칙 버튼, 세션 버튼 및 상태 표시 제어
+// [MODULE] src/ui/hud.js — 편집 탭(그리기/구역/개체/기준점), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점 버튼, 상태 표시 제어
 
 import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG } from "../config.js";
 
-const NOOP = () => {};
+const LAYER_ORDER = [
+  MOTION_CONFIG.LAYERS.SPIN,
+  MOTION_CONFIG.LAYERS.ORBIT,
+  MOTION_CONFIG.LAYERS.BOB,
+  MOTION_CONFIG.LAYERS.PULSE,
+  MOTION_CONFIG.LAYERS.BILLBOARD,
+];
 
 export class HudController {
   constructor({
@@ -21,11 +27,27 @@ export class HudController {
     onDeleteEntity,
     onScaleEntity,
     onStartMotion,
+    onStartRoute,
+    onFinishRoute,
+    onToggleLoopMode,
+    onToggleCurveMode,
+    onChangeMotionSpeed,
+    onClearMotion,
+    onToggleMotionLayer,
     onToggleMotion,
+    onGeoStart,
+    onGeoStop,
+    onGeoLock,
+    onGeoRecalibrate,
+    onGeoToggleSimulation,
+    onGeoNudge,
+    onGeoResetManual,
   } = {}) {
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
     this.statusEl = document.getElementById("status-message");
+    this.anchorEl = document.getElementById("anchor-status");
+    this.motionEl = document.getElementById("motion-summary");
 
     this.btnModePhoneBrush = document.getElementById("btn-mode-phone-brush");
     this.btnModeSurface = document.getElementById("btn-mode-surface");
@@ -44,9 +66,11 @@ export class HudController {
     this.tabPaint = document.getElementById("btn-edit-paint");
     this.tabZone = document.getElementById("btn-edit-zone");
     this.tabEntity = document.getElementById("btn-edit-entity");
+    this.tabAnchor = document.getElementById("btn-edit-anchor");
     this.groupPaint = document.getElementById("group-paint");
     this.groupZone = document.getElementById("group-zone");
     this.groupEntity = document.getElementById("group-entity");
+    this.groupAnchor = document.getElementById("group-anchor");
 
     this.btnZoneAdd = document.getElementById("btn-zone-add");
     this.btnZoneWider = document.getElementById("btn-zone-wider");
@@ -64,12 +88,43 @@ export class HudController {
     this.btnEntitySmaller = document.getElementById("btn-entity-smaller");
     this.btnEntityDelete = document.getElementById("btn-entity-delete");
     this.btnMotionP2P = document.getElementById("btn-motion-p2p");
+    this.btnMotionRoute = document.getElementById("btn-motion-route");
+    this.btnMotionFinish = document.getElementById("btn-motion-finish");
     this.btnMotionWall = document.getElementById("btn-motion-wall");
     this.btnMotionSpiral = document.getElementById("btn-motion-spiral");
+    this.btnMotionLoop = document.getElementById("btn-motion-loop");
+    this.btnMotionCurve = document.getElementById("btn-motion-curve");
+    this.btnMotionSpeedDown = document.getElementById("btn-motion-speed-down");
+    this.btnMotionSpeedUp = document.getElementById("btn-motion-speed-up");
+    this.btnMotionClear = document.getElementById("btn-motion-clear");
     this.btnMotionToggle = document.getElementById("btn-motion-toggle");
+    this.layerButtons = {
+      [MOTION_CONFIG.LAYERS.SPIN]: document.getElementById("btn-layer-spin"),
+      [MOTION_CONFIG.LAYERS.ORBIT]: document.getElementById("btn-layer-orbit"),
+      [MOTION_CONFIG.LAYERS.BOB]: document.getElementById("btn-layer-bob"),
+      [MOTION_CONFIG.LAYERS.PULSE]: document.getElementById("btn-layer-pulse"),
+      [MOTION_CONFIG.LAYERS.BILLBOARD]: document.getElementById("btn-layer-billboard"),
+    };
+
+    this.btnGeoStart = document.getElementById("btn-geo-start");
+    this.btnGeoStop = document.getElementById("btn-geo-stop");
+    this.btnGeoLock = document.getElementById("btn-geo-lock");
+    this.btnGeoRecal = document.getElementById("btn-geo-recal");
+    this.btnGeoSim = document.getElementById("btn-geo-sim");
+    this.btnGeoReset = document.getElementById("btn-geo-reset");
+    this.geoNudgeButtons = {
+      "x-": document.getElementById("btn-geo-x-minus"),
+      "x+": document.getElementById("btn-geo-x-plus"),
+      "y-": document.getElementById("btn-geo-y-minus"),
+      "y+": document.getElementById("btn-geo-y-plus"),
+      "z-": document.getElementById("btn-geo-z-minus"),
+      "z+": document.getElementById("btn-geo-z-plus"),
+    };
 
     this._lastMessage = "";
     this._lastMode = "";
+    this._lastAnchorText = "";
+    this._lastMotionText = "";
 
     if (this.versionEl) {
       this.versionEl.textContent = `v${APP_VERSION} · schema ${SCHEMA_VERSION}`;
@@ -94,6 +149,7 @@ export class HudController {
     this._bind(this.tabPaint, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.PAINT));
     this._bind(this.tabZone, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ZONE));
     this._bind(this.tabEntity, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ENTITY));
+    this._bind(this.tabAnchor, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ANCHOR));
 
     this._bind(this.btnZoneAdd, () => onAddZone && onAddZone());
     this._bind(this.btnZoneWider, () => onResizeZone && onResizeZone("width", 1));
@@ -110,10 +166,33 @@ export class HudController {
     this._bind(this.btnEntityBigger, () => onScaleEntity && onScaleEntity(1.25));
     this._bind(this.btnEntitySmaller, () => onScaleEntity && onScaleEntity(0.8));
     this._bind(this.btnEntityDelete, () => onDeleteEntity && onDeleteEntity());
-    this._bind(this.btnMotionP2P, () => onStartMotion && onStartMotion(MOTION_CONFIG.TYPES.POINT_TO_POINT));
-    this._bind(this.btnMotionWall, () => onStartMotion && onStartMotion(MOTION_CONFIG.TYPES.WALL_FOLLOW));
-    this._bind(this.btnMotionSpiral, () => onStartMotion && onStartMotion(MOTION_CONFIG.TYPES.SPIRAL));
+
+    this._bind(this.btnMotionP2P, () => onStartMotion && onStartMotion(MOTION_CONFIG.PATHS.WAYPOINTS));
+    this._bind(this.btnMotionRoute, () => onStartRoute && onStartRoute());
+    this._bind(this.btnMotionFinish, () => onFinishRoute && onFinishRoute());
+    this._bind(this.btnMotionWall, () => onStartMotion && onStartMotion(MOTION_CONFIG.PATHS.WALL_FOLLOW));
+    this._bind(this.btnMotionSpiral, () => onStartMotion && onStartMotion(MOTION_CONFIG.PATHS.SPIRAL));
+    this._bind(this.btnMotionLoop, () => onToggleLoopMode && onToggleLoopMode());
+    this._bind(this.btnMotionCurve, () => onToggleCurveMode && onToggleCurveMode());
+    this._bind(this.btnMotionSpeedDown, () => onChangeMotionSpeed && onChangeMotionSpeed(-1));
+    this._bind(this.btnMotionSpeedUp, () => onChangeMotionSpeed && onChangeMotionSpeed(1));
+    this._bind(this.btnMotionClear, () => onClearMotion && onClearMotion());
     this._bind(this.btnMotionToggle, () => onToggleMotion && onToggleMotion());
+    for (const [kind, btn] of Object.entries(this.layerButtons)) {
+      this._bind(btn, () => onToggleMotionLayer && onToggleMotionLayer(kind));
+    }
+
+    this._bind(this.btnGeoStart, () => onGeoStart && onGeoStart());
+    this._bind(this.btnGeoStop, () => onGeoStop && onGeoStop());
+    this._bind(this.btnGeoLock, () => onGeoLock && onGeoLock());
+    this._bind(this.btnGeoRecal, () => onGeoRecalibrate && onGeoRecalibrate());
+    this._bind(this.btnGeoSim, () => onGeoToggleSimulation && onGeoToggleSimulation());
+    this._bind(this.btnGeoReset, () => onGeoResetManual && onGeoResetManual());
+    for (const [key, btn] of Object.entries(this.geoNudgeButtons)) {
+      const axis = key[0];
+      const sign = key[1] === "+" ? 1 : -1;
+      this._bind(btn, () => onGeoNudge && onGeoNudge(axis, sign));
+    }
   }
 
   _bind(element, handler) {
@@ -150,18 +229,51 @@ export class HudController {
     }
   }
 
+  /** 기준점 상태 한 줄 — GPS/시뮬레이션/권한 거부와 보정량을 늘 보이게 */
+  setAnchorStatus(snapshot) {
+    if (!this.anchorEl) return;
+    if (!snapshot) {
+      this.anchorEl.textContent = "기준점 · 꺼짐";
+      this._lastAnchorText = this.anchorEl.textContent;
+      return;
+    }
+    const parts = [`기준점 · ${snapshot.statusLabel || "꺼짐"}`];
+    if (Number.isFinite(snapshot.latitude)) {
+      parts.push(`${snapshot.latitude.toFixed(5)}, ${snapshot.longitude.toFixed(5)}`);
+      if (Number.isFinite(snapshot.accuracyM)) parts.push(`±${snapshot.accuracyM.toFixed(1)}m`);
+      if (snapshot.altitudeUsable && Number.isFinite(snapshot.altitude)) {
+        parts.push(`고도 ${snapshot.altitude.toFixed(1)}m`);
+      } else {
+        parts.push("고도 미신뢰");
+      }
+    }
+    const correction = Number.isFinite(snapshot.correctionMeters) ? snapshot.correctionMeters : 0;
+    parts.push(`보정 ${correction.toFixed(2)}m`);
+    const manual = snapshot.manualOffset || [0, 0, 0];
+    const manualLength = Math.hypot(manual[0], manual[1], manual[2]);
+    if (manualLength > 1e-6) parts.push(`수동 ${manualLength.toFixed(2)}m`);
+    const text = parts.join(" · ");
+    if (text !== this._lastAnchorText) {
+      this.anchorEl.textContent = text;
+      this._lastAnchorText = text;
+    }
+  }
+
   setEditMode(editMode) {
     const isPaint = editMode === EDIT_MODES.PAINT;
     const isZone = editMode === EDIT_MODES.ZONE;
     const isEntity = editMode === EDIT_MODES.ENTITY;
+    const isAnchor = editMode === EDIT_MODES.ANCHOR;
 
     this._setActive(this.tabPaint, isPaint);
     this._setActive(this.tabZone, isZone);
     this._setActive(this.tabEntity, isEntity);
+    this._setActive(this.tabAnchor, isAnchor);
 
     this._setHidden(this.groupPaint, !isPaint);
     this._setHidden(this.groupZone, !isZone);
     this._setHidden(this.groupEntity, !isEntity);
+    this._setHidden(this.groupAnchor, !isAnchor);
   }
 
   setSessionState({
@@ -177,6 +289,11 @@ export class HudController {
     selectedEntityHasMotion = false,
     motionPlaying = false,
     pendingPick = null,
+    motionSummary = "",
+    activeLayers = [],
+    motionLoop = false,
+    motionCurve = false,
+    anchor = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -218,19 +335,62 @@ export class HudController {
     this._setDisabled(this.btnEntityBigger, !running || !hasEntitySelection);
     this._setDisabled(this.btnEntitySmaller, !running || !hasEntitySelection);
     this._setDisabled(this.btnEntityDelete, !running || !hasEntitySelection);
+
+    const pickingRoute = pendingPick === "route";
     this._setDisabled(this.btnMotionP2P, !running || !hasEntitySelection);
+    this._setDisabled(this.btnMotionRoute, !running || !hasEntitySelection || pickingRoute);
+    this._setDisabled(this.btnMotionFinish, !running || !pickingRoute);
     this._setDisabled(this.btnMotionWall, !running || !hasEntitySelection);
     this._setDisabled(this.btnMotionSpiral, !running || !hasEntitySelection);
+    this._setDisabled(this.btnMotionLoop, !running || !hasEntitySelection);
+    this._setDisabled(this.btnMotionCurve, !running || !hasEntitySelection);
+    this._setDisabled(this.btnMotionSpeedDown, !running || !hasEntitySelection || !selectedEntityHasMotion);
+    this._setDisabled(this.btnMotionSpeedUp, !running || !hasEntitySelection || !selectedEntityHasMotion);
+    this._setDisabled(this.btnMotionClear, !running || !hasEntitySelection || !selectedEntityHasMotion);
     this._setDisabled(this.btnMotionToggle, !running || !hasEntitySelection || !selectedEntityHasMotion);
 
     this._setActive(this.btnMotionP2P, pendingPick === "motionA" || pendingPick === "motionB");
+    this._setActive(this.btnMotionRoute, pickingRoute);
     this._setActive(this.btnMotionWall, pendingPick === "wall");
     this._setActive(this.btnMotionSpiral, pendingPick === "spiral");
+    this._setActive(this.btnMotionLoop, Boolean(motionLoop));
+    this._setActive(this.btnMotionCurve, Boolean(motionCurve));
+
+    for (const kind of LAYER_ORDER) {
+      const btn = this.layerButtons[kind];
+      if (!btn) continue;
+      this._setDisabled(btn, !running || !hasEntitySelection);
+      this._setActive(btn, (activeLayers || []).includes(kind));
+    }
 
     if (this.btnMotionToggle) {
       const label = selectedEntityHasMotion && motionPlaying ? "일시정지" : "재생";
       this.btnMotionToggle.textContent = label;
       this._setActive(this.btnMotionToggle, Boolean(selectedEntityHasMotion && motionPlaying));
     }
+
+    if (this.motionEl) {
+      const text = motionSummary || (hasEntitySelection ? "이동 없음" : "개체를 고르면 조합을 붙일 수 있습니다");
+      if (text !== this._lastMotionText) {
+        this.motionEl.textContent = text;
+        this._lastMotionText = text;
+      }
+    }
+
+    // 기준점 탭 버튼 — 세션 실행 여부와 GPS 상태에 따라 활성/비활성
+    const anchorStatus = anchor ? anchor.status : "off";
+    const geoBusy = anchorStatus === "active" || anchorStatus === "simulated" || anchorStatus === "requesting";
+    this._setDisabled(this.btnGeoStart, !running || geoBusy);
+    this._setDisabled(this.btnGeoStop, !running || (!geoBusy && !anchor));
+    this._setDisabled(this.btnGeoSim, !running || anchorStatus === "active" || anchorStatus === "requesting");
+    this._setDisabled(this.btnGeoLock, !running || !anchor || !Number.isFinite(anchor.latitude));
+    this._setDisabled(this.btnGeoRecal, !running || !anchor || !Number.isFinite(anchor.latitude));
+    this._setDisabled(this.btnGeoReset, !running);
+    for (const btn of Object.values(this.geoNudgeButtons)) {
+      this._setDisabled(btn, !running);
+    }
+    this._setActive(this.btnGeoSim, anchorStatus === "simulated");
+
+    this.setAnchorStatus(anchor);
   }
 }

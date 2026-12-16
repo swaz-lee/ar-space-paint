@@ -1,6 +1,6 @@
-// [MODULE] src/config.js — 앱/스키마 버전, 그리기 모드(폰 붓/표면/공중), 편집 탭(그리기/구역/개체), 구역·개체·이동·충돌 상수 정의
+// [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점), 범용 모션(경로+레이어) 상수, GPS 기준점 상수 정의
 
-export const APP_VERSION = "0.5.0";
+export const APP_VERSION = "0.6.0";
 export const SCHEMA_VERSION = 1;
 
 export const DRAW_MODES = {
@@ -9,11 +9,12 @@ export const DRAW_MODES = {
   AIR: "air",
 };
 
-// 상단 HUD 편집 탭 — 그리기(0.4.0 기능 유지) / 공간 구역 / 개체 제어
+// 상단 HUD 편집 탭 — 그리기(0.4.0 기능 유지) / 공간 구역 / 개체 제어 / 기준점(0.6.0 신규)
 export const EDIT_MODES = {
   PAINT: "paint",
   ZONE: "zone",
   ENTITY: "entity",
+  ANCHOR: "anchor",
 };
 
 export const AIR_DISTANCE_OPTIONS = [1.0, 1.5, 2.0];
@@ -122,12 +123,49 @@ export const ENTITY_CONFIG = {
   warningColor: 0xff4d5e,
 };
 
-// 이동 규칙 — 개체에 지정하는 경로(왕복 / 벽면 / 기둥 나선)
+/**
+ * 범용 모션 — 0.5.0의 고정 프리셋 3종을 "경로 1개 + 변형 레이어(최대 3개)" 조합으로 일반화한다.
+ * 평가 순서는 항상 같다: 경로 위치 → 레이어 오프셋 → 회전/스케일 → 구역·충돌 해소(spatial-solver).
+ */
 export const MOTION_CONFIG = {
-  TYPES: {
-    POINT_TO_POINT: "pointToPoint",
-    WALL_FOLLOW: "wallFollow",
-    SPIRAL: "spiral",
+  // 이동 경로(위치의 기준선) — 한 개체에 하나만 붙는다
+  PATHS: {
+    WAYPOINTS: "waypoints", // 자유 경유지(직선/곡선, 왕복/순환/편도)
+    WALL_FOLLOW: "wallFollow", // 벽면 따라가기(0.5.0 기능)
+    SPIRAL: "spiral", // 기둥 휘감기(0.5.0 기능)
+  },
+  // 동작/변형 레이어 — 여러 개를 조합할 수 있다
+  LAYERS: {
+    SPIN: "spin", // 제자리 자전
+    ORBIT: "orbit", // 궤도 공전
+    BOB: "bob", // 상하 부유
+    BOUNCE: "bounce", // 바운스(위로 튀었다 내려옴)
+    SWAY: "sway", // 좌우 흔들림
+    PULSE: "pulse", // 크기 맥동
+    BILLBOARD: "billboard", // 카메라 바라보기
+  },
+  MODES: {
+    PINGPONG: "pingpong",
+    LOOP: "loop",
+    ONCE: "once",
+  },
+  CURVES: {
+    LINEAR: "linear",
+    SPLINE: "spline", // Catmull-Rom
+  },
+  pathLabels: {
+    waypoints: "경유지 경로",
+    wallFollow: "벽면 따라가기",
+    spiral: "기둥 휘감기",
+  },
+  layerLabels: {
+    spin: "자전",
+    orbit: "공전",
+    bob: "부유",
+    bounce: "바운스",
+    sway: "흔들림",
+    pulse: "맥동",
+    billboard: "빌보드",
   },
   pointSpeedMPS: 0.3,
   wallSpeedHz: 0.18, // 벽면 좌우 왕복 주기(초당)
@@ -140,4 +178,58 @@ export const MOTION_CONFIG = {
   spiralRiseMeters: 0.9,
   minDurationSeconds: 0.6,
   maxFrameStepSeconds: 0.1, // 프레임이 튈 때 이동이 순간이동하지 않게
+  maxWaypoints: 8,
+  splineSamplesPerSegment: 12,
+  maxLayers: 3, // 예측 가능성·성능을 위해 조합 수를 제한한다
+  speedScaleStep: 0.25,
+  minSpeedScale: 0.25,
+  maxSpeedScale: 3.0,
+  layerDefaults: {
+    spin: { rateHz: 0.25, direction: 1 },
+    orbit: { radius: 0.3, hz: 0.12, phase: 0 },
+    bob: { amplitude: 0.08, hz: 0.25, phase: 0 },
+    bounce: { amplitude: 0.12, hz: 0.3, phase: 0 },
+    sway: { amplitude: 0.06, hz: 0.2, phase: 0 },
+    pulse: { amplitude: 0.12, hz: 0.35, phase: 0 },
+    billboard: {},
+  },
+  // 이동 중 간섭이 났을 때: 경계에서 떨지 않게 '그 프레임은 멈춘다'
+  conflictPolicy: "clampAndHold",
+  maxStepMeters: 0.35, // 한 프레임 이동 상한 — 터널링 방지용 세분화 기준
+};
+
+/**
+ * 기준점(GeoAnchor) — GPS는 정밀 3D 좌표가 아니라 '광역 힌트'로만 쓴다.
+ * 1차 정합 기준은 로컬 앵커 원점 + 사용자 수동 오프셋이며, GPS는 보조 보정으로만 합성한다.
+ */
+export const GEO_CONFIG = {
+  enabledByDefault: false,
+  // 정확도(m) 임계값 — 좋음/보통/나쁨 판정과 보정 가중치
+  accuracyGoodM: 10,
+  accuracyFairM: 30,
+  accuracyPoorM: 100,
+  weightGood: 1.0,
+  weightFair: 0.5,
+  weightPoor: 0.15,
+  weightUnusable: 0,
+  // 고도(altitude)는 이 값보다 나쁘면 아예 쓰지 않는다
+  maxUsableAltitudeAccuracyM: 5.0,
+  // 실제 보정에 반영하는 최대 이동량(한 번에) — 급격한 순간이동 방지
+  maxCorrectionStepMeters: 0.25,
+  maxCorrectionRadiusMeters: 2.0, // 누적 보정 상한
+  correctionSmoothing: 0.35, // EMA
+  manualStepMeters: 0.1,
+  maxManualOffsetMeters: 5.0,
+  // 시뮬레이션(권한 없음·데스크톱·미리보기) 기본값
+  simulatedAccuracyM: 8,
+  simulatedAltitudeAccuracyM: 3,
+  simulatedDriftMeters: 0.4,
+  simulatedDriftHz: 0.05,
+  // HUD 표시
+  errorRingColor: 0x59c3ff,
+  correctedRingColor: 0xffb703,
+  anchorMarkerRadiusM: 0.05,
+  errorRingMinRadiusM: 0.25,
+  watchTimeoutMs: 10000,
+  watchMaximumAgeMs: 1000,
 };

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.5.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.6.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -62,6 +62,21 @@
         text-overflow: ellipsis;
         max-width: 49%;
       }
+      /* 기준점 상태 한 줄 — 0.6.0 GPS/시뮬레이션/보정량 */
+      .hud-note {
+        align-self: flex-start;
+        max-width: 100%;
+        background: rgba(20, 24, 33, 0.78);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 10px;
+        padding: 5px 9px;
+        font-size: 10px;
+        font-weight: 600;
+        color: #9fb4c9;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
       .hud-center-wrap {
         display: flex;
         flex-direction: column;
@@ -86,7 +101,7 @@
         align-items: center;
         gap: 7px;
         width: 100%;
-        max-height: 56vh;
+        max-height: 60vh;
         overflow-y: auto;
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
@@ -238,9 +253,11 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.5.0 · schema 1</span>
+            <span id="version-label" class="badge">v0.6.0 · schema 1</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
+
+          <div id="anchor-status" class="hud-note">기준점 · 꺼짐</div>
 
           <div class="hud-center-wrap">
             <div id="status-message" class="hud-center">
@@ -254,6 +271,7 @@
             <button id="btn-edit-paint" class="tab-btn active" type="button">그리기</button>
             <button id="btn-edit-zone" class="tab-btn" type="button">구역</button>
             <button id="btn-edit-entity" class="tab-btn" type="button">개체</button>
+            <button id="btn-edit-anchor" class="tab-btn" type="button">기준점</button>
           </div>
 
           <div id="group-paint" class="tab-panel">
@@ -295,11 +313,51 @@
               <button id="btn-entity-smaller" class="chip-btn" type="button">작게</button>
               <button id="btn-entity-delete" class="chip-btn" type="button">삭제</button>
             </div>
-            <div class="chip-group" role="group" aria-label="이동 규칙">
+            <div class="chip-group" role="group" aria-label="이동 경로">
               <button id="btn-motion-p2p" class="chip-btn" type="button">왕복</button>
+              <button id="btn-motion-route" class="chip-btn" type="button">경유지 경로</button>
+              <button id="btn-motion-finish" class="chip-btn" type="button">경로 완성</button>
               <button id="btn-motion-wall" class="chip-btn" type="button">벽면</button>
               <button id="btn-motion-spiral" class="chip-btn" type="button">기둥</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="경로 옵션">
+              <button id="btn-motion-loop" class="chip-btn" type="button">순환</button>
+              <button id="btn-motion-curve" class="chip-btn" type="button">곡선</button>
+              <button id="btn-motion-speed-down" class="chip-btn" type="button">느리게</button>
+              <button id="btn-motion-speed-up" class="chip-btn" type="button">빠르게</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="동작 레이어">
+              <button id="btn-layer-spin" class="chip-btn" type="button">자전</button>
+              <button id="btn-layer-orbit" class="chip-btn" type="button">공전</button>
+              <button id="btn-layer-bob" class="chip-btn" type="button">부유</button>
+              <button id="btn-layer-pulse" class="chip-btn" type="button">맥동</button>
+              <button id="btn-layer-billboard" class="chip-btn" type="button">빌보드</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="재생">
               <button id="btn-motion-toggle" class="chip-btn" type="button">재생</button>
+              <button id="btn-motion-clear" class="chip-btn" type="button">초기화</button>
+            </div>
+            <div id="motion-summary" class="hud-note">개체를 고르면 조합을 붙일 수 있습니다</div>
+          </div>
+
+          <div id="group-anchor" class="tab-panel" hidden>
+            <div class="chip-group" role="group" aria-label="GPS 기준점">
+              <button id="btn-geo-start" class="chip-btn" type="button">GPS 켜기</button>
+              <button id="btn-geo-stop" class="chip-btn" type="button">GPS 끄기</button>
+              <button id="btn-geo-sim" class="chip-btn" type="button">시뮬레이션</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="기준점 잠금">
+              <button id="btn-geo-lock" class="chip-btn" type="button">기준점 잠금</button>
+              <button id="btn-geo-recal" class="chip-btn" type="button">재보정</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="수동 미세 보정 (X 동/서)">
+              <button id="btn-geo-x-minus" class="chip-btn" type="button">X-</button>
+              <button id="btn-geo-x-plus" class="chip-btn" type="button">X+</button>
+              <button id="btn-geo-y-minus" class="chip-btn" type="button">Y-(높이)</button>
+              <button id="btn-geo-y-plus" class="chip-btn" type="button">Y+(높이)</button>
+              <button id="btn-geo-z-minus" class="chip-btn" type="button">Z-</button>
+              <button id="btn-geo-z-plus" class="chip-btn" type="button">Z+</button>
+              <button id="btn-geo-reset" class="chip-btn" type="button">수동 0</button>
             </div>
           </div>
 
@@ -368,8 +426,50 @@
         onStartMotion: (type) => {
           if (controller) controller.startMotion(type);
         },
+        onStartRoute: () => {
+          if (controller) controller.startRoute();
+        },
+        onFinishRoute: () => {
+          if (controller) controller.finishRoute();
+        },
+        onToggleLoopMode: () => {
+          if (controller) controller.toggleRouteLoop();
+        },
+        onToggleCurveMode: () => {
+          if (controller) controller.toggleRouteCurve();
+        },
+        onChangeMotionSpeed: (direction) => {
+          if (controller) controller.changeMotionSpeed(direction);
+        },
+        onClearMotion: () => {
+          if (controller) controller.clearSelectedMotion();
+        },
+        onToggleMotionLayer: (kind) => {
+          if (controller) controller.toggleMotionLayer(kind);
+        },
         onToggleMotion: () => {
           if (controller) controller.toggleSelectedMotion();
+        },
+        onGeoStart: () => {
+          if (controller) controller.startGeo();
+        },
+        onGeoStop: () => {
+          if (controller) controller.stopGeo();
+        },
+        onGeoLock: () => {
+          if (controller) controller.lockGeoAnchor();
+        },
+        onGeoRecalibrate: () => {
+          if (controller) controller.recalibrateGeoAnchor();
+        },
+        onGeoToggleSimulation: () => {
+          if (controller) controller.toggleGeoSimulation();
+        },
+        onGeoNudge: (axis, sign) => {
+          if (controller) controller.nudgeGeoAnchor(axis, sign);
+        },
+        onGeoResetManual: () => {
+          if (controller) controller.resetGeoManual();
         },
       });
 
@@ -384,31 +484,17 @@
         },
       });
 
-      hud.setSessionState({
-        running: false,
-        strokeCount: 0,
-        drawMode: controller.drawMode,
-        airDistanceMeters: controller.airDistanceMeters,
-        phoneBrushDistanceMeters: controller.phoneBrushDistanceMeters,
-        editMode: controller.editMode,
-        zoneCount: 0,
-        entityCount: 0,
-        selectedZoneId: null,
-        selectedEntityId: null,
-        selectedEntityHasMotion: false,
-        motionPlaying: false,
-        pendingPick: null,
-      });
+      hud.setSessionState(controller.getStateSnapshot());
 
       controller.checkSupport().then(({ arSupported }) => {
         if (arSupported) {
           hud.setStatus(
-            "[그리기]에서 폰 붓으로 그려 보고, [구역]/[개체] 탭에서 공간 구역과 이동 규칙을 시험해 보세요.",
+            "[그리기]에서 폰 붓으로 그려 보고, [구역]/[개체]에서 공간·이동 조합을, [기준점]에서 GPS 보정을 시험해 보세요.",
             "AR 준비됨"
           );
         } else {
           hud.setStatus(
-            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 구역·개체 조작을 먼저 테스트해 보세요.",
+            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 구역·개체·모션·기준점을 먼저 테스트해 보세요.",
             "미리보기 가능"
           );
         }
