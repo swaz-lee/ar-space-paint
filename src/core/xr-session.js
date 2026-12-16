@@ -653,7 +653,7 @@ export class XRSessionController {
         zoneIds: result.reason === "tooLarge" && zone ? [zone.id] : [],
         message:
           result.reason === "tooLarge"
-            ? "구역보다 개체가 큽니다 — [작게]로 줄이거나 구역을 키워 주세요."
+            ? "구역보다 개체가 큽니다 — 구역을 탭해 [높게]/[넓게]로 키운 뒤 다시 놓아 주세요."
             : "다른 개체와 겹칩니다 — 겹치지 않는 자리에 놓아 주세요.",
       });
       return result;

@@ -71,7 +71,7 @@ export const COLLISION_CONFIG = {
 
 // 공간 구역(Zone) — 바닥에 세워 두는 반투명 바운딩 박스
 export const ZONE_CONFIG = {
-  defaultSize: [1.2, 1.0, 1.2], // [너비, 높이, 깊이] m
+  defaultSize: [1.2, 1.4, 1.2], // [너비, 높이, 깊이] m — 기본 기둥(1.0m)이 여유 있게 들어가는 높이
   minSize: 0.4,
   maxSize: 4.0,
   resizeStepMeters: 0.2,
