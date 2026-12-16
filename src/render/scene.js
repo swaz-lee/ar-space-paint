@@ -399,7 +399,7 @@ export class SceneManager {
 
   ensureGeoObjects() {
     if (!this._geoRing) {
-      const ringGeo = new THREE.RingGeometry(0.92, 1.0, 48);
+      const ringGeo = new THREE.RingGeometry(0.96, 1.0, 64);
       ringGeo.rotateX(-Math.PI / 2);
       const ringMat = new THREE.MeshBasicMaterial({
         color: GEO_CONFIG.errorRingColor,

@@ -230,7 +230,7 @@ export const GEO_CONFIG = {
   correctedRingColor: 0xffb703,
   anchorMarkerRadiusM: 0.05,
   errorRingMinRadiusM: 0.25,
-  errorRingMaxRadiusM: 1.6, // 화면에 보이도록 그리는 링의 최대 반경(실제 오차 수치는 HUD 에 표시)
+  errorRingMaxRadiusM: 0.9, // 화면에 보이도록 그리는 링의 최대 반경(실제 오차 수치는 HUD 에 표시)
   watchTimeoutMs: 10000,
   watchMaximumAgeMs: 1000,
 };
