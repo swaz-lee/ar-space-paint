@@ -87,9 +87,10 @@ export function fixQuality(fix, config = GEO_CONFIG) {
     weight = config.weightPoor;
   }
   const verticalErrorM = isFiniteNumber(fix.altitudeAccuracy) ? fix.altitudeAccuracy : Infinity;
+  const altitude = isFiniteNumber(fix.alt) ? fix.alt : fix.altitude;
   const altitudeUsable =
-    isFiniteNumber(fix.altitude) && isFiniteNumber(fix.altitudeAccuracy) && fix.altitudeAccuracy <= config.maxUsableAltitudeAccuracyM;
-  return { level, weight, horizontalErrorM: accuracy, verticalErrorM, altitudeUsable };
+    isFiniteNumber(altitude) && isFiniteNumber(fix.altitudeAccuracy) && fix.altitudeAccuracy <= config.maxUsableAltitudeAccuracyM;
+  return { level, weight, horizontalErrorM: accuracy, verticalErrorM, altitudeUsable, altitude: isFiniteNumber(altitude) ? altitude : null };
 }
 
 /**
@@ -143,7 +144,7 @@ export function describeFix(fix, quality) {
   const lat = fix.lat.toFixed(6);
   const lon = fix.lon.toFixed(6);
   const acc = isFiniteNumber(fix.accuracy) ? `±${fix.accuracy.toFixed(1)}m` : "정확도 ?";
-  const alt = quality && quality.altitudeUsable ? ` · 고도 ${fix.altitude.toFixed(1)}m(±${fix.altitudeAccuracy.toFixed(1)})` : " · 고도 미신뢰";
+  const alt = quality && quality.altitudeUsable ? ` · 고도 ${(isFiniteNumber(fix.alt) ? fix.alt : fix.altitude).toFixed(1)}m(±${fix.altitudeAccuracy.toFixed(1)})` : " · 고도 미신뢰";
   return `${lat}, ${lon} ${acc}${alt}`;
 }
 
@@ -217,6 +218,7 @@ export class GeoAnchorManager {
       lat: Number(coords.latitude),
       lon: Number(coords.longitude),
       alt: isFiniteNumber(coords.altitude) ? coords.altitude : null,
+      altitude: isFiniteNumber(coords.altitude) ? coords.altitude : null,
       accuracy: isFiniteNumber(coords.accuracy) ? coords.accuracy : null,
       altitudeAccuracy: isFiniteNumber(coords.altitudeAccuracy) ? coords.altitudeAccuracy : null,
       heading: isFiniteNumber(coords.heading) ? coords.heading : null,
