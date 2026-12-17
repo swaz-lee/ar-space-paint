@@ -1,7 +1,7 @@
 // [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
 
 import * as THREE from "three";
-import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG } from "../config.js";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG } from "../config.js";
 import { createLabelTexture, labelTextureKey } from "./text-texture.js";
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -446,6 +446,77 @@ export class SceneManager {
     mesh.material.opacity = active ? 0.26 : 0.12;
     mesh.visible = true;
     return mesh;
+  }
+
+  // ===================== 시선 응시 링 (0.19.0) =====================
+
+  /**
+   * 응시 중인 개체 주위에 진행률 링을 그린다 — 바라보는 동안 링이 차오르고, 다 차면 반응한다.
+   * info: { center, radius, thickness, progress, complete } | null
+   */
+  setGazeRing(info) {
+    if (!this.gazeRingGroup) {
+      const group = new THREE.Group();
+      group.name = "gazeRing";
+      group.visible = false;
+      this.scene.add(group);
+      this.gazeRingGroup = group;
+      this._gazeRingMesh = { bg: null, arc: null, key: "" };
+    }
+    const group = this.gazeRingGroup;
+    if (!info || !info.center) {
+      group.visible = false;
+      return group;
+    }
+    const radius = Math.max(0.08, Number(info.radius) || 0.3);
+    const thickness = Math.max(0.008, Number(info.thickness) || GAZE_CONFIG.ringThickness);
+    const progress = Math.max(0, Math.min(1, Number(info.progress) || 0));
+    const inner = Math.max(0.02, radius - thickness);
+    const segments = GAZE_CONFIG.ringSegments;
+
+    if (!this._gazeRingMesh.bg) {
+      const bgMat = new THREE.MeshBasicMaterial({
+        color: GAZE_CONFIG.ringColor,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const bg = new THREE.Mesh(new THREE.RingGeometry(inner, radius, segments), bgMat);
+      group.add(bg);
+      const arcMat = new THREE.MeshBasicMaterial({
+        color: GAZE_CONFIG.ringActiveColor,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const arc = new THREE.Mesh(new THREE.RingGeometry(inner, radius, segments, 1, 0.01), arcMat);
+      group.add(arc);
+      this._gazeRingMesh.bg = bg;
+      this._gazeRingMesh.arc = arc;
+    }
+    // 반지름이 바뀌면 배경 링 지오메트리를 다시 만든다
+    const sizeKey = `${radius.toFixed(3)}|${inner.toFixed(3)}`;
+    if (this._gazeRingMesh.key !== sizeKey) {
+      this._gazeRingMesh.bg.geometry.dispose();
+      this._gazeRingMesh.bg.geometry = new THREE.RingGeometry(inner, radius, segments);
+      this._gazeRingMesh.key = sizeKey;
+    }
+    // 진행 호 — 위(12시)에서 시계 방향으로 차오른다
+    const arc = this._gazeRingMesh.arc;
+    if (arc.userData.progress !== progress) {
+      arc.geometry.dispose();
+      arc.geometry = new THREE.RingGeometry(inner, radius, Math.max(8, Math.round(segments * Math.max(0.08, progress))), 1, Math.PI / 2 - progress * Math.PI * 2, Math.max(0.001, progress * Math.PI * 2));
+      arc.userData.progress = progress;
+    }
+    this._gazeRingMesh.arc.material.color.setHex(info.complete ? GAZE_CONFIG.ringActiveColor : GAZE_CONFIG.ringColor);
+    group.position.set(info.center[0], info.center[1], info.center[2]);
+    if (this.camera) {
+      group.lookAt(this.camera.position);
+    }
+    group.visible = true;
+    return group;
   }
 
   // ===================== 개체(Entity) =====================

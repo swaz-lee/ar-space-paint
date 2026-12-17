@@ -15,6 +15,7 @@ import {
   STROKE_DEFAULTS,
   GEO_CONFIG,
   TRIGGER_CONFIG,
+  GAZE_CONFIG,
 } from "../config.js";
 import {
   createWaypointPath,
@@ -630,7 +631,7 @@ function sanitizeTrigger(raw, warnings) {
     return null;
   }
   const radius = Number(raw.radiusMeters);
-  return {
+  const trigger = {
     kind: raw.kind,
     action: raw.action,
     radiusMeters: Number.isFinite(radius)
@@ -641,6 +642,11 @@ function sanitizeTrigger(raw, warnings) {
       ? clamp(Number(raw.cooldownMs), 0, 10000)
       : TRIGGER_CONFIG.cooldownMs,
   };
+  if (raw.kind === TRIGGER_CONFIG.KINDS.GAZE) {
+    const dwell = Number(raw.dwellMs);
+    trigger.dwellMs = Number.isFinite(dwell) ? clamp(dwell, GAZE_CONFIG.minDwellMs, GAZE_CONFIG.maxDwellMs) : GAZE_CONFIG.dwellMs;
+  }
+  return trigger;
 }
 
 function sanitizeEntities(rawEntities, zoneIds, warnings) {

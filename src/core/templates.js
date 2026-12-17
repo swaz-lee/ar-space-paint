@@ -50,6 +50,8 @@ const BUILDERS = {
       entity("e_sign", "banner", [0, 1.5, 0.35], [1.15, 0.33, 0.02], {
         text: { content: "WELCOME", color: "#ffd166", background: "#141821" },
         billboard: true,
+        // 0.19.0 — 간판을 1.2초 바라보면 반응한다(시선 트리거)
+        trigger: { kind: "gaze", action: "highlight", radiusMeters: 1.5, dwellMs: 1200, once: false, cooldownMs: 1500 },
       }),
       entity("e_greeting", "banner", [-1.55, 1.05, 1.75], [1.0, 0.28, 0.02], {
         text: { content: "오늘 12시 오픈", color: "#ffffff", background: "#b85cff" },
@@ -84,7 +86,7 @@ const BUILDERS = {
         { kind: "show", targetId: "e_greeting" },
         { kind: "play", targetId: "e_pillar" },
       ], { once: true }),
-      rule("c_sign_tap", { type: "tap", entityId: "e_sign" }, [
+      rule("c_sign_gaze", { type: "gaze", entityId: "e_sign" }, [
         { kind: "toggle", targetId: "e_greeting" },
         { kind: "play", targetId: "e_goods" },
       ]),
@@ -105,6 +107,7 @@ const BUILDERS = {
       entity("e_art2", "banner", [-1.2, 1.35, 0], [0.6, 0.24, 0.02], {
         text: { content: "공간의 시선", color: "#ffffff", background: "#1b2230" },
         billboard: true,
+        trigger: { kind: "gaze", action: "highlight", radiusMeters: 1.5, dwellMs: 1200, once: false, cooldownMs: 1500 },
       }),
       entity("e_art3", "banner", [-1.2, 1.35, -1.2], [0.6, 0.24, 0.02], {
         text: { content: "머무는 자리", color: "#ffffff", background: "#1b2230" },
@@ -137,7 +140,7 @@ const BUILDERS = {
         { kind: "play", targetId: "e_trail" },
         { kind: "highlight", targetId: "e_art2" },
       ], { once: true }),
-      rule("c_tap_art", { type: "tap", entityId: "e_art2" }, [
+      rule("c_gaze_art", { type: "gaze", entityId: "e_art2" }, [
         { kind: "highlight", targetId: "e_art2" },
         { kind: "speed", targetId: "e_trail", value: 2 },
       ]),

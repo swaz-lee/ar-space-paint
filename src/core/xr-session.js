@@ -28,6 +28,7 @@ import {
   QR_CONFIG,
   COLLAB_CONFIG,
   WALK_CONFIG,
+  GAZE_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -37,6 +38,7 @@ import { GeoAnchorManager } from "./geo-anchor.js";
 import { SlateManager, shouldSplitSlateStroke } from "./slate.js";
 import { HistoryManager, createSceneSnapshot } from "./history.js";
 import { InteractionManager, describeTriggers } from "./interaction.js";
+import { GazeTracker } from "./gaze.js";
 import { encodeShareCode, decodeShareCode, buildShareUrl, parseShareHash } from "./share.js";
 import {
   createWaypointPath,
@@ -120,6 +122,10 @@ export class XRSessionController {
     this._interactionAccumulator = 0;
     this._highlightUntil = new Map();
     this._manualOverrideUntil = new Map();
+    // 시선 트리거(0.19.0) — 응시 누적은 실행 상태일 뿐 저장하지 않는다
+    this.gazeTracker = new GazeTracker(GAZE_CONFIG);
+    this._gazeProgress = null;
+    this._gazeDirty = false;
     // 연쇄 트리거(0.15.0) — 규칙은 장면에, 실행 상태는 엔진에
     this.chainEngine = new ChainEngine(CHAIN_CONFIG);
     this.chains = [];
@@ -377,6 +383,14 @@ export class XRSessionController {
           }
         : null,
       collab: this.collab.snapshot(),
+      gaze: this._gazeProgress
+        ? {
+            active: true,
+            targetId: this._gazeProgress.entityId,
+            progress: Math.round(this._gazeProgress.progress * 100) / 100,
+            label: this._gazeLabel(this._gazeProgress.entityId),
+          }
+        : { active: false, targetId: null, progress: 0, label: "" },
       walk: { active: Boolean(this.walkState), eyeHeight: WALK_CONFIG.eyeHeightMeters },
       perf: { fps: Math.round(this._fps.value), adjusted: Boolean(this._fps.adjusted) },
     };
@@ -1286,17 +1300,23 @@ export class XRSessionController {
       this._status("먼저 반응을 붙일 개체를 탭해서 선택해 주세요.");
       return null;
     }
-    const result = this.entityManager.setTrigger(entity.id, {
+    const triggerInput = {
       kind,
       action,
       radiusMeters: TRIGGER_CONFIG.defaultRadiusMeters,
       cooldownMs: TRIGGER_CONFIG.cooldownMs,
-    });
+    };
+    if (kind === TRIGGER_CONFIG.KINDS.GAZE) {
+      triggerInput.dwellMs = GAZE_CONFIG.dwellMs;
+      triggerInput.cooldownMs = GAZE_CONFIG.cooldownMs;
+    }
+    const result = this.entityManager.setTrigger(entity.id, triggerInput);
     if (!result.ok) {
       this._status("반응 설정을 만들지 못했습니다 — 잠시 뒤 다시 시도해 주세요.");
       return null;
     }
     this.interactionManager.reset(entity.id);
+    this.gazeTracker.reset(entity.id);
     this._recordHistory("반응 설정");
     this._syncObjects();
     this._touchScene();
@@ -1307,7 +1327,9 @@ export class XRSessionController {
       `${kindLabel} 설정 — ${actionLabel}. ${
         kind === TRIGGER_CONFIG.KINDS.PROXIMITY
           ? `기기가 ${TRIGGER_CONFIG.defaultRadiusMeters.toFixed(1)}m 안에 들어오면 반응합니다.`
-          : "개체를 탭하면 반응합니다."
+          : kind === TRIGGER_CONFIG.KINDS.GAZE
+            ? `화면 가운데로 ${(GAZE_CONFIG.dwellMs / 1000).toFixed(1)}초 바라보면 반응합니다 — 워크스루에서 걸으며 시험해 보세요.`
+            : "개체를 탭하면 반응합니다."
       }`
     );
     return result.trigger;
@@ -1322,6 +1344,7 @@ export class XRSessionController {
     }
     this.entityManager.setTrigger(entity.id, null);
     this.interactionManager.reset(entity.id);
+    this.gazeTracker.reset(entity.id);
     this._recordHistory("반응 해제");
     this._syncObjects();
     this._touchScene();
@@ -1356,12 +1379,11 @@ export class XRSessionController {
       this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
     }
     this._syncObjects();
-    if (event.phase === "enter" || event.phase === "tap") {
+    if (event.phase === "enter" || event.phase === "tap" || event.phase === "gaze") {
       const label = entity.kind && ENTITY_CONFIG.labels[entity.kind] ? ENTITY_CONFIG.labels[entity.kind] : "개체";
+      const phaseLabel = event.phase === "tap" ? "탭" : event.phase === "gaze" ? "시선" : "근접";
       this._status(
-        `${label}가 반응했습니다 — ${TRIGGER_CONFIG.actionLabels[event.action] || event.action} (${
-          event.phase === "tap" ? "탭" : "근접"
-        })`
+        `${label}가 반응했습니다 — ${TRIGGER_CONFIG.actionLabels[event.action] || event.action} (${phaseLabel})`
       );
     }
     return true;
@@ -1392,11 +1414,82 @@ export class XRSessionController {
       ...this.chainEngine.evaluateZonePresence(this.zoneManager.list(), position, nowMs),
       ...this.chainEngine.evaluateEntityPresence(entities, position, nowMs),
     ];
+
+    // 시선 트리거(0.19.0) — 카메라가 향하는 곳(화면 중심)을 일정 시간 바라보면 반응한다
+    const gazeEvents = this._evaluateGaze(entities, camera, interval, nowMs);
+    let gazeChanged = false;
+    for (const event of gazeEvents) {
+      this._applyTriggerEvent(event);
+      this._fireChainEvent({
+        type: CHAIN_CONFIG.EVENTS.GAZE,
+        entityId: event.entityId,
+        phase: "gaze",
+        nowMs,
+      });
+      gazeChanged = true;
+    }
     for (const event of chainEvents) this._fireChainEvent(event);
 
-    if (events.length === 0 && chainEvents.length === 0) return false;
+    const hadEvents = events.length + chainEvents.length + gazeEvents.length > 0;
+    if (!hadEvents && !gazeChanged && !this._gazeDirty) return false;
+    this._gazeDirty = false;
     this._emitState();
     return true;
+  }
+
+  /** 시선 판정 — 카메라 정면(월드 방향)과 개체 방향을 비교하고 응시 링을 갱신한다 */
+  _evaluateGaze(entities, camera, intervalSeconds, nowMs) {
+    camera.updateMatrixWorld();
+    const origin = [camera.position.x, camera.position.y, camera.position.z];
+    const forward = new THREE.Vector3();
+    camera.getWorldDirection(forward);
+    const dtMs = Math.max(1, Number(intervalSeconds) || GAZE_CONFIG.evaluateIntervalSeconds) * 1000;
+    const gazeEntities = entities.filter((e) => e.trigger && e.trigger.kind === TRIGGER_CONFIG.KINDS.GAZE);
+    const events = this.gazeTracker.update({
+      entities: gazeEntities,
+      origin,
+      forward: [forward.x, forward.y, forward.z],
+      dtMs,
+      nowMs,
+    });
+    const top = this.gazeTracker.activeTarget();
+    const previous = this._gazeProgress;
+    this._gazeProgress = top ? { ...top } : null;
+    const changed =
+      Boolean(previous) !== Boolean(this._gazeProgress) ||
+      (previous && this._gazeProgress && (previous.entityId !== this._gazeProgress.entityId || Math.abs(previous.progress - this._gazeProgress.progress) > 0.04));
+    if (changed) this._gazeDirty = true;
+    this._syncGazeRing();
+    return events;
+  }
+
+  /** 응시 중인 개체 위에 진행률 링을 띄운다 — "지금 바라보고 있으니 조금 더" 를 눈으로 보여 준다 */
+  _syncGazeRing() {
+    if (!this.sceneManager || typeof this.sceneManager.setGazeRing !== "function") return;
+    const top = this._gazeProgress;
+    if (!top || top.progress <= 0.02) {
+      this.sceneManager.setGazeRing(null);
+      return;
+    }
+    const entity = this.entityManager.get(top.entityId);
+    if (!entity || entity.hidden) {
+      this.sceneManager.setGazeRing(null);
+      return;
+    }
+    this.sceneManager.setGazeRing({
+      entityId: entity.id,
+      center: [entity.center[0], entity.center[1], entity.center[2]],
+      radius: Math.max(entity.size[0], entity.size[1]) * GAZE_CONFIG.ringRadiusFactor + 0.06,
+      thickness: GAZE_CONFIG.ringThickness,
+      progress: top.progress,
+      complete: top.progress >= 1,
+    });
+  }
+
+  _gazeLabel(entityId) {
+    const entity = this.entityManager.get(entityId);
+    if (!entity) return "";
+    return entity.text && entity.text.content ? entity.text.content : ENTITY_CONFIG.labels[entity.kind] || "개체";
   }
 
   // ===================== 연쇄 트리거 (0.15.0) =====================
@@ -1504,10 +1597,11 @@ export class XRSessionController {
         if (actions.length >= CHAIN_CONFIG.maxActionsPerRule) break;
         actions.push({ kind: A.EMIT, targetId: e.id });
       }
+      const usesGaze = Boolean(selectedEntity.trigger && selectedEntity.trigger.kind === TRIGGER_CONFIG.KINDS.GAZE);
       rule = {
         id: `c_${this.chains.length + 1}_${Date.now().toString(36)}`,
         enabled: true,
-        when: { type: CHAIN_CONFIG.EVENTS.TAP, zoneId: null, entityId: selectedEntity.id },
+        when: { type: usesGaze ? CHAIN_CONFIG.EVENTS.GAZE : CHAIN_CONFIG.EVENTS.TAP, zoneId: null, entityId: selectedEntity.id },
         actions,
         cooldownMs: CHAIN_CONFIG.defaultCooldownMs,
         once: false,
@@ -2139,6 +2233,9 @@ export class XRSessionController {
       this._lastSavedAt = scene.savedAt || this._lastSavedAt;
       this._syncObjects();
       this.interactionManager.reset();
+      this.gazeTracker.reset();
+      this._gazeProgress = null;
+      this._syncGazeRing();
       this._highlightUntil.clear();
       this._manualOverrideUntil.clear();
       // 장면을 통째로 바꿨으니 이력도 여기서부터 새로 시작한다(엉뚱한 상태로 되돌리지 않게)
@@ -2272,6 +2369,7 @@ export class XRSessionController {
       activeIds: [...this._collectActiveIds()],
     });
     this.sceneManager.syncTriggerRings(entities, [...this._collectActiveIds()]);
+    if (this._gazeProgress) this._syncGazeRing();
     this._syncGhosts();
     if (this.drawMode === DRAW_MODES.ZONE_SNAP && this._snapHit) {
       // 구역이 바뀌었으면 이전 면 하이라이트는 버린다(없는 면을 계속 그리지 않게)
@@ -4195,6 +4293,9 @@ export class XRSessionController {
     this._lastARFrame = null;
     this.xrSession = null;
     this.refSpace = null;
+    this.gazeTracker.reset();
+    this._gazeProgress = null;
+    this.sceneManager.setGazeRing(null);
     this.isRunning = false;
     this.mode = "idle";
     this._pendingPick = null;

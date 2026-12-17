@@ -1,7 +1,7 @@
 // [MODULE] src/core/entity.js — 3D 개체(큐브·구체·기둥·패널) 목록 관리: 배치·선택·이동·크기·삭제와 구역/개체 간섭 차단, 범용 모션 조합 재생
 //  이동 결과의 실제 적용 위치는 spatial-solver 가 확정한다(구역 클램프·간섭 시 그 프레임 정지).
 
-import { ENTITY_CONFIG, MOTION_CONFIG, TRIGGER_CONFIG } from "../config.js";
+import { ENTITY_CONFIG, MOTION_CONFIG, TRIGGER_CONFIG, GAZE_CONFIG } from "../config.js";
 import {
   boxFromCenterSize,
   boxCenter,
@@ -33,7 +33,8 @@ export function normalizeTrigger(raw) {
   const actions = Object.values(TRIGGER_CONFIG.ACTIONS);
   if (!kinds.includes(raw.kind) || !actions.includes(raw.action)) return null;
   const radius = Number(raw.radiusMeters);
-  return {
+  const dwell = Number(raw.dwellMs);
+  const normalized = {
     kind: raw.kind,
     action: raw.action,
     radiusMeters: Number.isFinite(radius)
@@ -44,6 +45,13 @@ export function normalizeTrigger(raw) {
       ? Math.max(0, Math.min(10000, Number(raw.cooldownMs)))
       : TRIGGER_CONFIG.cooldownMs,
   };
+  // 시선 반응(0.19.0) — 응시 시간은 시선 트리거에만 의미가 있다
+  if (raw.kind === TRIGGER_CONFIG.KINDS.GAZE) {
+    normalized.dwellMs = Number.isFinite(dwell)
+      ? Math.min(GAZE_CONFIG.maxDwellMs, Math.max(GAZE_CONFIG.minDwellMs, dwell))
+      : GAZE_CONFIG.dwellMs;
+  }
+  return normalized;
 }
 
 export class EntityManager {

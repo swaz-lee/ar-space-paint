@@ -106,6 +106,7 @@ export class HudController {
     this.btnEraser = document.getElementById("btn-eraser");
     this.btnTriggerNear = document.getElementById("btn-trigger-near");
     this.btnTriggerTap = document.getElementById("btn-trigger-tap");
+    this.btnTriggerGaze = document.getElementById("btn-trigger-gaze");
     this.btnTriggerClear = document.getElementById("btn-trigger-clear");
     this.triggerSummaryEl = document.getElementById("trigger-summary");
     this.btnUiCollapse = document.getElementById("btn-ui-collapse");
@@ -284,6 +285,7 @@ export class HudController {
     this._bind(this.btnEraser, () => onToggleEraser && onToggleEraser());
     this._bind(this.btnTriggerNear, () => onSetEntityTrigger && onSetEntityTrigger("proximity"));
     this._bind(this.btnTriggerTap, () => onSetEntityTrigger && onSetEntityTrigger("tap"));
+    this._bind(this.btnTriggerGaze, () => onSetEntityTrigger && onSetEntityTrigger("gaze"));
     this._bind(this.btnTriggerClear, () => onClearEntityTrigger && onClearEntityTrigger());
     for (const btn of this.colorButtons) {
       this._bind(btn, () => onSelectBrushColor && onSelectBrushColor(btn.dataset.brushColor));

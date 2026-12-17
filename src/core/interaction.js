@@ -125,10 +125,12 @@ export function describeTriggers(entities = [], activeIds = new Set()) {
   if (list.length === 0) return "반응 없음 — 개체를 골라 [근접 반응]/[탭 반응]을 붙여 보세요";
   const proximity = list.filter((e) => e.trigger.kind === TRIGGER_CONFIG.KINDS.PROXIMITY).length;
   const tap = list.filter((e) => e.trigger.kind === TRIGGER_CONFIG.KINDS.TAP).length;
+  const gaze = list.filter((e) => e.trigger.kind === TRIGGER_CONFIG.KINDS.GAZE).length;
   const active = [...activeIds].filter((id) => list.some((e) => e.id === id)).length;
   const parts = [`반응 ${list.length}개`];
   if (proximity) parts.push(`근접 ${proximity}`);
   if (tap) parts.push(`탭 ${tap}`);
+  if (gaze) parts.push(`시선 ${gaze}`);
   if (active) parts.push(`지금 반응 중 ${active}`);
   return parts.join(" · ");
 }

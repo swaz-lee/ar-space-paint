@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.18.0";
+export const APP_VERSION = "0.19.0";
 export const SCHEMA_VERSION = 4;
 
 export const DRAW_MODES = {
@@ -110,6 +110,7 @@ export const TRIGGER_CONFIG = {
   KINDS: {
     PROXIMITY: "proximity",
     TAP: "tap",
+    GAZE: "gaze", // 0.19.0 — 일정 시간 바라보면 반응(시선 트리거)
   },
   ACTIONS: {
     PLAY: "play", // 이동(모션) 재생
@@ -120,6 +121,7 @@ export const TRIGGER_CONFIG = {
   kindLabels: {
     proximity: "근접 반응",
     tap: "탭 반응",
+    gaze: "시선 반응",
   },
   actionLabels: {
     play: "재생",
@@ -136,6 +138,29 @@ export const TRIGGER_CONFIG = {
   maxActivePerFrame: 3, // 한 번에 반응하는 개체 수 상한(모션·소리 폭주 방지)
   highlightMs: 900,
   activeColor: 0xffd166,
+};
+
+/**
+ * 시선(Gaze / Look-at) 트리거 (0.19.0) — 폰·AR 글래스로 개체나 간판을 dwellMs 이상 바라보면 반응한다.
+ * 판정은 카메라 정면(화면 중심)과 개체 중심 사이의 각도 — 개체 크기에 따라 허용 각을 넓힌다.
+ * 실행 상태(dwell 누적·발화 여부)는 GazeTracker 가 들고 있고 저장하지 않는다.
+ */
+export const GAZE_CONFIG = {
+  dwellMs: 1200, // 기본 응시 시간
+  minDwellMs: 300,
+  maxDwellMs: 5000,
+  maxDistanceMeters: 9.0,
+  baseAngleDeg: 7.0, // 작은 개체도 바라보기 편한 최소 시선 폭(시선 반각)
+  marginDeg: 2.5,
+  maxAngleDeg: 24.0,
+  decayFactor: 2.5, // 시선을 벗어나면 누적 dwell 을 이 배속으로 깎는다
+  cooldownMs: 1500,
+  evaluateIntervalSeconds: 0.1, // 기존 반응 판정(10Hz)과 같은 주기
+  ringColor: 0x5ce1e6,
+  ringActiveColor: 0x7cf29c,
+  ringRadiusFactor: 0.62,
+  ringThickness: 0.018,
+  ringSegments: 48,
 };
 
 /**
@@ -229,6 +254,7 @@ export const CHAIN_CONFIG = {
     ENTITY_EXIT: "entityExit",
     TAP: "tap",
     MANUAL: "manual",
+    GAZE: "gaze", // 0.19.0 — 개체를 일정 시간 바라보면(시선 트리거)
   },
   ACTIONS: {
     PLAY: "play",
@@ -247,6 +273,7 @@ export const CHAIN_CONFIG = {
     entityExit: "개체 이탈",
     tap: "탭",
     manual: "직접 실행",
+    gaze: "시선 응시",
   },
   actionLabels: {
     play: "재생",

@@ -35,7 +35,8 @@ export function normalizeChainRule(raw, { zoneIds = null, entityIds = null, inde
   const isEntityEvent =
     whenRaw.type === CHAIN_CONFIG.EVENTS.ENTITY_ENTER ||
     whenRaw.type === CHAIN_CONFIG.EVENTS.ENTITY_EXIT ||
-    whenRaw.type === CHAIN_CONFIG.EVENTS.TAP;
+    whenRaw.type === CHAIN_CONFIG.EVENTS.TAP ||
+    whenRaw.type === CHAIN_CONFIG.EVENTS.GAZE;
 
   const zoneId = isZoneEvent ? whenRaw.zoneId ?? null : null;
   const entityId = isEntityEvent ? whenRaw.entityId ?? null : null;
