@@ -25,6 +25,9 @@ import {
   CHAIN_CONFIG,
   GRID_CONFIG,
   TEMPLATE_CONFIG,
+  QR_CONFIG,
+  COLLAB_CONFIG,
+  WALK_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -55,6 +58,10 @@ import { intersectZones, shouldSplitSnapStroke, zoneFaces } from "./surface-snap
 import { ChainEngine, describeChains } from "./chain.js";
 import { normalizeTextSpec, cycleTextColor } from "./text-spec.js";
 import { buildTemplateScene, TEMPLATE_IDS } from "./templates.js";
+import { packScene, unpackScene, packToCode, codeToPack } from "./scene-pack.js";
+import { encodeQr, qrToSvg } from "./qr.js";
+import { CollabSession } from "./collab.js";
+import { createWalkState, stepWalk, walkCameraPosition, keysToWalkInput } from "./walkthrough.js";
 import {
   exportSceneData,
   importSceneData,
@@ -119,6 +126,34 @@ export class XRSessionController {
     this.gridSnap = false;
     this.sceneTemplate = null;
     this._pendingTemplate = null;
+    // QR 즉시 공유(0.17.0)
+    this._qr = null;
+    // 서버 없는 협업(0.17.0)
+    this.collab = new CollabSession({ onMessage: (message) => this._onCollabMessage(message) });
+    this._collabRoom = COLLAB_CONFIG.defaultRoomId;
+    this._applyingRemote = false;
+    this._collabTouchAt = 0;
+    // 1인칭 워크스루(0.17.0)
+    this.walkState = null;
+    this._walkKeys = new Set();
+    this._walkTouch = { forward: 0, strafe: 0, turn: 0 };
+    // 성능 안전장치(0.18.0) — 평균 fps 가 낮으면 해상도를 한 번 낮춘다
+    this._fps = { acc: 0, frames: 0, value: 0, adjusted: false };
+    this._onWalkKeyDown = (event) => {
+      if (!this.walkState || !event || typeof event.code !== "string") return;
+      if (["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight"].includes(event.code)) {
+        this._walkKeys.add(event.code);
+        if (typeof event.preventDefault === "function") event.preventDefault();
+      }
+    };
+    this._onWalkKeyUp = (event) => {
+      if (!event || typeof event.code !== "string") return;
+      this._walkKeys.delete(event.code);
+    };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("keydown", this._onWalkKeyDown);
+      window.addEventListener("keyup", this._onWalkKeyUp);
+    }
     this._snapHit = null;
     this._snapStroke = null;
     this.strokeManager = new StrokeManager(
@@ -169,6 +204,8 @@ export class XRSessionController {
     this._applyingScene = false;
     this._restoredScene = false;
     this._placingScene = false;
+    this.walkState = null;
+    this._walkKeys.clear();
     this._pendingShare = null;
     this._shareState = "idle";
     this._shareMessage = "";
@@ -241,6 +278,7 @@ export class XRSessionController {
     this._restoreSlateHint();
     // 공유 링크로 들어왔으면 그 장면을 대기시킨다(로컬 장면이 비어 있으면 바로 연다)
     this._restoreSharedSceneAtBoot();
+    this._restorePackedAtBoot();
     // 이력의 기준점은 앱을 열었을 때의 장면 — 첫 되돌리기가 빈 장면으로 가지 않게 한다
     this.history.reset(this._captureHistoryState(), HISTORY_CONFIG.initialLabel);
   }
@@ -263,6 +301,9 @@ export class XRSessionController {
   /** 장면 내용이 실제로 바뀐 시점에만 호출 — 디바운스 자동 저장을 예약한다 */
   _touchScene() {
     this._sceneDirty = true;
+    if (this.collab && this.collab.active && !this._applyingRemote) {
+      this.collab.sendScene(this._buildSceneData({ bumpRevision: false }));
+    }
     if (!this.storage) return;
     if (this._applyingScene) return;
     if (this._autosaveTimer !== null) return;
@@ -325,6 +366,19 @@ export class XRSessionController {
       outliner: this._outlinerInfo(),
       template: this.sceneTemplate || null,
       templates: TEMPLATE_CONFIG.list,
+      qr: this._qr
+        ? {
+            ready: Boolean(this._qr.svg),
+            url: this._qr.url,
+            version: this._qr.qrVersion || 0,
+            bytes: this._qr.bytes || 0,
+            tooLong: Boolean(this._qr.tooLong),
+            message: this._qr.message || "",
+          }
+        : null,
+      collab: this.collab.snapshot(),
+      walk: { active: Boolean(this.walkState), eyeHeight: WALK_CONFIG.eyeHeightMeters },
+      perf: { fps: Math.round(this._fps.value), adjusted: Boolean(this._fps.adjusted) },
     };
   }
 
@@ -1601,6 +1655,244 @@ export class XRSessionController {
       return Boolean(this.applySharedScene().ok);
     }
     return false;
+  }
+
+  // ===================== QR 즉시 공유 (0.17.0) =====================
+
+  /**
+   * 지금 장면의 '구조'(구역·개체·연쇄, 선 제외)를 이진 포장해 QR 로 그린다.
+   * 선까지 담은 전체는 [공유 링크]를 쓰고, QR 은 폰 카메라 한 번으로 여는 용도다.
+   */
+  buildScenePackQr() {
+    const scene = this._buildSceneData({ bumpRevision: false });
+    const pack = packScene(scene, { template: this.sceneTemplate, gridSnap: this.gridSnap });
+    if (!pack.ok) {
+      this._status("QR용 장면을 만들지 못했습니다.");
+      return { ok: false, error: pack.error };
+    }
+    const code = packToCode(pack.bytes);
+    const base = typeof location !== "undefined" && location.origin ? `${location.origin}${location.pathname}` : "";
+    const url = `${base}#${QR_CONFIG.packHashKey}=${QR_CONFIG.packPrefix}${code}`;
+    const qr = encodeQr(url, { maxVersion: QR_CONFIG.maxVersion });
+    if (!qr.ok) {
+      this._qr = { url, bytes: pack.length, tooLong: true, message: `장면이 커서 QR 한 장에 담기지 않습니다(${pack.length}바이트) — [공유 링크]를 써 주세요.` };
+      this._status(this._qr.message);
+      this._emitState();
+      return { ok: false, reason: qr.reason, bytes: pack.length, url };
+    }
+    const svg = qrToSvg(qr, { pixelSize: 4 });
+    // QR 패널은 HUD 상태(문자열)로 옮기지 않고 여기서 바로 그린다(SVG 는 크다)
+    try {
+      if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+        const panel = document.getElementById("qr-panel");
+        if (panel && typeof panel.innerHTML === "string") {
+          panel.innerHTML = svg;
+          panel.hidden = false;
+        }
+      }
+    } catch (_) {}
+    this._qr = {
+      url,
+      svg,
+      bytes: pack.length,
+      qrVersion: qr.version,
+      tooLong: false,
+      message: `QR v${qr.version} · ${pack.length}바이트 — 폰 카메라로 스캔하면 이 구조가 열립니다(선 제외).`,
+    };
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(url).catch(() => {});
+      }
+    } catch (_) {}
+    this._status(`QR을 만들었습니다 — ${this._qr.message}`);
+    this._emitState();
+    return { ok: true, url, svg, version: qr.version, bytes: pack.length };
+  }
+
+  /** 부팅 시 #pack= 링크를 읽어 공유 장면처럼 대기시킨다 */
+  _restorePackedAtBoot() {
+    if (typeof location === "undefined" || !location.hash) return false;
+    const match = new RegExp(`[#&]${QR_CONFIG.packHashKey}=([^&]+)`).exec(location.hash);
+    if (!match) return false;
+    const raw = decodeURIComponent(match[1]);
+    const code = raw.startsWith(QR_CONFIG.packPrefix) ? raw.slice(QR_CONFIG.packPrefix.length) : raw;
+    const unpacked = unpackScene(codeToPack(code));
+    if (!unpacked.ok) {
+      this._shareState = "invalid";
+      this._shareMessage = "QR 장면을 읽지 못했습니다.";
+      return false;
+    }
+    this._pendingShare = unpacked.scene;
+    this._shareState = "pending";
+    this._shareMessage = "QR로 받은 장면이 있습니다 — [공유 장면 열기]를 누르면 엽니다.";
+    this._qr = { url: location.href, svg: null, bytes: code.length, tooLong: false, message: "QR로 받은 장면" };
+    if (!this._hasSceneContent()) return Boolean(this.applySharedScene().ok);
+    return false;
+  }
+
+  // ===================== 서버 없는 다인 협업 (0.17.0) =====================
+
+  /** 같은 브라우저의 다른 탭·창과 장면을 맞춘다(서버 없음) */
+  startCollab(roomId = null) {
+    const res = this.collab.start({ roomId: roomId || this._collabRoom });
+    if (!res.ok) {
+      this._status(
+        res.reason === "unsupported"
+          ? "이 브라우저는 탭 간 동기화(BroadcastChannel)를 지원하지 않습니다 — [QR]/[공유 링크]로 장면을 보내 주세요."
+          : `함께 보기를 시작하지 못했습니다 — ${res.message || res.reason}`
+      );
+      this._emitState();
+      return res;
+    }
+    this._collabRoom = res.roomId;
+    this.collab.sendScene(this._buildSceneData({ bumpRevision: false }));
+    this._status(`함께 보기 켜짐(방 ${res.roomId}) — 같은 브라우저에서 이 주소를 하나 더 열면 장면이 함께 바뀝니다.`);
+    this._emitState();
+    return res;
+  }
+
+  stopCollab() {
+    this.collab.stop();
+    this._status("함께 보기를 껐습니다.");
+    this._emitState();
+    return true;
+  }
+
+  toggleCollab() {
+    return this.collab.active ? this.stopCollab() : this.startCollab();
+  }
+
+  _onCollabMessage(message) {
+    if (!message) return;
+    if (message.type === "peer") {
+      // 새 참여자에게 지금 장면을 즉시 보낸다
+      this.collab.sendScene(this._buildSceneData({ bumpRevision: false }));
+      this._emitState();
+      return;
+    }
+    if (message.type === "scene" && message.scene) {
+      this._applyRemoteScene(message.scene);
+    }
+  }
+
+  /** 다른 기기의 장면을 받아 적용 — 되돌아가는 브로드캐스트를 막는다 */
+  _applyRemoteScene(scene) {
+    if (this._applyingRemote) return false;
+    this._applyingRemote = true;
+    try {
+      const result = importSceneData(scene);
+      if (!result.ok) return false;
+      this._applyScene(result.scene, { origin: result.scene.anchor.localOrigin });
+      this._sceneDirty = false;
+      this._saveState = "synced";
+      this._saveMessage = "다른 탭과 동기화했습니다.";
+      this._status("같은 방의 장면을 받았습니다 — 이어서 편집하면 서로 반영됩니다.");
+      this._emitState();
+      return true;
+    } finally {
+      this._applyingRemote = false;
+    }
+  }
+
+  // ===================== 1인칭 워크스루 (0.17.0) =====================
+
+  /** 미리보기에서 걷어 다니며 구역·반응을 체험하는 모드 */
+  startWalkthrough() {
+    if (this.mode !== "preview" || !this.isRunning) {
+      this._status("워크스루는 [미리보기]에서만 됩니다 — 미리보기를 먼저 시작해 주세요.");
+      return false;
+    }
+    const camera = this.sceneManager.camera;
+    const direction = new THREE.Vector3();
+    camera.getWorldDirection(direction);
+    const pitch = Math.asin(Math.max(-1, Math.min(1, direction.y)));
+    const yaw = Math.atan2(-direction.x, -direction.z);
+    this.walkState = createWalkState({
+      position: [camera.position.x, WALK_CONFIG.eyeHeightMeters, camera.position.z],
+      yaw,
+      pitch,
+    });
+    this._walkKeys.clear();
+    this._walkTouch = { forward: 0, strafe: 0, turn: 0 };
+    this._finishCurrentStrokeAndUnlock();
+    this._applyWalkCamera();
+    this._status("워크스루 — 바닥을 걸어 다니며 구역에 들어가 보세요. PC는 WASD, 폰은 아래 이동 버튼입니다.");
+    this._emitState();
+    return true;
+  }
+
+  stopWalkthrough() {
+    if (!this.walkState) return false;
+    this.walkState = null;
+    this._walkKeys.clear();
+    this._walkTouch = { forward: 0, strafe: 0, turn: 0 };
+    this._applyPreviewCameraOrbit();
+    this._status("워크스루를 끝냈습니다 — 다시 둘러보기 시점으로 돌아왔습니다.");
+    this._emitState();
+    return true;
+  }
+
+  toggleWalkthrough() {
+    return this.walkState ? this.stopWalkthrough() : this.startWalkthrough();
+  }
+
+  /** HUD 이동 버튼 — 누르는 동안만 움직인다 */
+  setWalkTouchInput(part, value) {
+    if (!this.walkState || !part) return false;
+    this._walkTouch = { ...this._walkTouch, [part]: Number(value) || 0 };
+    return true;
+  }
+
+  /** 한 번에 지정 초만큼 걷기(버튼 탭·테스트용) */
+  walkStep(input = {}, seconds = 0.3) {
+    if (!this.walkState) return null;
+    const total = Math.max(0.05, Math.min(2, Number(seconds) || 0.3));
+    const frames = Math.ceil(total / 0.05);
+    let state = this.walkState;
+    for (let i = 0; i < frames; i += 1) {
+      state = { ...state, ...stepWalk(state, input, total / frames) };
+    }
+    this.walkState = state;
+    this._applyWalkCamera();
+    this._updateObjectFrame(0.02);
+    this._emitState();
+    return state;
+  }
+
+  _applyWalkCamera() {
+    const camera = this.sceneManager.camera;
+    if (!camera || !this.walkState) return;
+    const [x, y, z] = walkCameraPosition(this.walkState);
+    camera.position.set(x, y, z);
+    const cosPitch = Math.cos(this.walkState.pitch);
+    camera.lookAt(
+      x - Math.sin(this.walkState.yaw) * cosPitch,
+      y + Math.sin(this.walkState.pitch),
+      z - Math.cos(this.walkState.yaw) * cosPitch
+    );
+    camera.updateMatrixWorld();
+  }
+
+  _updateWalkFrame(dt) {
+    if (!this.walkState) return false;
+    const input = keysToWalkInput(this._walkKeys);
+    const merged = {
+      forward: input.forward || this._walkTouch.forward,
+      strafe: input.strafe || this._walkTouch.strafe,
+      turn: this._walkTouch.turn,
+      run: input.run,
+    };
+    const next = stepWalk(this.walkState, merged, dt);
+    this.walkState = { ...this.walkState, ...next };
+    this._applyWalkCamera();
+    const zone = this.zoneManager.findAtPoint([next.position[0], 0, next.position[2]], 0.2);
+    this.onStatusChange({
+      message: zone
+        ? `워크스루 · ${zone.label} 안 — 이 구역에 연쇄가 있으면 지금 반응합니다.`
+        : `워크스루 · 걸은 거리 ${next.distanceWalked.toFixed(1)}m — 구역(반투명 박스)으로 걸어 들어가 보세요.`,
+      mode: `${this._getModePrefix()} · 워크스루`,
+    });
+    return true;
   }
 
   // ===================== 장면(Scene) 저장·불러오기 (0.7.0) =====================
@@ -3091,6 +3383,25 @@ export class XRSessionController {
     this._clearExpiredWarnings();
   }
 
+  /** 초당 프레임을 재서 낮으면 해상도를 낮춘다(한 번만) */
+  _updateFps(dt) {
+    const step = Number(dt);
+    if (!Number.isFinite(step) || step <= 0) return this._fps.value;
+    this._fps.acc += step;
+    this._fps.frames += 1;
+    if (this._fps.acc >= 1) {
+      this._fps.value = this._fps.frames / this._fps.acc;
+      this._fps.acc = 0;
+      this._fps.frames = 0;
+      if (!this._fps.adjusted && this._fps.value < 45 && this._fps.value > 0) {
+        this._fps.adjusted = true;
+        this.sceneManager.setPixelRatioScale(0.75);
+        this._status(`화면이 무거워 해상도를 한 단계 낮췄습니다(약 ${Math.round(this._fps.value)}fps) — 선 수를 줄이면 더 부드러워집니다.`);
+      }
+    }
+    return this._fps.value;
+  }
+
   _frameDelta(time) {
     const now = typeof time === "number" && Number.isFinite(time) && time > 0 ? time : Date.now();
     const last = this._lastFrameMs;
@@ -3687,6 +3998,7 @@ export class XRSessionController {
     }
 
     const dt = this._frameDelta(time);
+    this._updateFps(dt);
     this._updateObjectFrame(dt);
 
     if (this.editMode !== EDIT_MODES.PAINT) {
@@ -3810,6 +4122,14 @@ export class XRSessionController {
     }
 
     const dt = this._frameDelta(time);
+    this._updateFps(dt);
+    if (this.walkState) {
+      this._updateWalkFrame(dt);
+      this._updateObjectFrame(dt);
+      this.sceneManager.render();
+      this.previewRafId = requestAnimationFrame(this._onPreviewFrame);
+      return;
+    }
     this._updateObjectFrame(dt);
 
     if (this.editMode !== EDIT_MODES.PAINT) {

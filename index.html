@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.16.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.18.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -301,6 +301,30 @@
         background: #5ce1e6;
         border-color: #9ff3f6;
       }
+      /* QR 패널·워크스루 이동 패드 (0.17.0) */
+      .qr-panel {
+        background: #ffffff;
+        border-radius: 12px;
+        padding: 6px;
+        line-height: 0;
+        pointer-events: auto;
+        max-width: 62vw;
+      }
+      .qr-panel svg {
+        width: 100%;
+        height: auto;
+        max-width: 220px;
+      }
+      .walk-pad {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px;
+        pointer-events: auto;
+      }
+      .walk-pad[hidden] {
+        display: none;
+      }
       .hud-bottom {
         display: flex;
         flex-wrap: wrap;
@@ -357,6 +381,95 @@
           padding: 7px 11px;
         }
       }
+      /* 시작 허브(0.18.0) — 처음 연 사람이 한 번에 놀랄 수 있는 카드 화면 */
+      .start-hub {
+        position: fixed;
+        inset: 0;
+        z-index: 30;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
+        background: radial-gradient(120% 90% at 15% 10%, rgba(92, 225, 230, 0.16), transparent 60%),
+          radial-gradient(90% 80% at 90% 100%, rgba(192, 132, 252, 0.18), transparent 65%),
+          rgba(8, 11, 16, 0.94);
+        backdrop-filter: blur(14px);
+        pointer-events: auto;
+        overflow-y: auto;
+      }
+      .start-hub[hidden] {
+        display: none;
+      }
+      .hub-card {
+        width: 100%;
+        max-width: 520px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 18px;
+        border-radius: 22px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: linear-gradient(160deg, rgba(30, 38, 52, 0.92), rgba(14, 18, 26, 0.92));
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+      }
+      .hub-title {
+        font-size: 21px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .hub-sub {
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: #9fb4c9;
+      }
+      .hub-templates {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .hub-template {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        text-align: left;
+        padding: 11px 12px;
+        border-radius: 14px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.05);
+        color: #eef4fb;
+        cursor: pointer;
+      }
+      .hub-template strong {
+        font-size: 13.5px;
+      }
+      .hub-template span {
+        font-size: 10.5px;
+        color: #93a6bb;
+        line-height: 1.35;
+      }
+      .hub-template:active {
+        border-color: #5ce1e6;
+        background: rgba(92, 225, 230, 0.12);
+      }
+      .hub-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: flex-end;
+      }
+      .hub-note {
+        font-size: 10.5px;
+        color: #7f92a6;
+        line-height: 1.4;
+      }
+      @media (max-width: 420px) {
+        .hub-card {
+          padding: 14px;
+        }
+        .hub-title {
+          font-size: 18px;
+        }
+      }
     </style>
     <script type="importmap">
       {
@@ -368,10 +481,36 @@
   </head>
   <body>
     <div id="app">
+      <div id="start-hub" class="start-hub" data-ui-control="true">
+        <div class="hub-card">
+          <div class="hub-title">AR 공간 페인팅</div>
+          <div class="hub-sub">공간에 그리고, 구역을 세우고, 들어오는 사람에게 반응하게 하세요.</div>
+          <div class="hub-templates">
+            <button class="hub-template" type="button" data-hub-template="popup">
+              <strong>팝업스토어</strong><span>회전 간판 · 입장 배너 · 근접 웰컴</span>
+            </button>
+            <button class="hub-template" type="button" data-hub-template="gallery">
+              <strong>갤러리 동선</strong><span>작품 패널 · 기둥 네온 트레일</span>
+            </button>
+            <button class="hub-template" type="button" data-hub-template="safety">
+              <strong>안전구역</strong><span>빗금 경고존 · 출입금지 배너</span>
+            </button>
+            <button class="hub-template" type="button" data-hub-template="photozone">
+              <strong>포토존</strong><span>스티커 프레임 · 회전 별</span>
+            </button>
+          </div>
+          <div class="hub-actions">
+            <button id="btn-hub-preview" class="action-btn" type="button">빈 공간에서 시작</button>
+            <button id="btn-hub-ar" class="action-btn secondary" type="button">AR로 시작</button>
+            <button id="btn-hub-close" class="chip-btn" type="button">닫기</button>
+          </div>
+          <div class="hub-note">템플릿을 누르면 미리보기가 바로 열리고, 폰에서는 [AR로 시작]으로 현실 공간에 놓습니다.</div>
+        </div>
+      </div>
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.16.0 · schema 4</span>
+            <span id="version-label" class="badge">v0.18.0 · schema 4</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -581,6 +720,20 @@
             <div class="chip-group" role="group" aria-label="장면 공유">
               <button id="btn-scene-share" class="chip-btn" type="button">공유 링크</button>
               <button id="btn-scene-open-share" class="chip-btn" type="button">공유 장면 열기</button>
+              <button id="btn-scene-qr" class="chip-btn" type="button">QR 만들기</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="함께 보기·워크스루">
+              <button id="btn-collab" class="chip-btn" type="button">함께 보기</button>
+              <button id="btn-walkthrough" class="chip-btn" type="button">워크스루</button>
+            </div>
+            <div id="qr-panel" class="qr-panel" hidden></div>
+            <div id="qr-caption" class="hud-note">QR · 장면 구조를 한 장에 담습니다</div>
+            <div id="collab-status" class="hud-note">함께 보기 · 서버 없이 탭끼리 장면을 맞춥니다</div>
+            <div id="walk-pad" class="walk-pad" hidden>
+              <button id="btn-walk-forward" class="chip-btn" type="button">▲ 앞</button>
+              <button id="btn-walk-left" class="chip-btn" type="button">◀ 좌</button>
+              <button id="btn-walk-right" class="chip-btn" type="button">우 ▶</button>
+              <button id="btn-walk-back" class="chip-btn" type="button">▼ 뒤</button>
             </div>
             <div id="share-status" class="hud-note">공유 · 링크를 만들면 서버 없이 장면을 그대로 보낼 수 있습니다</div>
             <input id="scene-import-file" type="file" accept="application/json,.json" hidden />
@@ -729,6 +882,27 @@
         onOutlinerSelect: (kind, id) => {
           if (controller) controller.selectFromOutliner(kind, id);
         },
+        onSceneQr: () => {
+          if (controller) controller.buildScenePackQr();
+        },
+        onToggleCollab: () => {
+          if (controller) controller.toggleCollab();
+        },
+        onToggleWalkthrough: () => {
+          if (controller) controller.toggleWalkthrough();
+        },
+        onWalkInput: (key, value) => {
+          if (controller) controller.setWalkTouchInput(key, value);
+        },
+        onHubTemplate: (id) => {
+          if (controller) controller.startWithTemplate(id);
+        },
+        onHubPreview: (ar) => {
+          if (!controller) return;
+          if (ar) controller.startAR();
+          else controller.startPreview();
+        },
+        onHubClose: () => {},
         onDeleteEntity: () => {
           if (controller) controller.deleteSelectedEntity();
         },
@@ -815,6 +989,7 @@
       });
 
       hud.setSessionState(controller.getStateSnapshot());
+      hud.showHub();
 
       controller.checkSupport().then(({ arSupported }) => {
         if (arSupported) {

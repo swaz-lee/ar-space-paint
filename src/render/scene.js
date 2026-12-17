@@ -312,6 +312,14 @@ export class SceneManager {
     if (this.slateGroup) this.slateGroup.visible = false;
   }
 
+  /** 성능이 떨어지면 해상도를 한 단계 낮춘다(0.18.0) */
+  setPixelRatioScale(scale = 1) {
+    this.pixelRatioScale = Math.max(0.5, Math.min(1, Number(scale) || 1));
+    const dpr = Math.min(typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1, 2);
+    this.renderer.setPixelRatio(dpr * this.pixelRatioScale);
+    return this.pixelRatioScale;
+  }
+
   resize(isAR) {
     const width = window.innerWidth;
     const height = Math.max(window.innerHeight, 1);

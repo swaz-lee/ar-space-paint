@@ -54,6 +54,13 @@ export class HudController {
     onDuplicateEntity,
     onAlignEntity,
     onOutlinerSelect,
+    onSceneQr,
+    onToggleCollab,
+    onToggleWalkthrough,
+    onWalkInput,
+    onHubTemplate,
+    onHubPreview,
+    onHubClose,
     onDeleteEntity,
     onScaleEntity,
     onStartMotion,
@@ -191,6 +198,28 @@ export class HudController {
         ? Array.from(document.querySelectorAll("[data-template]"))
         : [];
     this._lastOutlinerSig = "";
+    this.btnSceneQr = document.getElementById("btn-scene-qr");
+    this.btnCollab = document.getElementById("btn-collab");
+    this.collabStatusEl = document.getElementById("collab-status");
+    this.btnWalkthrough = document.getElementById("btn-walkthrough");
+    this.qrCaptionEl = document.getElementById("qr-caption");
+    this.walkPad = document.getElementById("walk-pad");
+    this.walkButtons = {
+      "btn-walk-forward": "forward",
+      "btn-walk-back": "back",
+      "btn-walk-left": "left",
+      "btn-walk-right": "right",
+    };
+    this._lastCollabText = "";
+    this._lastQrSig = "";
+    this.startHub = document.getElementById("start-hub");
+    this.btnHubPreview = document.getElementById("btn-hub-preview");
+    this.btnHubAr = document.getElementById("btn-hub-ar");
+    this.btnHubClose = document.getElementById("btn-hub-close");
+    this.hubTemplateButtons =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll("[data-hub-template]"))
+        : [];
     this.btnEntityBigger = document.getElementById("btn-entity-bigger");
     this.btnEntitySmaller = document.getElementById("btn-entity-smaller");
     this.btnEntityDelete = document.getElementById("btn-entity-delete");
@@ -345,6 +374,41 @@ export class HudController {
     this._bind(this.btnChainAddEntity, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainClear, () => onChainClear && onChainClear());
     this._bind(this.btnGridSnap, () => onGridSnap && onGridSnap());
+    this._bind(this.btnSceneQr, () => onSceneQr && onSceneQr());
+    this._bind(this.btnHubPreview, () => {
+      if (onHubPreview) onHubPreview();
+      this.hideHub();
+    });
+    this._bind(this.btnHubAr, () => {
+      if (onHubPreview) onHubPreview(true);
+      this.hideHub();
+    });
+    this._bind(this.btnHubClose, () => this.hideHub());
+    for (const btn of this.hubTemplateButtons) {
+      this._bind(btn, () => {
+        if (onHubTemplate) onHubTemplate(btn.dataset.hubTemplate);
+        this.hideHub();
+      });
+    }
+    this._bind(this.btnCollab, () => onToggleCollab && onToggleCollab());
+    this._bind(this.btnWalkthrough, () => onToggleWalkthrough && onToggleWalkthrough());
+    for (const [id, part] of Object.entries(this.walkButtons)) {
+      const btn = document.getElementById(id);
+      if (!btn || typeof btn.addEventListener !== "function") continue;
+      const value = part === "back" || part === "left" ? -1 : 1;
+      const key = part === "forward" || part === "back" ? "forward" : "strafe";
+      const press = (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        if (onWalkInput) onWalkInput(key, value, true);
+      };
+      const release = () => {
+        if (onWalkInput) onWalkInput(key, 0, false);
+      };
+      btn.addEventListener("pointerdown", press);
+      btn.addEventListener("pointerup", release);
+      btn.addEventListener("pointercancel", release);
+      btn.addEventListener("pointerleave", release);
+    }
     this._bind(this.btnEntityDuplicate, () => onDuplicateEntity && onDuplicateEntity());
     this._bind(this.btnAlignCenter, () => onAlignEntity && onAlignEntity("center"));
     this._bind(this.btnAlignX, () => onAlignEntity && onAlignEntity("x"));
@@ -576,6 +640,37 @@ export class HudController {
     }
   }
 
+  /** 시작 허브 — 템플릿 카드 화면 */
+  showHub() {
+    if (this.startHub) this.startHub.hidden = false;
+    this._hubVisible = true;
+  }
+
+  hideHub() {
+    if (this.startHub) this.startHub.hidden = true;
+    this._hubVisible = false;
+  }
+
+  get isHubVisible() {
+    return Boolean(this._hubVisible);
+  }
+
+  /** QR 패널 — SVG 를 그대로 넣어 스캔할 수 있게 한다 */
+  renderQr(qr) {
+    const panel = document.getElementById("qr-panel");
+    if (!panel) return;
+    const signature = qr ? `${qr.ready}|${qr.url}|${qr.tooLong}|${qr.message}` : "none";
+    if (signature === this._lastQrSig) return;
+    this._lastQrSig = signature;
+    if (!qr) {
+      panel.hidden = true;
+      if (this.qrCaptionEl) this.qrCaptionEl.textContent = "QR · 장면 구조를 한 장에 담습니다";
+      return;
+    }
+    panel.hidden = !qr.ready;
+    if (this.qrCaptionEl) this.qrCaptionEl.textContent = qr.message || "QR · 장면 구조를 한 장에 담습니다";
+  }
+
   /** 아웃라이너(목록) — 구역·개체를 눌러 바로 선택한다 */
   renderOutliner(info) {
     if (!this.outlinerEl || !info) return;
@@ -643,6 +738,9 @@ export class HudController {
     gridSnap = false,
     outliner = null,
     template = null,
+    qr = null,
+    collab = null,
+    walk = null,
     bannerText = "",
     stickerGlyph = null,
   } = {}) {
@@ -882,6 +980,23 @@ export class HudController {
       this._setDisabled(btn, !running);
     }
     this.renderOutliner(outliner);
+    this._setActive(this.btnCollab, Boolean(collab && collab.active));
+    this._setDisabled(this.btnCollab, !running);
+    this._setActive(this.btnWalkthrough, Boolean(walk && walk.active));
+    this._setHidden(this.walkPad, !(walk && walk.active));
+    if (this.btnWalkthrough) this.btnWalkthrough.textContent = walk && walk.active ? "워크스루 끝" : "워크스루";
+    if (this.collabStatusEl && collab) {
+      const text = !collab.supported
+        ? "함께 보기 · 이 브라우저는 지원하지 않음"
+        : collab.active
+          ? `함께 보기 · 방 ${collab.roomId} · 참여 ${collab.peers} — 같은 주소를 탭에서 하나 더 열어 보세요`
+          : "함께 보기 · 서버 없이 탭끼리 장면을 맞춥니다";
+      if (text !== this._lastCollabText) {
+        this.collabStatusEl.textContent = text;
+        this._lastCollabText = text;
+      }
+    }
+    this.renderQr(qr);
 
     // 공유 링크 — 만들기는 대기 중에도, 받은 장면 열기는 대기 중에도 가능
     this._setDisabled(this.btnSceneShare, false);
