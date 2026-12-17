@@ -1,7 +1,7 @@
 // [MODULE] src/core/entity.js — 3D 개체(큐브·구체·기둥·패널) 목록 관리: 배치·선택·이동·크기·삭제와 구역/개체 간섭 차단, 범용 모션 조합 재생
 //  이동 결과의 실제 적용 위치는 spatial-solver 가 확정한다(구역 클램프·간섭 시 그 프레임 정지).
 
-import { ENTITY_CONFIG, MOTION_CONFIG } from "../config.js";
+import { ENTITY_CONFIG, MOTION_CONFIG, TRIGGER_CONFIG } from "../config.js";
 import {
   boxFromCenterSize,
   boxCenter,
@@ -24,6 +24,26 @@ import {
 import { solveMotionStep } from "./spatial-solver.js";
 
 const DEFAULT_POSE = { rotationY: 0, scaleMul: 1, billboard: false };
+
+/** 저장·복원용 트리거 정규화 — 알 수 없는 값은 null 로 떨어뜨린다 */
+export function normalizeTrigger(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const kinds = Object.values(TRIGGER_CONFIG.KINDS);
+  const actions = Object.values(TRIGGER_CONFIG.ACTIONS);
+  if (!kinds.includes(raw.kind) || !actions.includes(raw.action)) return null;
+  const radius = Number(raw.radiusMeters);
+  return {
+    kind: raw.kind,
+    action: raw.action,
+    radiusMeters: Number.isFinite(radius)
+      ? Math.min(TRIGGER_CONFIG.maxRadiusMeters, Math.max(TRIGGER_CONFIG.minRadiusMeters, radius))
+      : TRIGGER_CONFIG.defaultRadiusMeters,
+    once: Boolean(raw.once),
+    cooldownMs: Number.isFinite(Number(raw.cooldownMs))
+      ? Math.max(0, Math.min(10000, Number(raw.cooldownMs)))
+      : TRIGGER_CONFIG.cooldownMs,
+  };
+}
 
 export class EntityManager {
   constructor({ config = ENTITY_CONFIG } = {}) {
@@ -48,6 +68,7 @@ export class EntityManager {
       motion: e.motion,
       motionPlaying: e.motionPlaying,
       motionTime: e.motionTime,
+      trigger: e.trigger ? { ...e.trigger } : null,
       rotationY: e.pose ? e.pose.rotationY : 0,
       scaleMul: e.pose ? e.pose.scaleMul : 1,
       billboard: Boolean(e.pose && e.pose.billboard),
@@ -130,11 +151,26 @@ export class EntityManager {
       motionPlaying: false,
       motionTime: 0,
       motionBase: null,
+      trigger: null,
       pose: { ...DEFAULT_POSE },
     };
     this.entities.push(entity);
     this.selectedId = entity.id;
     return { ok: true, entity, box: result.box, clamped: result.clamped, blockedBy: [] };
+  }
+
+  /** 반응(트리거) 설정 — null 이면 반응 없음 */
+  setTrigger(id, trigger) {
+    const entity = this.get(id);
+    if (!entity) return { ok: false, reason: "missing" };
+    if (trigger === null) {
+      entity.trigger = null;
+      return { ok: true, trigger: null };
+    }
+    const normalized = normalizeTrigger(trigger);
+    if (!normalized) return { ok: false, reason: "invalid" };
+    entity.trigger = normalized;
+    return { ok: true, trigger: normalized };
   }
 
   /** 개체를 다른 지점으로 옮긴다(편집 이동) */
@@ -232,6 +268,7 @@ export class EntityManager {
         motionPlaying: Boolean(e.motionPlaying),
         motionTime: Number.isFinite(e.motionTime) ? e.motionTime : 0,
         motionBase: motion && !motion.path ? [e.center[0], e.center[1], e.center[2]] : null,
+        trigger: normalizeTrigger(e.trigger),
         pose: {
           rotationY: Number.isFinite(pose.rotationY) ? pose.rotationY : 0,
           scaleMul: Number.isFinite(pose.scaleMul) ? pose.scaleMul : 1,

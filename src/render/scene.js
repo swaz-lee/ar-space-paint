@@ -473,7 +473,7 @@ export class SceneManager {
     this._entityMeshes.delete(id);
   }
 
-  syncEntities(entities, { selectedId = null, warningIds = [] } = {}) {
+  syncEntities(entities, { selectedId = null, warningIds = [], activeIds = [] } = {}) {
     const alive = new Set(entities.map((e) => e.id));
     for (const id of [...this._entityMeshes.keys()]) {
       if (!alive.has(id)) this.removeEntityMesh(id);
@@ -487,9 +487,17 @@ export class SceneManager {
         billboard: entity.billboard,
       });
       const warning = warningIds.includes(entity.id);
-      entry.outline.visible = warning || entity.id === selectedId;
-      entry.outlineMaterial.color.setHex(warning ? ENTITY_CONFIG.warningColor : ENTITY_CONFIG.selectedColor);
+      const active = activeIds.includes(entity.id);
+      entry.outline.visible = warning || active || entity.id === selectedId;
+      entry.outlineMaterial.color.setHex(
+        warning
+          ? ENTITY_CONFIG.warningColor
+          : active
+            ? SLATE_CONFIG.lockedColor
+            : ENTITY_CONFIG.selectedColor
+      );
       entry.material.emissive.setHex(warning ? 0x5a0d13 : 0x000000);
+      if (active && entry.material.emissive) entry.material.emissive.setHex(0x1f3a12);
     }
   }
 

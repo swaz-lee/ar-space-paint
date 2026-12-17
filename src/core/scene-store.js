@@ -13,6 +13,7 @@ import {
   MOTION_CONFIG,
   STROKE_DEFAULTS,
   GEO_CONFIG,
+  TRIGGER_CONFIG,
 } from "../config.js";
 import {
   createWaypointPath,
@@ -287,6 +288,7 @@ export function exportSceneData({
     center: worldToLocalPoint(e.center, origin),
     size: toFiniteVec3(e.size) || [...(ENTITY_CONFIG.defaultSizes[e.kind] || ENTITY_CONFIG.defaultSizes.cube)],
     zoneId: e.zoneId ?? null,
+    trigger: sanitizeTrigger(e.trigger, null),
     motion: e.motion ? localizeRig(e.motion, origin) : null,
     motionPlaying: Boolean(e.motionPlaying),
     motionTime: isFiniteNumber(e.motionTime) ? e.motionTime : 0,
@@ -442,6 +444,32 @@ export function migrateToV2(raw) {
   };
 }
 
+/**
+ * v3(0.10.0) 승격 — 개체 반응(trigger) 필드를 추가한다.
+ * v1·v2 저장본에는 trigger 가 없으므로 null(반응 없음)을 넣어 그대로 열리게 한다.
+ */
+export function migrateToV3(scene) {
+  if (!scene || typeof scene !== "object") {
+    return { ok: false, error: "장면 데이터가 JSON 객체가 아닙니다." };
+  }
+  const entities = Array.isArray(scene.entities)
+    ? scene.entities.map((entity) =>
+        entity && typeof entity === "object"
+          ? { ...entity, trigger: entity.trigger ?? null }
+          : entity
+      )
+    : scene.entities;
+  return {
+    ok: true,
+    migratedFrom: scene.schemaVersion,
+    scene: {
+      ...scene,
+      schemaVersion: SCENE_CONFIG.schemaVersion,
+      entities,
+    },
+  };
+}
+
 // ===================== 검증·복구 (가져오기) =====================
 
 function sanitizeZones(rawZones, warnings) {
@@ -505,6 +533,29 @@ function sanitizeStoredRig(raw, warnings) {
   };
 }
 
+/** 트리거 검증 — 알 수 없는 kind/action 은 null(반응 없음)로, 수치는 범위로 클램프 */
+function sanitizeTrigger(raw, warnings) {
+  if (!raw || typeof raw !== "object") return null;
+  const kinds = Object.values(TRIGGER_CONFIG.KINDS);
+  const actions = Object.values(TRIGGER_CONFIG.ACTIONS);
+  if (!kinds.includes(raw.kind) || !actions.includes(raw.action)) {
+    if (warnings) warnings.push(`알 수 없는 반응 설정(${String(raw.kind)}/${String(raw.action)})을 반응 없음으로 되돌렸습니다.`);
+    return null;
+  }
+  const radius = Number(raw.radiusMeters);
+  return {
+    kind: raw.kind,
+    action: raw.action,
+    radiusMeters: Number.isFinite(radius)
+      ? clamp(radius, TRIGGER_CONFIG.minRadiusMeters, TRIGGER_CONFIG.maxRadiusMeters)
+      : TRIGGER_CONFIG.defaultRadiusMeters,
+    once: Boolean(raw.once),
+    cooldownMs: Number.isFinite(Number(raw.cooldownMs))
+      ? clamp(Number(raw.cooldownMs), 0, 10000)
+      : TRIGGER_CONFIG.cooldownMs,
+  };
+}
+
 function sanitizeEntities(rawEntities, zoneIds, warnings) {
   const entities = [];
   const ids = new Set();
@@ -550,6 +601,7 @@ function sanitizeEntities(rawEntities, zoneIds, warnings) {
       size,
       zoneId,
       motion: sanitizeStoredRig(raw.motion, warnings),
+      trigger: sanitizeTrigger(raw.trigger, warnings),
       motionPlaying: Boolean(raw.motionPlaying),
       motionTime: isFiniteNumber(raw.motionTime) && raw.motionTime >= 0 ? raw.motionTime : 0,
       pose: {
@@ -645,7 +697,9 @@ function sanitizeGeo(raw, warnings) {
 export function importSceneData(raw) {
   const migrated = migrateToV2(raw);
   if (!migrated.ok) return { ok: false, error: migrated.error, warnings: [] };
-  const candidate = migrated.scene;
+  const upgraded = migrateToV3(migrated.scene);
+  if (!upgraded.ok) return { ok: false, error: upgraded.error, warnings: [] };
+  const candidate = upgraded.scene;
   const warnings = [];
 
   const zones = sanitizeZones(candidate.zones, warnings);
@@ -693,6 +747,7 @@ export function materializeScene(scene, origin = null, warnings = []) {
     center: localToWorldPoint(e.center, o),
     size: [...e.size],
     zoneId: e.zoneId ?? null,
+    trigger: e.trigger ? { ...e.trigger } : null,
     motion: e.motion ? localizeRigToWorld(e.motion, o, warnings) : null,
     motionPlaying: Boolean(e.motionPlaying),
     motionTime: e.motionTime || 0,

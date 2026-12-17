@@ -16,6 +16,7 @@ import {
   HISTORY_CONFIG,
   BRUSH_CONFIG,
   ERASER_CONFIG,
+  TRIGGER_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -24,6 +25,7 @@ import { EntityManager } from "./entity.js";
 import { GeoAnchorManager } from "./geo-anchor.js";
 import { SlateManager, shouldSplitSlateStroke } from "./slate.js";
 import { HistoryManager, createSceneSnapshot } from "./history.js";
+import { InteractionManager, describeTriggers } from "./interaction.js";
 import {
   createWaypointPath,
   createWallFollowMotion,
@@ -88,6 +90,11 @@ export class XRSessionController {
     this.history = new HistoryManager(HISTORY_CONFIG);
     this.brush = { color: BRUSH_CONFIG.defaultColor, widthMeters: null };
     this.eraser = false;
+
+    // 개체 반응(0.10.0) — 근접/탭 트리거 상태기계와 강조 표시
+    this.interactionManager = new InteractionManager(TRIGGER_CONFIG);
+    this._interactionAccumulator = 0;
+    this._highlightUntil = new Map();
     this.strokeManager = new StrokeManager(
       this.sceneManager.strokeGroup,
       this.anchorManager,
@@ -244,6 +251,9 @@ export class XRSessionController {
       history: this.history.summary(),
       brush: { ...this.brush },
       eraser: this.eraser,
+      triggerSummary: describeTriggers(this.entityManager.list(), this.interactionManager.activeIds),
+      activeTriggerIds: [...this._collectActiveIds()],
+      selectedEntityTrigger: selectedEntity ? selectedEntity.trigger || null : null,
     };
   }
 
@@ -982,6 +992,121 @@ export class XRSessionController {
     });
   }
 
+  // ===================== 개체 반응 · 근접/탭 트리거 (0.10.0) =====================
+
+  /** 지금 강조할 개체 — 근접 반응 중이거나 강조 시간이 남은 개체 */
+  _collectActiveIds() {
+    const now = Date.now();
+    const ids = new Set(this.interactionManager.activeIds);
+    for (const [id, until] of this._highlightUntil) {
+      if (until > now) ids.add(id);
+      else this._highlightUntil.delete(id);
+    }
+    return ids;
+  }
+
+  /** 선택한 개체에 반응을 붙인다 — kind: proximity|tap */
+  setSelectedEntityTrigger(kind, action = TRIGGER_CONFIG.ACTIONS.PLAY) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._status("먼저 반응을 붙일 개체를 탭해서 선택해 주세요.");
+      return null;
+    }
+    const result = this.entityManager.setTrigger(entity.id, {
+      kind,
+      action,
+      radiusMeters: TRIGGER_CONFIG.defaultRadiusMeters,
+      cooldownMs: TRIGGER_CONFIG.cooldownMs,
+    });
+    if (!result.ok) {
+      this._status("반응 설정을 만들지 못했습니다 — 잠시 뒤 다시 시도해 주세요.");
+      return null;
+    }
+    this.interactionManager.reset(entity.id);
+    this._recordHistory("반응 설정");
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    const kindLabel = TRIGGER_CONFIG.kindLabels[kind] || kind;
+    const actionLabel = TRIGGER_CONFIG.actionLabels[action] || action;
+    this._status(
+      `${kindLabel} 설정 — ${actionLabel}. ${
+        kind === TRIGGER_CONFIG.KINDS.PROXIMITY
+          ? `기기가 ${TRIGGER_CONFIG.defaultRadiusMeters.toFixed(1)}m 안에 들어오면 반응합니다.`
+          : "개체를 탭하면 반응합니다."
+      }`
+    );
+    return result.trigger;
+  }
+
+  clearSelectedEntityTrigger() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) return false;
+    if (!entity.trigger) {
+      this._status("선택한 개체에는 반응이 없습니다.");
+      return false;
+    }
+    this.entityManager.setTrigger(entity.id, null);
+    this.interactionManager.reset(entity.id);
+    this._recordHistory("반응 해제");
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    this._status("개체의 반응을 뺐습니다.");
+    return true;
+  }
+
+  /** 트리거 이벤트를 실제 상태로 반영한다 */
+  _applyTriggerEvent(event) {
+    if (!event) return false;
+    const entity = this.entityManager.get(event.entityId);
+    if (!entity) return false;
+
+    if (event.action === TRIGGER_CONFIG.ACTIONS.PLAY) {
+      this.entityManager.setMotionPlaying(entity.id, true);
+      this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
+    } else if (event.action === TRIGGER_CONFIG.ACTIONS.PAUSE) {
+      this.entityManager.setMotionPlaying(entity.id, false);
+    } else if (event.action === TRIGGER_CONFIG.ACTIONS.TOGGLE) {
+      this.entityManager.toggleMotion(entity.id);
+      this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
+    } else if (event.action === TRIGGER_CONFIG.ACTIONS.HIGHLIGHT) {
+      this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
+    }
+    this._syncObjects();
+    if (event.phase === "enter" || event.phase === "tap") {
+      const label = entity.kind && ENTITY_CONFIG.labels[entity.kind] ? ENTITY_CONFIG.labels[entity.kind] : "개체";
+      this._status(
+        `${label}가 반응했습니다 — ${TRIGGER_CONFIG.actionLabels[event.action] || event.action} (${
+          event.phase === "tap" ? "탭" : "근접"
+        })`
+      );
+    }
+    return true;
+  }
+
+  /** 프레임에서 10Hz 로만 근접 반응을 검사한다 */
+  _updateInteractionFrame(dt) {
+    const interval = TRIGGER_CONFIG.evaluateIntervalSeconds;
+    this._interactionAccumulator += Number.isFinite(dt) ? dt : 0;
+    if (this._interactionAccumulator < interval) return false;
+    this._interactionAccumulator = 0;
+
+    const camera = this.sceneManager.camera;
+    if (!camera) return false;
+    camera.updateMatrixWorld();
+    const position = [camera.position.x, camera.position.y, camera.position.z];
+    const events = this.interactionManager.evaluateProximity({
+      entities: this.entityManager.list(),
+      position,
+      nowMs: Date.now(),
+    });
+    if (events.length === 0) return false;
+    for (const event of events) this._applyTriggerEvent(event);
+    this._emitState();
+    return true;
+  }
+
   // ===================== 장면(Scene) 저장·불러오기 (0.7.0) =====================
 
   /** 내용이 바뀌면 디바운스 뒤 자동 저장 — 획 그리는 중에는 획이 끝난 뒤로 미룬다 */
@@ -1214,6 +1339,8 @@ export class XRSessionController {
       this._revision = Number.isFinite(scene.revision) ? scene.revision : 0;
       this._lastSavedAt = scene.savedAt || this._lastSavedAt;
       this._syncObjects();
+      this.interactionManager.reset();
+      this._highlightUntil.clear();
       // 장면을 통째로 바꿨으니 이력도 여기서부터 새로 시작한다(엉뚱한 상태로 되돌리지 않게)
       this.history.reset(this._captureHistoryState(), "장면 불러옴");
       return materialized;
@@ -1337,6 +1464,7 @@ export class XRSessionController {
     this.sceneManager.syncEntities(this.entityManager.list(), {
       selectedId: this.entityManager.selectedId,
       warningIds: this._warningEntityIds,
+      activeIds: [...this._collectActiveIds()],
     });
   }
 
@@ -2016,6 +2144,7 @@ export class XRSessionController {
   _updateObjectFrame(dt) {
     this.advanceMotions(dt);
     this._updateGeoFrame(dt);
+    this._updateInteractionFrame(dt);
     this._clearExpiredWarnings();
   }
 
@@ -2099,6 +2228,9 @@ export class XRSessionController {
       if (hit && hit.type === "entity") {
         this.entityManager.select(hit.id);
         const entity = this.entityManager.get(hit.id);
+        // 탭 반응이 붙은 개체는 선택과 함께 반응한다(0.10.0)
+        const tapEvent = this.interactionManager.evaluateTap(entity, Date.now());
+        if (tapEvent) this._applyTriggerEvent(tapEvent);
         this._syncObjects();
         this._status(
           `${ENTITY_CONFIG.labels[entity.kind] || "개체"} 선택 — ${

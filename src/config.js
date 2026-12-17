@@ -1,7 +1,7 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.9.0";
-export const SCHEMA_VERSION = 2;
+export const APP_VERSION = "0.10.0";
+export const SCHEMA_VERSION = 3;
 
 export const DRAW_MODES = {
   PHONE_BRUSH: "phoneBrush",
@@ -98,6 +98,43 @@ export const ERASER_CONFIG = {
   hitThresholdMeters: 0.045, // Line 기준 레이케스트 허용 거리(1px 선을 손가락 탭으로 맞히기 위한 여유)
   pointsThresholdFactor: 1.1, // Points(점 군집)는 조금 더 넓게
   maxHitDistanceMeters: 6.0,
+};
+
+/**
+ * 개체 반응(트리거) — 0.10.0. 승주 님 비전의 '현실 공간 속 개체 상호작용'.
+ * 근접(proximity)과 탭(tap) 두 가지로 개체가 스스로 반응하게 한다.
+ * 판정은 기기(카메라)의 '수평 거리'로 한다 — 폰 높이는 사람마다 달라 세로 거리를 섞으면 키에 따라 반응이 달라진다.
+ */
+export const TRIGGER_CONFIG = {
+  KINDS: {
+    PROXIMITY: "proximity",
+    TAP: "tap",
+  },
+  ACTIONS: {
+    PLAY: "play", // 이동(모션) 재생
+    PAUSE: "pause", // 이동 정지
+    TOGGLE: "toggle", // 재생/정지 전환
+    HIGHLIGHT: "highlight", // 강조 표시만
+  },
+  kindLabels: {
+    proximity: "근접 반응",
+    tap: "탭 반응",
+  },
+  actionLabels: {
+    play: "재생",
+    pause: "정지",
+    toggle: "재생/정지",
+    highlight: "강조",
+  },
+  defaultRadiusMeters: 1.5,
+  minRadiusMeters: 0.4,
+  maxRadiusMeters: 5.0,
+  hysteresisMeters: 0.25, // 들어올 때 r, 나갈 때 r+h — 경계에서 떨지 않게
+  cooldownMs: 1200, // 같은 개체가 연속으로 반응하는 최소 간격
+  evaluateIntervalSeconds: 0.1, // 10Hz — 매 프레임 검사하지 않는다
+  maxActivePerFrame: 3, // 한 번에 반응하는 개체 수 상한(모션·소리 폭주 방지)
+  highlightMs: 900,
+  activeColor: 0xffd166,
 };
 
 export const XR_CONFIG = {
@@ -310,7 +347,7 @@ export const GEO_CONFIG = {
  * 모든 좌표는 로컬 앵커 원점 기준 미터(m) 좌표로 저장하고, 기기 절대좌표·Three.js 객체는 섞지 않는다.
  */
 export const SCENE_CONFIG = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   storageKey: "ar_space_paint:v2:autosave",
   metaKey: "ar_space_paint:v2:meta",
   corruptKeyPrefix: "ar_space_paint:corrupt:",

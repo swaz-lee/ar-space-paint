@@ -25,6 +25,8 @@ export class HudController {
     onToggleEraser,
     onSelectBrushColor,
     onSelectBrushWidth,
+    onSetEntityTrigger,
+    onClearEntityTrigger,
     onClear,
     onStop,
     onSelectEditMode,
@@ -75,6 +77,10 @@ export class HudController {
     this.btnSlateNear = document.getElementById("btn-slate-near");
     this.btnSlateFar = document.getElementById("btn-slate-far");
     this.btnEraser = document.getElementById("btn-eraser");
+    this.btnTriggerNear = document.getElementById("btn-trigger-near");
+    this.btnTriggerTap = document.getElementById("btn-trigger-tap");
+    this.btnTriggerClear = document.getElementById("btn-trigger-clear");
+    this.triggerSummaryEl = document.getElementById("trigger-summary");
     this.btnUiCollapse = document.getElementById("btn-ui-collapse");
     this.colorButtons =
       typeof document.querySelectorAll === "function"
@@ -168,6 +174,7 @@ export class HudController {
     this._lastAnchorText = "";
     this._lastMotionText = "";
     this._lastSceneText = "";
+    this._lastTriggerText = "";
 
     if (this.versionEl) {
       this.versionEl.textContent = `v${APP_VERSION} · schema ${SCHEMA_VERSION}`;
@@ -183,6 +190,9 @@ export class HudController {
     this._bind(this.btnUndoStroke, () => onUndoStroke && onUndoStroke());
     this._bind(this.btnRedoStroke, () => onRedoStroke && onRedoStroke());
     this._bind(this.btnEraser, () => onToggleEraser && onToggleEraser());
+    this._bind(this.btnTriggerNear, () => onSetEntityTrigger && onSetEntityTrigger("proximity"));
+    this._bind(this.btnTriggerTap, () => onSetEntityTrigger && onSetEntityTrigger("tap"));
+    this._bind(this.btnTriggerClear, () => onClearEntityTrigger && onClearEntityTrigger());
     for (const btn of this.colorButtons) {
       this._bind(btn, () => onSelectBrushColor && onSelectBrushColor(btn.dataset.brushColor));
     }
@@ -446,6 +456,8 @@ export class HudController {
     history = null,
     brush = null,
     eraser = false,
+    triggerSummary = "",
+    selectedEntityTrigger = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -510,6 +522,21 @@ export class HudController {
 
     const hasZoneSelection = Boolean(selectedZoneId);
     const hasEntitySelection = Boolean(selectedEntityId);
+
+    // 개체 반응 — 선택한 개체의 반응 종류를 칩으로 보여 주고, 요약 한 줄을 갱신한다
+    const triggerKind = selectedEntityTrigger ? selectedEntityTrigger.kind : null;
+    this._setDisabled(this.btnTriggerNear, !running || !hasEntitySelection);
+    this._setDisabled(this.btnTriggerTap, !running || !hasEntitySelection);
+    this._setDisabled(this.btnTriggerClear, !running || !hasEntitySelection || !selectedEntityTrigger);
+    this._setActive(this.btnTriggerNear, triggerKind === "proximity");
+    this._setActive(this.btnTriggerTap, triggerKind === "tap");
+    if (this.triggerSummaryEl && triggerSummary) {
+      if (triggerSummary !== this._lastTriggerText) {
+        this.triggerSummaryEl.textContent = triggerSummary;
+        this._lastTriggerText = triggerSummary;
+      }
+    }
+
 
     this._setDisabled(this.btnZoneAdd, !running);
     this._setDisabled(this.btnZoneWider, !running || !hasZoneSelection);

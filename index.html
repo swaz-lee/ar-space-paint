@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.9.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.10.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -275,7 +275,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.9.0 · schema 2</span>
+            <span id="version-label" class="badge">v0.10.0 · schema 3</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -388,7 +388,13 @@
               <button id="btn-motion-toggle" class="chip-btn" type="button">재생</button>
               <button id="btn-motion-clear" class="chip-btn" type="button">초기화</button>
             </div>
+            <div class="chip-group" role="group" aria-label="개체 반응">
+              <button id="btn-trigger-near" class="chip-btn" type="button">근접 반응</button>
+              <button id="btn-trigger-tap" class="chip-btn" type="button">탭 반응</button>
+              <button id="btn-trigger-clear" class="chip-btn" type="button">반응 해제</button>
+            </div>
             <div id="motion-summary" class="hud-note">개체를 고르면 조합을 붙일 수 있습니다</div>
+            <div id="trigger-summary" class="hud-note">반응 없음</div>
           </div>
 
           <div id="group-anchor" class="tab-panel" hidden>
@@ -485,6 +491,12 @@
         },
         onSelectBrushWidth: (meters) => {
           if (controller) controller.setBrushWidth(meters);
+        },
+        onSetEntityTrigger: (kind) => {
+          if (controller) controller.setSelectedEntityTrigger(kind);
+        },
+        onClearEntityTrigger: () => {
+          if (controller) controller.clearSelectedEntityTrigger();
         },
         onClear: () => {
           if (controller) controller.clearStrokes();
@@ -599,7 +611,7 @@
           );
         } else {
           hud.setStatus(
-            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 그리기·지우개·되돌리기와 구역·개체·기준점·장면 저장을 먼저 테스트해 보세요.",
+            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 그리기·개체 반응(근접/탭)·되돌리기·장면 저장을 먼저 테스트해 보세요.",
             "미리보기 가능"
           );
         }
