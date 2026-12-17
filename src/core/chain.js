@@ -116,7 +116,10 @@ export class ChainEngine {
     for (const zone of zones) {
       if (!zone || !zone.id) continue;
       alive.add(zone.id);
-      const inside = obbContainsPoint(zoneToObb(zone), position, this.config.zoneHysteresisMeters);
+      // 사람의 '발'이 구역 안에 있는지 본다 — 눈높이(1.55m)는 구역 높이(1.5m)를 넘어설 수 있으므로
+      // 수평 포함만 따지고 세로는 구역 중심 높이로 맞춘다(걸어 들어오면 반드시 반응해야 한다).
+      const feet = [position[0], zone.center[1], position[2]];
+      const inside = obbContainsPoint(zoneToObb(zone), feet, this.config.zoneHysteresisMeters);
       const was = this.zoneInside.has(zone.id);
       if (inside && !was) {
         this.zoneInside.add(zone.id);
