@@ -16,6 +16,7 @@ export class HudController {
     onStartPreview,
     onSelectDrawMode,
     onSelectAirDistance,
+    onToggleZoneSnap,
     onSlatePlace,
     onSlateToggleLock,
     onSlateToggleVisible,
@@ -36,6 +37,11 @@ export class HudController {
     onResizeZone,
     onDeleteZone,
     onClearZones,
+    onRotateZone,
+    onCycleZoneColor,
+    onCycleZoneOpacity,
+    onToggleZoneLock,
+    onRenameZone,
     onPlaceEntity,
     onDeleteEntity,
     onScaleEntity,
@@ -70,6 +76,7 @@ export class HudController {
     this.btnModeSurface = document.getElementById("btn-mode-surface");
     this.btnModeAir = document.getElementById("btn-mode-air");
     this.btnModeSlate = document.getElementById("btn-mode-slate");
+    this.btnModeZoneSnap = document.getElementById("btn-mode-zone-snap");
     this.slateControls = document.getElementById("slate-controls");
     this.btnSlatePlace = document.getElementById("btn-slate-place");
     this.btnSlateLock = document.getElementById("btn-slate-lock");
@@ -130,6 +137,16 @@ export class HudController {
     this.btnZoneLower = document.getElementById("btn-zone-lower");
     this.btnZoneDelete = document.getElementById("btn-zone-delete");
     this.btnZoneClear = document.getElementById("btn-zone-clear");
+    this.btnZoneRotateLeft = document.getElementById("btn-zone-rotate-left");
+    this.btnZoneRotateRight = document.getElementById("btn-zone-rotate-right");
+    this.btnZoneRotateFine = document.getElementById("btn-zone-rotate-fine");
+    this.btnZoneColor = document.getElementById("btn-zone-color");
+    this.btnZoneOpacity = document.getElementById("btn-zone-opacity");
+    this.btnZoneLock = document.getElementById("btn-zone-lock");
+    this.btnZoneSnap = document.getElementById("btn-zone-snap");
+    this.zoneNameInput = document.getElementById("zone-name-input");
+    this.zoneSummaryEl = document.getElementById("zone-summary");
+    this._lastZoneText = "";
 
     this.btnEntityCube = document.getElementById("btn-entity-cube");
     this.btnEntitySphere = document.getElementById("btn-entity-sphere");
@@ -190,6 +207,7 @@ export class HudController {
     this._bind(this.btnModeSurface, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.SURFACE));
     this._bind(this.btnModeAir, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.AIR));
     this._bind(this.btnModeSlate, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.SLATE));
+    this._bind(this.btnModeZoneSnap, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.ZONE_SNAP));
     this._bind(this.btnSlatePlace, () => onSlatePlace && onSlatePlace());
     this._bind(this.btnSlateLock, () => onSlateToggleLock && onSlateToggleLock());
     this._bind(this.btnSlateHide, () => onSlateToggleVisible && onSlateToggleVisible());
@@ -261,6 +279,19 @@ export class HudController {
     this._bind(this.btnZoneLower, () => onResizeZone && onResizeZone("height", -1));
     this._bind(this.btnZoneDelete, () => onDeleteZone && onDeleteZone());
     this._bind(this.btnZoneClear, () => onClearZones && onClearZones());
+    this._bind(this.btnZoneRotateLeft, () => onRotateZone && onRotateZone(-1));
+    this._bind(this.btnZoneRotateRight, () => onRotateZone && onRotateZone(1));
+    this._bind(this.btnZoneRotateFine, () => onRotateZone && onRotateZone(1, true));
+    this._bind(this.btnZoneColor, () => onCycleZoneColor && onCycleZoneColor());
+    this._bind(this.btnZoneOpacity, () => onCycleZoneOpacity && onCycleZoneOpacity());
+    this._bind(this.btnZoneLock, () => onToggleZoneLock && onToggleZoneLock());
+    this._bind(this.btnZoneSnap, () => onToggleZoneSnap && onToggleZoneSnap());
+    if (this.zoneNameInput && typeof this.zoneNameInput.addEventListener === "function") {
+      this.zoneNameInput.addEventListener("change", (event) => {
+        const input = event && event.target ? event.target : this.zoneNameInput;
+        if (onRenameZone) onRenameZone(input.value);
+      });
+    }
 
     this._bind(this.btnEntityCube, () => onPlaceEntity && onPlaceEntity("cube"));
     this._bind(this.btnEntitySphere, () => onPlaceEntity && onPlaceEntity("sphere"));
@@ -508,6 +539,10 @@ export class HudController {
     triggerSummary = "",
     selectedEntityTrigger = null,
     sharedScene = null,
+    selectedZone = null,
+    snapFaceLabel = null,
+    zoneSnapMode = false,
+    chains = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -522,11 +557,13 @@ export class HudController {
     const isSurface = drawMode === DRAW_MODES.SURFACE;
     const isAir = drawMode === DRAW_MODES.AIR;
     const isSlate = drawMode === DRAW_MODES.SLATE;
+    const isZoneSnap = drawMode === DRAW_MODES.ZONE_SNAP;
 
     this._setActive(this.btnModePhoneBrush, isPhoneBrush);
     this._setActive(this.btnModeSurface, isSurface);
     this._setActive(this.btnModeAir, isAir);
     this._setActive(this.btnModeSlate, isSlate);
+    this._setActive(this.btnModeZoneSnap, isZoneSnap);
     this._setHidden(this.slateControls, !isSlate);
 
     const slateState = slate || null;
@@ -592,13 +629,46 @@ export class HudController {
     }
 
 
+    const zoneInfoForButtons = selectedZone || null;
+    const zoneLockedForButtons = Boolean(zoneInfoForButtons && zoneInfoForButtons.locked);
     this._setDisabled(this.btnZoneAdd, !running);
-    this._setDisabled(this.btnZoneWider, !running || !hasZoneSelection);
-    this._setDisabled(this.btnZoneNarrower, !running || !hasZoneSelection);
-    this._setDisabled(this.btnZoneTaller, !running || !hasZoneSelection);
-    this._setDisabled(this.btnZoneLower, !running || !hasZoneSelection);
-    this._setDisabled(this.btnZoneDelete, !running || !hasZoneSelection);
+    this._setDisabled(this.btnZoneWider, !running || !hasZoneSelection || zoneLockedForButtons);
+    this._setDisabled(this.btnZoneNarrower, !running || !hasZoneSelection || zoneLockedForButtons);
+    this._setDisabled(this.btnZoneTaller, !running || !hasZoneSelection || zoneLockedForButtons);
+    this._setDisabled(this.btnZoneLower, !running || !hasZoneSelection || zoneLockedForButtons);
+    this._setDisabled(this.btnZoneDelete, !running || !hasZoneSelection || zoneLockedForButtons);
     this._setDisabled(this.btnZoneClear, !running || (zoneCount === 0 && entityCount === 0));
+
+    // 구역 회전·스타일 — 선택한 구역이 있을 때만, 잠긴 구역은 잠금 해제만 활성
+    const zoneInfo = selectedZone || null;
+    const zoneLocked = Boolean(zoneInfo && zoneInfo.locked);
+    this._setDisabled(this.btnZoneRotateLeft, !running || !hasZoneSelection || zoneLocked);
+    this._setDisabled(this.btnZoneRotateRight, !running || !hasZoneSelection || zoneLocked);
+    this._setDisabled(this.btnZoneRotateFine, !running || !hasZoneSelection || zoneLocked);
+    this._setDisabled(this.btnZoneColor, !running || !hasZoneSelection || zoneLocked);
+    this._setDisabled(this.btnZoneOpacity, !running || !hasZoneSelection || zoneLocked);
+    this._setDisabled(this.btnZoneLock, !running || !hasZoneSelection);
+    this._setDisabled(this.btnZoneSnap, !running || zoneCount === 0);
+    this._setActive(this.btnZoneSnap, Boolean(isZoneSnap));
+    this._setActive(this.btnZoneLock, zoneLocked);
+    if (this.btnZoneLock) this.btnZoneLock.textContent = zoneLocked ? "잠금 해제" : "잠금";
+    if (this.zoneNameInput && zoneInfo) {
+      const focused = typeof document !== "undefined" && document.activeElement === this.zoneNameInput;
+      if (!focused && this.zoneNameInput.value !== zoneInfo.label) this.zoneNameInput.value = zoneInfo.label;
+    }
+    if (this.zoneSummaryEl) {
+      const text = zoneInfo
+        ? `${zoneInfo.label} · ${zoneInfo.rotationDeg}° · ${Math.round((zoneInfo.opacity || 1) * 100)}%${zoneInfo.locked ? " · 잠김" : ""}${
+            isZoneSnap && snapFaceLabel ? ` · ${snapFaceLabel}` : ""
+          }`
+        : zoneCount > 0
+          ? `구역 ${zoneCount}개 — 탭해서 선택하면 회전·색·투명도·잠금을 바꿀 수 있습니다`
+          : "구역을 먼저 추가하세요";
+      if (text !== this._lastZoneText) {
+        this.zoneSummaryEl.textContent = text;
+        this._lastZoneText = text;
+      }
+    }
 
     this._setDisabled(this.btnEntityCube, !running);
     this._setDisabled(this.btnEntitySphere, !running);

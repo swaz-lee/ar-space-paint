@@ -362,11 +362,12 @@ export class SceneManager {
     return entry;
   }
 
-  setZoneTransform(id, center, size) {
+  setZoneTransform(id, center, size, rotationY = 0) {
     const entry = this._zoneMeshes.get(id);
     if (!entry) return;
     entry.group.position.set(center[0], center[1], center[2]);
     entry.group.scale.set(size[0], size[1], size[2]);
+    entry.group.rotation.set(0, Number(rotationY) || 0, 0);
   }
 
   removeZoneMesh(id) {
@@ -386,14 +387,56 @@ export class SceneManager {
 
     for (const zone of zones) {
       const entry = this.ensureZoneMesh(zone);
-      this.setZoneTransform(zone.id, zone.center, zone.size);
+      this.setZoneTransform(zone.id, zone.center, zone.size, zone.rotationY || 0);
       const selected = zone.id === selectedId;
       const warning = warningIds.includes(zone.id);
-      const color = warning ? ZONE_CONFIG.warningColor : selected ? ZONE_CONFIG.selectedColor : ZONE_CONFIG.color;
-      entry.fillMaterial.color.setHex(color);
-      entry.fillMaterial.opacity = selected ? ZONE_CONFIG.selectedFillOpacity : ZONE_CONFIG.fillOpacity;
-      entry.edgeMaterial.color.setHex(color);
+      const zoneColor = typeof zone.color === "string" ? zone.color : ZONE_CONFIG.color;
+      const opacity = Number.isFinite(zone.opacity) ? zone.opacity : 1;
+      const color = warning ? ZONE_CONFIG.warningColor : selected ? ZONE_CONFIG.selectedColor : zoneColor;
+      entry.fillMaterial.color.set(color);
+      entry.fillMaterial.opacity = (selected ? ZONE_CONFIG.selectedFillOpacity : ZONE_CONFIG.fillOpacity) * opacity;
+      entry.edgeMaterial.color.set(color);
+      entry.edgeMaterial.opacity = ZONE_CONFIG.edgeOpacity * Math.max(0.45, opacity);
     }
+  }
+
+  // ===================== 구역 표면 하이라이트 (0.13.0) =====================
+
+  /** 스냅 그리기 중인 면을 반투명 사각형으로 보여 준다 — 어디에 붙어 그려지는지 눈으로 확인 */
+  setSnapFace(face = null, active = false) {
+    if (!this.snapFaceMesh) {
+      const geometry = new THREE.PlaneGeometry(1, 1);
+      const material = new THREE.MeshBasicMaterial({
+        color: 0x7cf29c,
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = "snapFace";
+      mesh.visible = false;
+      mesh.matrixAutoUpdate = false;
+      this.scene.add(mesh);
+      this.snapFaceMesh = mesh;
+    }
+    const mesh = this.snapFaceMesh;
+    if (!face || !face.center || !face.right || !face.up || !face.normal) {
+      mesh.visible = false;
+      return mesh;
+    }
+    const right = new THREE.Vector3(face.right[0], face.right[1], face.right[2]);
+    const up = new THREE.Vector3(face.up[0], face.up[1], face.up[2]);
+    const normal = new THREE.Vector3(face.normal[0], face.normal[1], face.normal[2]);
+    const matrix = new THREE.Matrix4().makeBasis(right, up, normal);
+    matrix.scale(new THREE.Vector3((face.halfRight || 0.1) * 2, (face.halfUp || 0.1) * 2, 1));
+    matrix.setPosition(new THREE.Vector3(face.center[0], face.center[1], face.center[2]));
+    mesh.matrix.copy(matrix);
+    mesh.matrixWorldNeedsUpdate = true;
+    mesh.material.color.setHex(active ? 0x7cf29c : 0x5ce1e6);
+    mesh.material.opacity = active ? 0.26 : 0.12;
+    mesh.visible = true;
+    return mesh;
   }
 
   // ===================== 개체(Entity) =====================

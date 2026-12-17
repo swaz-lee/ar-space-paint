@@ -9,6 +9,7 @@ import {
   SCHEMA_VERSION,
   SCENE_CONFIG,
   ZONE_CONFIG,
+  ZONE_OBB_CONFIG,
   ENTITY_CONFIG,
   MOTION_CONFIG,
   STROKE_DEFAULTS,
@@ -23,6 +24,9 @@ import {
   normalizeRig,
   MOTION_RIG_VERSION,
 } from "./motion.js";
+import { normalizeTextSpec } from "./text-spec.js";
+import { normalizeChains } from "./chain.js";
+import { normalizeAngle } from "./obb.js";
 
 const COORDINATE_SPACE = {
   basis: "local-anchor",
@@ -268,6 +272,8 @@ export function exportSceneData({
   zones = [],
   entities = [],
   strokes = [],
+  chains = [],
+  settings = null,
   projectId = null,
   revision = 1,
   appVersion = APP_VERSION,
@@ -280,6 +286,10 @@ export function exportSceneData({
     label: z.label,
     center: worldToLocalPoint(z.center, origin),
     size: toFiniteVec3(z.size) || [...ZONE_CONFIG.defaultSize],
+    rotationY: isFiniteNumber(z.rotationY) ? z.rotationY : 0,
+    color: typeof z.color === "string" && /^#[0-9a-fA-F]{6}$/.test(z.color) ? z.color : ZONE_OBB_CONFIG.palette[0],
+    opacity: isFiniteNumber(z.opacity) ? z.opacity : 1,
+    locked: Boolean(z.locked),
   }));
 
   const localEntities = (entities || []).map((e) => ({
@@ -297,6 +307,9 @@ export function exportSceneData({
       scaleMul: isFiniteNumber(e.scaleMul) ? e.scaleMul : e.pose?.scaleMul || 1,
       billboard: Boolean(e.billboard ?? e.pose?.billboard),
     },
+    text: normalizeTextSpec(e.text, e.kind),
+    hidden: Boolean(e.hidden),
+    motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
   }));
 
   const localStrokes = (strokes || []).map((s) => ({
@@ -342,6 +355,18 @@ export function exportSceneData({
     zones: localZones,
     entities: localEntities,
     strokes: localStrokes,
+    chains: (chains || []).map((rule) => ({
+      id: rule.id,
+      enabled: rule.enabled !== false,
+      when: { type: rule.when.type, zoneId: rule.when.zoneId ?? null, entityId: rule.when.entityId ?? null },
+      actions: (rule.actions || []).map((action) => ({ kind: action.kind, targetId: action.targetId ?? null, ...(action.value !== undefined ? { value: action.value } : {}) })),
+      cooldownMs: isFiniteNumber(rule.cooldownMs) ? rule.cooldownMs : 900,
+      once: Boolean(rule.once),
+    })),
+    settings: {
+      gridSnap: Boolean(settings && settings.gridSnap),
+      template: settings && typeof settings.template === "string" ? settings.template : null,
+    },
   };
 }
 
@@ -470,6 +495,58 @@ export function migrateToV3(scene) {
   };
 }
 
+// ===================== 마이그레이션 (v3 → v4) =====================
+
+/**
+ * v4(0.13.0) 승격 — 구역 회전·색·투명도·잠금, 개체 문구·숨김·간섭 정책, 연쇄 규칙을 더한다.
+ * v1·v2·v3 저장본에는 이 필드가 없으므로 기본값을 넣어 그대로 열리게 한다(무손실).
+ */
+export function migrateToV4(scene) {
+  if (!scene || typeof scene !== "object") {
+    return { ok: false, error: "장면 데이터가 JSON 객체가 아닙니다." };
+  }
+  const zones = Array.isArray(scene.zones)
+    ? scene.zones.map((zone) =>
+        zone && typeof zone === "object"
+          ? {
+              ...zone,
+              rotationY: isFiniteNumber(zone.rotationY) ? zone.rotationY : 0,
+              color:
+                typeof zone.color === "string" && /^#[0-9a-fA-F]{6}$/.test(zone.color)
+                  ? zone.color
+                  : ZONE_OBB_CONFIG.palette[0],
+              opacity: isFiniteNumber(zone.opacity) ? zone.opacity : 1,
+              locked: Boolean(zone.locked),
+            }
+          : zone
+      )
+    : scene.zones;
+  const entities = Array.isArray(scene.entities)
+    ? scene.entities.map((entity) =>
+        entity && typeof entity === "object"
+          ? {
+              ...entity,
+              text: entity.text ?? null,
+              hidden: Boolean(entity.hidden),
+              motionPolicy: entity.motionPolicy ?? null,
+            }
+          : entity
+      )
+    : scene.entities;
+  return {
+    ok: true,
+    migratedFrom: scene.schemaVersion,
+    scene: {
+      ...scene,
+      schemaVersion: SCENE_CONFIG.schemaVersion,
+      zones,
+      entities,
+      chains: Array.isArray(scene.chains) ? scene.chains : [],
+      settings: scene.settings && typeof scene.settings === "object" ? scene.settings : { gridSnap: false, template: null },
+    },
+  };
+}
+
 // ===================== 검증·복구 (가져오기) =====================
 
 function sanitizeZones(rawZones, warnings) {
@@ -498,9 +575,16 @@ function sanitizeZones(rawZones, warnings) {
     const size = sizeRaw.map((v) => clamp(Math.abs(v), min, max));
     zones.push({
       id,
-      label: typeof raw.label === "string" && raw.label ? raw.label : `${ZONE_CONFIG.labelPrefix} ${zones.length + 1}`,
+      label: typeof raw.label === "string" && raw.label ? raw.label.slice(0, ZONE_OBB_CONFIG.nameMaxLength) : `${ZONE_CONFIG.labelPrefix} ${zones.length + 1}`,
       center,
       size,
+      rotationY: isFiniteNumber(raw.rotationY) ? normalizeAngle(raw.rotationY) : 0,
+      color:
+        typeof raw.color === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.color)
+          ? raw.color.toLowerCase()
+          : ZONE_OBB_CONFIG.palette[zones.length % ZONE_OBB_CONFIG.palette.length],
+      opacity: isFiniteNumber(raw.opacity) ? clamp(raw.opacity, 0.15, 1) : 1,
+      locked: Boolean(raw.locked),
     });
   });
   return zones;
@@ -594,6 +678,8 @@ function sanitizeEntities(rawEntities, zoneIds, warnings) {
     }
 
     const poseRaw = raw.pose && typeof raw.pose === "object" ? raw.pose : {};
+    const isTextKind = raw.kind === ENTITY_CONFIG.KINDS.BANNER || raw.kind === ENTITY_CONFIG.KINDS.STICKER;
+    const motionPolicyRaw = Object.values(MOTION_CONFIG.POLICIES).includes(raw.motionPolicy) ? raw.motionPolicy : null;
     entities.push({
       id,
       kind: raw.kind,
@@ -609,6 +695,9 @@ function sanitizeEntities(rawEntities, zoneIds, warnings) {
         scaleMul: isFiniteNumber(poseRaw.scaleMul) ? clamp(poseRaw.scaleMul, 0.2, 3) : 1,
         billboard: Boolean(poseRaw.billboard),
       },
+      text: isTextKind ? normalizeTextSpec(raw.text, raw.kind) : null,
+      hidden: Boolean(raw.hidden),
+      motionPolicy: motionPolicyRaw,
     });
   });
   return entities;
@@ -697,7 +786,9 @@ function sanitizeGeo(raw, warnings) {
 export function importSceneData(raw) {
   const migrated = migrateToV2(raw);
   if (!migrated.ok) return { ok: false, error: migrated.error, warnings: [] };
-  const upgraded = migrateToV3(migrated.scene);
+  const upgradedV3 = migrateToV3(migrated.scene);
+  if (!upgradedV3.ok) return { ok: false, error: upgradedV3.error, warnings: [] };
+  const upgraded = migrateToV4(upgradedV3.scene);
   if (!upgraded.ok) return { ok: false, error: upgraded.error, warnings: [] };
   const candidate = upgraded.scene;
   const warnings = [];
@@ -705,6 +796,9 @@ export function importSceneData(raw) {
   const zones = sanitizeZones(candidate.zones, warnings);
   const zoneIds = new Set(zones.map((z) => z.id));
   const entities = sanitizeEntities(candidate.entities, zoneIds, warnings);
+  const entityIds = new Set(entities.map((e) => e.id));
+  const chainResult = normalizeChains(candidate.chains, { zoneIds, entityIds });
+  warnings.push(...chainResult.warnings);
   const strokes = sanitizeStrokes(candidate.strokes, warnings);
   const geoHint = sanitizeGeo(candidate.anchor?.geoHint, warnings);
   const origin = normalizeOrigin(candidate.anchor?.localOrigin);
@@ -726,6 +820,11 @@ export function importSceneData(raw) {
     zones,
     entities,
     strokes,
+    chains: chainResult.rules,
+    settings: {
+      gridSnap: Boolean(candidate.settings && candidate.settings.gridSnap),
+      template: candidate.settings && typeof candidate.settings.template === "string" ? candidate.settings.template : null,
+    },
   };
 
   return { ok: true, scene, warnings, migratedFrom: migrated.migratedFrom };
@@ -739,6 +838,10 @@ export function materializeScene(scene, origin = null, warnings = []) {
     label: z.label,
     center: localToWorldPoint(z.center, o),
     size: [...z.size],
+    rotationY: Number.isFinite(z.rotationY) ? z.rotationY : 0,
+    color: z.color,
+    opacity: Number.isFinite(z.opacity) ? z.opacity : 1,
+    locked: Boolean(z.locked),
   }));
 
   const entities = (scene?.entities || []).map((e) => ({
@@ -752,6 +855,9 @@ export function materializeScene(scene, origin = null, warnings = []) {
     motionPlaying: Boolean(e.motionPlaying),
     motionTime: e.motionTime || 0,
     pose: e.pose ? { ...e.pose } : { rotationY: 0, scaleMul: 1, billboard: false },
+    text: e.text ? { ...e.text } : null,
+    hidden: Boolean(e.hidden),
+    motionPolicy: e.motionPolicy || null,
   }));
 
   const strokes = (scene?.strokes || []).map((s) => ({
@@ -779,6 +885,12 @@ export function materializeScene(scene, origin = null, warnings = []) {
     zones,
     entities,
     strokes,
+    chains: (scene?.chains || []).map((rule) => ({
+      ...rule,
+      when: { ...rule.when },
+      actions: (rule.actions || []).map((action) => ({ ...action })),
+    })),
+    settings: scene?.settings ? { ...scene.settings } : { gridSnap: false, template: null },
     geo: {
       enabled: Boolean(geoHint.enabled),
       simulated: Boolean(geoHint.simulated),

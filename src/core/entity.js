@@ -22,6 +22,7 @@ import {
   withPath,
 } from "./motion.js";
 import { solveMotionStep } from "./spatial-solver.js";
+import { normalizeTextSpec } from "./text-spec.js";
 
 const DEFAULT_POSE = { rotationY: 0, scaleMul: 1, billboard: false };
 
@@ -72,6 +73,9 @@ export class EntityManager {
       rotationY: e.pose ? e.pose.rotationY : 0,
       scaleMul: e.pose ? e.pose.scaleMul : 1,
       billboard: Boolean(e.pose && e.pose.billboard),
+      text: e.text ? { ...e.text } : null,
+      hidden: Boolean(e.hidden),
+      motionPolicy: e.motionPolicy || null,
     }));
   }
 
@@ -118,6 +122,8 @@ export class EntityManager {
     container = null,
     extraObstacles = [],
     allowPush = false,
+    text = null,
+    rotationY = 0,
   } = {}) {
     const baseSize = this.config.defaultSizes[kind] || this.config.defaultSizes.cube;
     const entitySize = size ? toVec3(size) : [...baseSize];
@@ -152,11 +158,46 @@ export class EntityManager {
       motionTime: 0,
       motionBase: null,
       trigger: null,
-      pose: { ...DEFAULT_POSE },
+      pose: { ...DEFAULT_POSE, rotationY: Number.isFinite(rotationY) ? rotationY : 0 },
+      text: normalizeTextSpec(text, kind),
+      hidden: false,
+      motionPolicy: null,
     };
     this.entities.push(entity);
     this.selectedId = entity.id;
     return { ok: true, entity, box: result.box, clamped: result.clamped, blockedBy: [] };
+  }
+
+  /** 문구(배너·스티커) 설정 — 빈 문구는 null 로 두어 렌더가 색판으로 대체한다 */
+  setText(id, text) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.text = normalizeTextSpec(text, entity.kind);
+    return entity.text;
+  }
+
+  /** 보이기/숨기기 — 연쇄 규칙의 show/hide 대상 */
+  setHidden(id, hidden) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.hidden = Boolean(hidden);
+    return entity.hidden;
+  }
+
+  toggleHidden(id) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.hidden = !entity.hidden;
+    return entity.hidden;
+  }
+
+  /** 이동 중 간섭 정책 — null 이면 기본(정지) */
+  setMotionPolicy(id, policy) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    const valid = Object.values(MOTION_CONFIG.POLICIES);
+    entity.motionPolicy = policy && valid.includes(policy) ? policy : null;
+    return entity.motionPolicy;
   }
 
   /** 반응(트리거) 설정 — null 이면 반응 없음 */
@@ -274,6 +315,9 @@ export class EntityManager {
           scaleMul: Number.isFinite(pose.scaleMul) ? pose.scaleMul : 1,
           billboard: Boolean(pose.billboard),
         },
+        text: normalizeTextSpec(e.text, e.kind),
+        hidden: Boolean(e.hidden),
+        motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
       };
     });
     this.selectedId = null;
@@ -420,7 +464,7 @@ export class EntityManager {
         ownZoneBox: ownZone ? ownZone.box : null,
         otherZoneBoxes: otherZones,
         otherEntityBoxes: otherEntities,
-        policy: MOTION_CONFIG.conflictPolicy,
+        policy: entity.motionPolicy || MOTION_CONFIG.conflictPolicy,
       });
 
       const pose = {

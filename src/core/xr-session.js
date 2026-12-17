@@ -19,6 +19,10 @@ import {
   TRIGGER_CONFIG,
   SHARE_CONFIG,
   UX_CONFIG,
+  ZONE_OBB_CONFIG,
+  SNAP_PAINT_CONFIG,
+  TEXT_CONFIG,
+  CHAIN_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -43,6 +47,9 @@ import {
   MOTION_LAYERS,
 } from "./motion.js";
 import { boxFromCenterSize, shrinkBox } from "./collision.js";
+import { zoneToObb, obbAabb, normalizeAngle } from "./obb.js";
+import { intersectZones, shouldSplitSnapStroke, zoneFaces } from "./surface-snap.js";
+import { ChainEngine, describeChains } from "./chain.js";
 import {
   exportSceneData,
   importSceneData,
@@ -99,6 +106,11 @@ export class XRSessionController {
     this._interactionAccumulator = 0;
     this._highlightUntil = new Map();
     this._manualOverrideUntil = new Map();
+    // 연쇄 트리거(0.15.0) — 규칙은 장면에, 실행 상태는 엔진에
+    this.chainEngine = new ChainEngine(CHAIN_CONFIG);
+    this.chains = [];
+    this._snapHit = null;
+    this._snapStroke = null;
     this.strokeManager = new StrokeManager(
       this.sceneManager.strokeGroup,
       this.anchorManager,
@@ -292,6 +304,26 @@ export class XRSessionController {
       },
       activeTriggerIds: [...this._collectActiveIds()],
       selectedEntityTrigger: selectedEntity ? selectedEntity.trigger || null : null,
+      selectedZone: this._selectedZoneInfo(),
+      snapFaceLabel: this._snapHit ? this._snapHit.label || null : null,
+      zoneSnapMode: this.drawMode === DRAW_MODES.ZONE_SNAP,
+      chains: { count: this.chains.length, summary: describeChains(this.chains) },
+    };
+  }
+
+  /** HUD 구역 상태 — 선택한 구역의 이름·회전·잠금·색 */
+  _selectedZoneInfo() {
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (!zone) return null;
+    return {
+      id: zone.id,
+      label: zone.label,
+      rotationY: zone.rotationY || 0,
+      rotationDeg: Math.round(((zone.rotationY || 0) * 180) / Math.PI),
+      color: zone.color,
+      opacity: zone.opacity,
+      locked: Boolean(zone.locked),
+      size: [zone.size[0], zone.size[1], zone.size[2]],
     };
   }
 
@@ -327,6 +359,9 @@ export class XRSessionController {
     }
     if (this.editMode === EDIT_MODES.SCENE) {
       return `장면${this._revision ? ` r${this._revision}` : ""}`;
+    }
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      return this._snapHit ? `구역 면(${this._snapHit.label || "면"})` : "구역 면";
     }
     if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
       return `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m)`;
@@ -404,11 +439,41 @@ export class XRSessionController {
       }
     }
 
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      const hit = this._snapRayHit(activePtr);
+      return hit ? hit.point : null;
+    }
+
     return null;
   }
 
+  /** 화면 광선과 구역 면의 교점 — 선택한 구역을 우선한다 (0.13.0) */
+  _snapRayHit(pointer = null) {
+    if (this.zoneManager.count() === 0) return null;
+    const camera = this.sceneManager.camera;
+    const ptr = pointer || this._latestPointer || { ndcX: 0, ndcY: 0 };
+    const ray = this.hitTestManager.cameraRay(ptr.ndcX ?? 0, ptr.ndcY ?? 0, camera);
+    if (!ray) return null;
+    const preferred = this.zoneManager.selectedId;
+    return intersectZones(this.zoneManager.list(), ray.origin, ray.direction, {
+      preferredZoneId: preferred,
+      maxDistance: SNAP_PAINT_CONFIG.maxDistanceMeters,
+      offset: SNAP_PAINT_CONFIG.faceOffsetMeters,
+    });
+  }
+
+  /** 스냅 면 하이라이트를 현재 교점에 맞춘다 */
+  _syncSnapFace(hit = null) {
+    this._snapHit = hit || null;
+    if (this.drawMode !== DRAW_MODES.ZONE_SNAP || !this.isRunning) {
+      this.sceneManager.setSnapFace(null);
+      return;
+    }
+    this.sceneManager.setSnapFace(hit && hit.faceRef ? hit.faceRef : null, Boolean(this._isStrokeActive));
+  }
+
   setDrawMode(nextMode) {
-    const validModes = [DRAW_MODES.PHONE_BRUSH, DRAW_MODES.SURFACE, DRAW_MODES.AIR, DRAW_MODES.SLATE];
+    const validModes = [DRAW_MODES.PHONE_BRUSH, DRAW_MODES.SURFACE, DRAW_MODES.AIR, DRAW_MODES.SLATE, DRAW_MODES.ZONE_SNAP];
     if (!validModes.includes(nextMode)) return;
     if (this.drawMode === nextMode) return;
 
@@ -416,6 +481,25 @@ export class XRSessionController {
     this.strokeManager.resetSmoothingState();
     this.drawMode = nextMode;
     this._syncBrushTipIndicatorVisibility();
+
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      this._snapHit = null;
+      this._snapStroke = null;
+      this.sceneManager.hideReticle();
+      this.sceneManager.setSnapFace(null);
+      const zones = this.zoneManager.count();
+      this._emitState();
+      this.onStatusChange({
+        message:
+          zones === 0
+            ? "구역 면 그리기 — 먼저 [구역] 탭에서 구역을 만들어 주세요. 구역의 벽·바닥에 자석처럼 붙어 그려집니다."
+            : this.zoneManager.selectedId
+              ? "구역 면 그리기 — 선택한 구역의 벽/바닥에 붙어 그려집니다. 다른 구역에 그리려면 [구역] 탭에서 그 구역을 탭해 고르세요."
+              : "구역 면 그리기 — 화면을 비추면 가장 가까운 구역의 벽/바닥에 붙어 그려집니다.",
+        mode: `${this._getModePrefix()} · 구역 면`,
+      });
+      return;
+    }
 
     if (this.drawMode === DRAW_MODES.SLATE && this.isRunning) {
       // 판이 없으면 지금 보는 방향에 바로 세워 준다(사용자가 버튼을 한 번 더 누르지 않아도 되게)
@@ -456,6 +540,9 @@ export class XRSessionController {
     }
     if (this.drawMode === DRAW_MODES.AIR) {
       return `공중 모드(${this.airDistanceMeters.toFixed(1)}m 고정 거리)로 전환했습니다.`;
+    }
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      return "구역 면 그리기 — 구역의 벽/바닥에 자석처럼 붙어 그려집니다.";
     }
     if (this.drawMode === DRAW_MODES.SLATE) {
       const slate = this.slateManager.snapshot();
@@ -769,7 +856,6 @@ export class XRSessionController {
     return this.slateManager.hit(ray.origin, ray.direction);
   }
 
-  /** 판 메시를 현재 상태·모드에 맞춰 보이거나 숨긴다 */
   _syncSlateMesh() {
     const show =
       this.isRunning &&
@@ -882,6 +968,7 @@ export class XRSessionController {
     this._waitingForSurfaceLock = false;
     this._isStrokeActive = false;
     this._latestPointer = null;
+    this._snapStroke = null;
     this.hitTestManager.unlockSurfacePlane();
     const finished = this.strokeManager.endStroke();
     this.slateManager.unfreeze();
@@ -1660,7 +1747,12 @@ export class XRSessionController {
       selectedId: this.zoneManager.selectedId,
       warningIds: this._warningZoneIds,
     });
-    this.sceneManager.syncEntities(this.entityManager.list(), {
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP && this._snapHit) {
+      // 구역이 바뀌었으면 이전 면 하이라이트는 버린다(없는 면을 계속 그리지 않게)
+      const alive = this.zoneManager.get(this._snapHit.zoneId);
+      if (!alive) this._syncSnapFace(null);
+      else this._syncSnapFace(this._snapHit);
+    }    this.sceneManager.syncEntities(this.entityManager.list(), {
       selectedId: this.entityManager.selectedId,
       warningIds: this._warningEntityIds,
       activeIds: [...this._collectActiveIds()],
@@ -1735,14 +1827,19 @@ export class XRSessionController {
 
   addZone() {
     if (!this.isRunning) return { ok: false, reason: "idle" };
-
     // 마지막으로 짚은 화면 위치(없으면 중앙)를 기준으로 놓는다. AR에서는 중앙 reticle 지점을 쓴다.
     const point = this._surfacePoint(this._pointerNdc);
     if (!point) return { ok: false, reason: "noPoint" };
 
     const size = [...ZONE_CONFIG.defaultSize];
     const center = [point.x, point.y + size[1] / 2 + ZONE_CONFIG.floorOffsetMeters, point.z];
-    const result = this.zoneManager.add({ center, size, allowPush: true });
+    const palette = ZONE_OBB_CONFIG.palette;
+    const result = this.zoneManager.add({
+      center,
+      size,
+      allowPush: true,
+      color: palette[this.zoneManager.count() % palette.length],
+    });
 
     if (!result.ok) {
       this._flashWarning({
@@ -1767,10 +1864,118 @@ export class XRSessionController {
     return result;
   }
 
-  resizeSelectedZone(axis, direction) {
-    const selectedId = this.zoneManager.selectedId;
-    if (!selectedId) {
+  /** 선택 구역이 편집 가능한지 — 잠긴 구역은 풀기 전에는 바꾸지 않는다 */
+  _ensureZoneEditable(message = "이 구역은 잠겨 있습니다 — [잠금]을 풀면 바꿀 수 있습니다.") {
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (!zone) {
       this._status("먼저 구역을 탭해서 선택해 주세요.");
+      return null;
+    }
+    if (zone.locked) {
+      this._status(message);
+      return null;
+    }
+    return zone;
+  }
+
+  /** 구역 회전 — 15도(기본)·3도(미세) */
+  rotateSelectedZone(direction, fine = false) {
+    const zone = this._ensureZoneEditable("잠긴 구역은 돌릴 수 없습니다 — [잠금]을 먼저 풀어 주세요.");
+    if (!zone) return null;
+    const step = (fine ? ZONE_OBB_CONFIG.rotationStepFineRad : ZONE_OBB_CONFIG.rotationStepRad) * (Number(direction) < 0 ? -1 : 1);
+    const result = this.zoneManager.rotate(zone.id, step);
+    if (!result.ok) {
+      this._flashWarning({
+        zoneIds: [...result.blockedBy, zone.id].filter(Boolean),
+        message: "이 각도로 돌리면 다른 구역과 겹칩니다 — 반대 방향으로 돌리거나 조금 옮긴 뒤 다시 시도하세요.",
+      });
+      return null;
+    }
+    this._recordHistory("구역 회전");
+    this._syncObjects();
+    this._touchScene();
+    const degrees = Math.round((result.rotationY * 180) / Math.PI);
+    this._status(`${zone.label} 회전 ${degrees}° — 벽과 구역을 나란히 맞출 수 있습니다.`);
+    this._emitState();
+    return result.rotationY;
+  }
+
+  cycleSelectedZoneColor() {
+    const zone = this._ensureZoneEditable();
+    if (!zone) return null;
+    const color = this.zoneManager.cycleColor(zone.id);
+    this._recordHistory("구역 색");
+    this._syncObjects();
+    this._touchScene();
+    this._status(`${zone.label} 색을 ${color} 로 바꿨습니다.`);
+    this._emitState();
+    return color;
+  }
+
+  cycleSelectedZoneOpacity() {
+    const zone = this._ensureZoneEditable();
+    if (!zone) return null;
+    const opacity = this.zoneManager.cycleOpacity(zone.id);
+    this._recordHistory("구역 투명도");
+    this._syncObjects();
+    this._touchScene();
+    this._status(`${zone.label} 투명도 ${Math.round(opacity * 100)}% — 뒤를 가리지 않게 조절할 수 있습니다.`);
+    this._emitState();
+    return opacity;
+  }
+
+  /** 잠금은 편집을 막는 보호 장치라 잠긴 상태에서도 풀 수 있다 */
+  toggleSelectedZoneLock() {
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (!zone) {
+      this._status("먼저 구역을 탭해서 선택해 주세요.");
+      return null;
+    }
+    const locked = this.zoneManager.toggleLock(zone.id);
+    this._recordHistory(locked ? "구역 잠금" : "구역 잠금 해제");
+    this._syncObjects();
+    this._touchScene();
+    this._status(
+      locked
+        ? `${zone.label} 잠금 — 탭 선택은 되지만 크기·회전·삭제는 잠금을 풀어야 합니다.`
+        : `${zone.label} 잠금을 풀었습니다 — 다시 편집할 수 있습니다.`
+    );
+    this._emitState();
+    return locked;
+  }
+
+  renameSelectedZone(name) {
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (!zone) return null;
+    const label = this.zoneManager.setName(zone.id, name);
+    if (!label) {
+      this._status("구역 이름을 비울 수 없습니다 — 한 글자 이상 적어 주세요.");
+      return null;
+    }
+    this._touchScene();
+    this._syncObjects();
+    this._status(`구역 이름을 “${label}”로 바꿨습니다.`);
+    this._emitState();
+    return label;
+  }
+
+  /** 구역 면 그리기 모드를 켜고/끈다 */
+  toggleZoneSnapPaint(force = null) {
+    const next = force === null ? this.drawMode !== DRAW_MODES.ZONE_SNAP : Boolean(force);
+    if (next) {
+      if (this.editMode !== EDIT_MODES.PAINT) this.setEditMode(EDIT_MODES.PAINT);
+      this.setDrawMode(DRAW_MODES.ZONE_SNAP);
+    } else if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      this.setDrawMode(DRAW_MODES.PHONE_BRUSH);
+    }
+    this._emitState();
+    return this.drawMode === DRAW_MODES.ZONE_SNAP;
+  }
+
+  resizeSelectedZone(axis, direction) {
+    const selected = this._ensureZoneEditable("잠긴 구역은 크기를 바꿀 수 없습니다 — [잠금]을 먼저 풀어 주세요.");
+    const selectedId = selected ? selected.id : null;
+    if (!selectedId) {
       return { ok: false, reason: "noSelection" };
     }
 
@@ -1798,12 +2003,16 @@ export class XRSessionController {
   }
 
   deleteSelectedZone() {
-    const selectedId = this.zoneManager.selectedId;
-    if (!selectedId) {
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (!zone) {
       this._status("먼저 구역을 탭해서 선택해 주세요.");
       return false;
     }
-    const zone = this.zoneManager.get(selectedId);
+    if (zone.locked) {
+      this._status("잠긴 구역은 삭제할 수 없습니다 — [잠금]을 먼저 풀어 주세요.");
+      return false;
+    }
+    const selectedId = zone.id;
     const removed = this.zoneManager.remove(selectedId);
     // 구역을 지워도 개체는 남기고, 소속만 풀어 자유 배치로 되돌린다
     for (const entity of this.entityManager.entities) {
@@ -1850,9 +2059,15 @@ export class XRSessionController {
       ? []
       : this.zoneManager.list().map((z) => ({ id: z.id, box: boxFromCenterSize(z.center, z.size) }));
 
+    // 회전 구역 안에 놓을 때는 축정렬 박스가 아니라 구역 로컬 프레임으로 중심을 접는다(0.13.0)
+    let desiredCenter = [point.x, centerY, point.z];
+    if (zone && this.zoneManager.isRotated(zone.id)) {
+      desiredCenter = this.zoneManager.clampCenter(zone.id, desiredCenter, baseSize, ENTITY_CONFIG.zoneMarginMeters);
+    }
+
     const result = this.entityManager.place({
       kind,
-      center: [point.x, centerY, point.z],
+      center: desiredCenter,
       zoneId: zone ? zone.id : null,
       container,
       extraObstacles,
@@ -2700,6 +2915,20 @@ export class XRSessionController {
       return;
     }
 
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      const hit = this._snapRayHit(pointer);
+      if (!hit) {
+        this.onStatusChange({
+          message: "구역 면을 화면에 맞춰 주세요 — 구역이 보이는 곳을 누르면 그 면에 붙어 그려집니다.",
+          mode: `${this._getModePrefix()} · 면 없음`,
+        });
+        return;
+      }
+      this._beginSnapStroke(hit);
+      this._emitState();
+      return;
+    }
+
     const airPoint = this.getBrushTipWorldPoint(pointer);
     if (airPoint) {
       this._waitingForSurfaceLock = false;
@@ -2772,6 +3001,13 @@ export class XRSessionController {
       return;
     }
 
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      const hit = this._snapRayHit(pointer);
+      if (!hit) return;
+      this._appendSnapStroke(hit);
+      return;
+    }
+
     if (this.drawMode === DRAW_MODES.AIR && this._isStrokeActive) {
       const airPoint = this.getBrushTipWorldPoint(pointer);
       if (airPoint) {
@@ -2833,6 +3069,50 @@ export class XRSessionController {
       this._touchScene();
       this._emitState();
     }
+  }
+
+  /** 구역 면 위 획 시작 */
+  _beginSnapStroke(hit) {
+    if (!hit || !hit.point) return false;
+    this._waitingForSurfaceLock = false;
+    this._isStrokeActive = true;
+    this._snapStroke = { zoneId: hit.zoneId, face: hit.face, point: [...hit.point] };
+    this.strokeManager.beginStroke(new THREE.Vector3(hit.point[0], hit.point[1], hit.point[2]), this._brushOverride());
+    this._syncSnapFace(hit);
+    return true;
+  }
+
+  /** 구역 면 위 점 추가 — 면이나 구역이 바뀌면 획을 끊어 새 선분으로 잇는다 */
+  _appendSnapStroke(hit) {
+    if (!hit || !hit.point) return false;
+    if (!this._isStrokeActive) return this._beginSnapStroke(hit);
+    if (this._snapStroke && shouldSplitSnapStroke(this._snapStroke, hit)) {
+      this.strokeManager.endStroke();
+      this._beginSnapStroke(hit);
+      return true;
+    }
+    this._snapStroke = { zoneId: hit.zoneId, face: hit.face, point: [...hit.point] };
+    this._syncSnapFace(hit);
+    return this.strokeManager.appendPoint(new THREE.Vector3(hit.point[0], hit.point[1], hit.point[2]));
+  }
+
+  /** 프레임마다: 스냅 면 하이라이트 갱신 + (AR에서 폰을 움직일 때) 점 이어 붙이기 */
+  _updateZoneSnapFrame() {
+    if (!this.isRunning || this.editMode !== EDIT_MODES.PAINT || this.drawMode !== DRAW_MODES.ZONE_SNAP) {
+      this.sceneManager.setSnapFace(null);
+      return;
+    }
+    const hit = this._snapRayHit(this._latestPointer);
+    this._syncSnapFace(hit);
+    if (this._isStrokeActive && hit) this._appendSnapStroke(hit);
+    this.onStatusChange({
+      message: !hit
+        ? "구역 면 그리기 — 구역(벽·바닥)이 보이게 비추세요. 선택한 구역이 있으면 그 구역에 우선 붙습니다."
+        : this._isStrokeActive
+          ? `${hit.label || "구역 면"}에 그리는 중입니다 — 면을 벗어나면 획이 끊깁니다.`
+          : `${hit.label || "구역 면"} 감지 — 누르면 이 면에 자석처럼 붙어 그려집니다.`,
+      mode: `${this._getModePrefix()} · ${this._isStrokeActive ? "면 그리기" : hit ? "면 감지" : "면 찾기"}`,
+    });
   }
 
   /**
@@ -2911,6 +3191,13 @@ export class XRSessionController {
     if (this.drawMode === DRAW_MODES.SLATE) {
       this.sceneManager.setBrushTipVisible(false);
       this._updateSlateFrame(dt);
+      this.sceneManager.render();
+      return;
+    }
+
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      this.sceneManager.setBrushTipVisible(false);
+      this._updateZoneSnapFrame();
       this.sceneManager.render();
       return;
     }
@@ -3011,6 +3298,8 @@ export class XRSessionController {
       this._updatePhoneBrushFrame();
     } else if (this.drawMode === DRAW_MODES.SLATE) {
       this._updateSlateFrame(dt);
+    } else if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      this._updateZoneSnapFrame();
     } else {
       this.sceneManager.setBrushTipVisible(false);
     }

@@ -1,13 +1,14 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.12.0";
-export const SCHEMA_VERSION = 3;
+export const APP_VERSION = "0.13.0";
+export const SCHEMA_VERSION = 4;
 
 export const DRAW_MODES = {
   PHONE_BRUSH: "phoneBrush",
   SURFACE: "surface",
   AIR: "air",
   SLATE: "slate",
+  ZONE_SNAP: "zoneSnap", // 0.13.0 — 선택한 구역의 벽면/바닥에 자석처럼 붙는 그리기
 };
 
 // 상단 HUD 편집 탭 — 그리기(0.4.0 기능 유지) / 공간 구역 / 개체 제어 / 기준점(0.6.0) / 장면(0.7.0 저장·불러오기)
@@ -150,6 +151,38 @@ export const SHARE_CONFIG = {
 };
 
 /**
+ * 구역 회전(OBB)·스타일 (0.13.0) — 현실 벽·테이블은 축에 나란하지 않다.
+ * 구역을 Y축으로 돌리고 이름·색·투명도·잠금을 갖게 한다. 겹침 판정은 회전 사각형(SAT)으로 한다.
+ */
+export const ZONE_OBB_CONFIG = {
+  rotationStepRad: Math.PI / 12, // 15도씩 회전
+  rotationStepFineRad: Math.PI / 60, // 3도 미세 회전
+  palette: ["#59c3ff", "#7cf29c", "#ffd166", "#ff7ab6", "#b07cff", "#ff8a5c"],
+  opacities: [1, 0.6, 0.3],
+  nameMaxLength: 16,
+  epsilonMeters: 0.004,
+  maxRotationRad: Math.PI * 2,
+};
+
+/**
+ * 구역 표면 스냅 그리기 (0.13.0) — 선택한 구역의 6개 면 중 화면 광선이 닿는 면에 획을 붙인다.
+ * 벽면에 그래피티, 바닥에 안내선을 그릴 때 좌표를 손으로 맞추지 않아도 된다.
+ */
+export const SNAP_PAINT_CONFIG = {
+  faceOffsetMeters: 0.008, // 면에서 살짝 띄워 z-파이팅 방지
+  maxDistanceMeters: 7.0,
+  splitGapMeters: 0.4,
+  faceLabels: {
+    px: "오른쪽 벽",
+    nx: "왼쪽 벽",
+    pz: "앞 벽",
+    nz: "뒤 벽",
+    top: "바닥",
+    bottom: "천장",
+  },
+};
+
+/**
  * 실사용 품질(0.12.0) — 세로 화면·되돌릴 수 없는 동작 보호·성능 경고 임계값.
  */
 export const UX_CONFIG = {
@@ -162,6 +195,129 @@ export const UX_CONFIG = {
   triggerRingActiveColor: 0x7cf29c,
   triggerRingOpacity: 0.55,
   distanceReadoutEnabled: true,
+};
+
+/**
+ * 3D 텍스트 배너·스티커 (0.14.0) — 개체에 문구를 실어 공간에 세운다.
+ * 글자는 캔버스 텍스처로 그리므로 폰트 로딩 실패·캔버스 없는 환경에서는 색판으로 대체한다.
+ */
+export const TEXT_CONFIG = {
+  maxLength: 40,
+  stickerMaxLength: 4,
+  bannerSize: [0.9, 0.26, 0.02],
+  stickerSize: [0.24, 0.24, 0.02],
+  defaultColor: "#ffffff",
+  background: "#0b1220",
+  colors: ["#ffffff", "#ffd166", "#7cf29c", "#5ce1e6", "#ff7ab6"],
+  glyphs: ["★", "→", "↑", "ⓘ", "☕", "🎨", "✓", "!", "♥", "◀"],
+  textureWidth: 512,
+  textureHeight: 160,
+  stickerTextureSize: 192,
+  fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+  fontWeight: 800,
+};
+
+/**
+ * 연쇄 트리거(미니 로직) (0.15.0) — "A 구역에 들어가면 → B 배너가 켜지고 → C 개체가 움직인다".
+ * 규칙은 장면 데이터로 저장되고, 실행 상태(마지막 발화 시각·once 여부)는 저장하지 않는다.
+ */
+export const CHAIN_CONFIG = {
+  EVENTS: {
+    ZONE_ENTER: "zoneEnter",
+    ZONE_EXIT: "zoneExit",
+    ENTITY_ENTER: "entityEnter",
+    ENTITY_EXIT: "entityExit",
+    TAP: "tap",
+    MANUAL: "manual",
+  },
+  ACTIONS: {
+    PLAY: "play",
+    PAUSE: "pause",
+    TOGGLE: "toggle",
+    SHOW: "show",
+    HIDE: "hide",
+    HIGHLIGHT: "highlight",
+    SPEED: "speed",
+    EMIT: "emit", // 다른 개체에 이벤트를 이어 보낸다(깊이 제한)
+  },
+  eventLabels: {
+    zoneEnter: "구역 입장",
+    zoneExit: "구역 퇴장",
+    entityEnter: "개체 근접",
+    entityExit: "개체 이탈",
+    tap: "탭",
+    manual: "직접 실행",
+  },
+  actionLabels: {
+    play: "재생",
+    pause: "정지",
+    toggle: "재생/정지",
+    show: "보이기",
+    hide: "숨기기",
+    highlight: "강조",
+    speed: "속도",
+    emit: "이어 보내기",
+  },
+  maxRules: 24,
+  maxActionsPerRule: 4,
+  maxDepth: 3,
+  defaultCooldownMs: 900,
+  zoneHysteresisMeters: 0.06,
+  maxRulesInQr: 6,
+};
+
+/**
+ * 원탭 공간 템플릿 (0.16.0) — 처음 연 사람도 1초 만에 놀랄 수 있는 완성형 장면.
+ * 템플릿은 '로컬 좌표 장면 JSON'을 그대로 만들어 기존 검증·마이그레이션 경로로 넣는다.
+ */
+export const TEMPLATE_CONFIG = {
+  list: [
+    { id: "popup", name: "팝업스토어", tagline: "회전 간판 + 입장 배너 + 근접 웰컴" },
+    { id: "gallery", name: "갤러리 동선", tagline: "작품 패널 + 기둥 네온 트레일" },
+    { id: "safety", name: "공사 안전구역", tagline: "빗금 경고존 + 출입금지 배너" },
+    { id: "photozone", name: "포토존", tagline: "스티커 프레임 + 회전 별 + 축하 연출" },
+  ],
+};
+
+/** 서버 없는 다인 협업 (0.17.0) — 같은 브라우저의 탭·창끼리 BroadcastChannel 로 장면을 맞춘다 */
+export const COLLAB_CONFIG = {
+  channelPrefix: "ar-space-paint:room:",
+  defaultRoomId: "demo",
+  broadcastThrottleMs: 350,
+  heartbeatMs: 2500,
+  peerTimeoutMs: 7000,
+};
+
+/** QR 즉시 공유 (0.17.0) — 장면 구조를 이진 포장(pack)해 한 장의 QR 에 담는다 */
+export const QR_CONFIG = {
+  eccLevel: "L",
+  maxVersion: 20,
+  quietZoneModules: 4,
+  modulePixelSize: 4,
+  maxPayloadBytes: 861, // 20-L 데이터 코드워드
+  packHashKey: "pack",
+  packPrefix: "P1",
+};
+
+/** 1인칭 워크스루 시뮬레이터 (0.17.0) — WebXR 없이도 걸어 다니며 구역·반응을 체험 */
+export const WALK_CONFIG = {
+  eyeHeightMeters: 1.55,
+  walkSpeedMPS: 1.25,
+  runSpeedMPS: 2.4,
+  turnSpeedRadPerSec: 1.9,
+  lookSensitivity: 2.1,
+  maxPitchRad: 1.15,
+  boundsMeters: 6.0,
+  stepSmoothingPerSecond: 12,
+  headBobMeters: 0.012,
+  headBobHz: 1.8,
+};
+
+/** 격자 스냅·정렬 (0.16.0) — 손으로 놓아도 딱 맞게 */
+export const GRID_CONFIG = {
+  stepMeters: 0.1,
+  minY: -2.0,
+  maxY: 3.0,
 };
 
 export const XR_CONFIG = {
@@ -227,24 +383,32 @@ export const ENTITY_CONFIG = {
     SPHERE: "sphere",
     PILLAR: "pillar",
     PANEL: "panel",
+    BANNER: "banner", // 0.14.0 — 공간에 세우는 3D 문자 배너
+    STICKER: "sticker", // 0.14.0 — 글리프(이모지·기호) 스티커 스탬프
   },
   labels: {
     cube: "큐브",
     sphere: "구체",
     pillar: "기둥",
     panel: "패널",
+    banner: "배너",
+    sticker: "스티커",
   },
   defaultSizes: {
     cube: [0.25, 0.25, 0.25],
     sphere: [0.25, 0.25, 0.25],
     pillar: [0.2, 1.0, 0.2],
     panel: [0.6, 0.4, 0.03],
+    banner: [0.9, 0.26, 0.02],
+    sticker: [0.24, 0.24, 0.02],
   },
   colors: {
     cube: 0x6ea8ff,
     sphere: 0xffb703,
     pillar: 0xb07cff,
     panel: 0x7cf29c,
+    banner: 0x0b1220,
+    sticker: 0x38bdf8,
   },
   placeDistanceMeters: 1.2,
   placeLiftMeters: 0.02,
@@ -328,6 +492,19 @@ export const MOTION_CONFIG = {
   },
   // 이동 중 간섭이 났을 때: 경계에서 떨지 않게 '그 프레임은 멈춘다'
   conflictPolicy: "clampAndHold",
+  // 개체별로 고를 수 있는 간섭 정책 (0.15.0)
+  POLICIES: {
+    HOLD: "clampAndHold", // 정지 — 부딪히면 그 프레임을 멈춘다
+    REFLECT: "reflect", // 반사 — 부딪힌 방향을 되돌려 살짝 튕긴다
+    DETOUR: "detour", // 우회 — 막힌 축을 빼고 다른 축으로 미끄러진다
+    ALLOW: "allow", // 통과
+  },
+  policyLabels: {
+    clampAndHold: "정지",
+    reflect: "반사",
+    detour: "우회",
+    allow: "통과",
+  },
   maxStepMeters: 0.35, // 한 프레임 이동 상한 — 터널링 방지용 세분화 기준
 };
 
@@ -374,7 +551,7 @@ export const GEO_CONFIG = {
  * 모든 좌표는 로컬 앵커 원점 기준 미터(m) 좌표로 저장하고, 기기 절대좌표·Three.js 객체는 섞지 않는다.
  */
 export const SCENE_CONFIG = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   storageKey: "ar_space_paint:v2:autosave",
   metaKey: "ar_space_paint:v2:meta",
   corruptKeyPrefix: "ar_space_paint:corrupt:",

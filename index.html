@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.12.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.13.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -252,6 +252,25 @@
         background: #5ce1e6;
         border-color: #9ff3f6;
       }
+      /* 구역 이름 입력 (0.13.0) */
+      .text-input {
+        pointer-events: auto;
+        width: 100%;
+        max-width: 260px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 10px;
+        background: rgba(20, 24, 33, 0.9);
+        color: #e8eef6;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 8px 10px;
+        text-align: center;
+        user-select: text;
+        touch-action: auto;
+      }
+      .text-input::placeholder {
+        color: #7d8b9c;
+      }
       .hud-bottom {
         display: flex;
         flex-wrap: wrap;
@@ -322,7 +341,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.12.0 · schema 3</span>
+            <span id="version-label" class="badge">v0.13.0 · schema 4</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -352,6 +371,7 @@
                 <button id="btn-mode-surface" class="chip-btn" type="button">표면</button>
                 <button id="btn-mode-air" class="chip-btn" type="button">공중</button>
                 <button id="btn-mode-slate" class="chip-btn" type="button">스케치판</button>
+                <button id="btn-mode-zone-snap" class="chip-btn" type="button">구역면</button>
               </div>
               <div id="air-distance-group" class="chip-group" role="group" aria-label="공중 거리">
                 <button id="btn-dist-10" class="chip-btn" type="button" data-air-dist="1.0">1.0m</button>
@@ -397,6 +417,19 @@
               <button id="btn-zone-delete" class="chip-btn" type="button">삭제</button>
               <button id="btn-zone-clear" class="chip-btn" type="button">전체 삭제</button>
             </div>
+            <div class="chip-group" role="group" aria-label="구역 방향과 스타일">
+              <button id="btn-zone-rotate-left" class="chip-btn" type="button" title="15도 왼쪽">↺ 회전</button>
+              <button id="btn-zone-rotate-right" class="chip-btn" type="button" title="15도 오른쪽">회전 ↻</button>
+              <button id="btn-zone-rotate-fine" class="chip-btn" type="button" title="3도 미세 회전">미세</button>
+              <button id="btn-zone-color" class="chip-btn" type="button">색</button>
+              <button id="btn-zone-opacity" class="chip-btn" type="button">투명도</button>
+              <button id="btn-zone-lock" class="chip-btn" type="button">잠금</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="구역 면 그리기">
+              <button id="btn-zone-snap" class="chip-btn" type="button">면에 그리기</button>
+            </div>
+            <input id="zone-name-input" class="text-input" type="text" maxlength="16" placeholder="구역 이름 (선택 후 입력)" />
+            <div id="zone-summary" class="hud-note">구역을 탭하면 회전·색·투명도·잠금을 바꿀 수 있습니다</div>
           </div>
 
           <div id="group-entity" class="tab-panel" hidden>
@@ -561,6 +594,24 @@
         },
         onAddZone: () => {
           if (controller) controller.addZone();
+        },
+        onRotateZone: (direction, fine) => {
+          if (controller) controller.rotateSelectedZone(direction, fine);
+        },
+        onCycleZoneColor: () => {
+          if (controller) controller.cycleSelectedZoneColor();
+        },
+        onCycleZoneOpacity: () => {
+          if (controller) controller.cycleSelectedZoneOpacity();
+        },
+        onToggleZoneLock: () => {
+          if (controller) controller.toggleSelectedZoneLock();
+        },
+        onRenameZone: (name) => {
+          if (controller) controller.renameSelectedZone(name);
+        },
+        onToggleZoneSnap: () => {
+          if (controller) controller.toggleZoneSnapPaint();
         },
         onResizeZone: (axis, direction) => {
           if (controller) controller.resizeSelectedZone(axis, direction);
