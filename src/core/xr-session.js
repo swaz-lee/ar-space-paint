@@ -2411,15 +2411,15 @@ export class XRSessionController {
       if (hit && hit.type === "entity") {
         this.entityManager.select(hit.id);
         const entity = this.entityManager.get(hit.id);
-        // 탭 반응이 붙은 개체는 선택과 함께 반응한다(0.10.0)
-        const tapEvent = this.interactionManager.evaluateTap(entity, Date.now());
-        if (tapEvent) this._applyTriggerEvent(tapEvent);
         this._syncObjects();
         this._status(
           `${ENTITY_CONFIG.labels[entity.kind] || "개체"} 선택 — ${
             entity.motion ? describeMotion(entity.motion) + (entity.motionPlaying ? " 재생 중" : " 일시정지") : "이동 없음"
           } · [왕복]/[경유지 경로]/[벽면]/[기둥] 경로에 [자전]/[공전]/[부유]/[맥동]/[빌보드] 동작을 더할 수 있습니다.`
         );
+        // 탭 반응이 붙은 개체는 탭으로 상태가 바뀐다(0.10.0) — 반응 안내가 선택 안내를 덮도록 마지막에 적용
+        const tapEvent = this.interactionManager.evaluateTap(entity, Date.now());
+        if (tapEvent) this._applyTriggerEvent(tapEvent);
       } else {
         this.entityManager.select(null);
         this._syncObjects();
@@ -2787,7 +2787,8 @@ export class XRSessionController {
       const wasDragging = Boolean(this._draggingEntityId);
       this._draggingEntityId = null;
       this._pointerStartNdc = null;
-      if (wasTap && !wasDragging && this.isRunning) {
+      // 손가락이 거의 움직이지 않았으면 개체를 잡았더라도 '탭'으로 본다(탭 반응·선택이 동작하도록)
+      if (wasTap && this.isRunning) {
         this._handleTap();
       } else if (wasDragging) {
         this._emitState();
