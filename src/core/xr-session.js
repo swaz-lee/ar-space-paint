@@ -23,6 +23,8 @@ import {
   SNAP_PAINT_CONFIG,
   TEXT_CONFIG,
   CHAIN_CONFIG,
+  GRID_CONFIG,
+  TEMPLATE_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -52,6 +54,7 @@ import { zoneToObb, obbAabb, normalizeAngle } from "./obb.js";
 import { intersectZones, shouldSplitSnapStroke, zoneFaces } from "./surface-snap.js";
 import { ChainEngine, describeChains } from "./chain.js";
 import { normalizeTextSpec, cycleTextColor } from "./text-spec.js";
+import { buildTemplateScene, TEMPLATE_IDS } from "./templates.js";
 import {
   exportSceneData,
   importSceneData,
@@ -115,6 +118,7 @@ export class XRSessionController {
     this.chains = [];
     this.gridSnap = false;
     this.sceneTemplate = null;
+    this._pendingTemplate = null;
     this._snapHit = null;
     this._snapStroke = null;
     this.strokeManager = new StrokeManager(
@@ -317,6 +321,35 @@ export class XRSessionController {
       selectedEntityText: selectedEntity && selectedEntity.text ? { ...selectedEntity.text } : null,
       bannerText: this.bannerText,
       stickerGlyph: this.stickerGlyph,
+      gridSnap: Boolean(this.gridSnap),
+      outliner: this._outlinerInfo(),
+      template: this.sceneTemplate || null,
+      templates: TEMPLATE_CONFIG.list,
+    };
+  }
+
+  /** 아웃라이너(목록 패널) — 구역과 개체를 한 줄씩 */
+  _outlinerInfo() {
+    return {
+      zones: this.zoneManager.list().map((zone) => ({
+        id: zone.id,
+        label: zone.label,
+        color: zone.color,
+        rotationDeg: Math.round(((zone.rotationY || 0) * 180) / Math.PI),
+        locked: Boolean(zone.locked),
+        selected: zone.id === this.zoneManager.selectedId,
+      })),
+      entities: this.entityManager.list().map((entity) => ({
+        id: entity.id,
+        kind: entity.kind,
+        label:
+          entity.text && entity.text.content
+            ? entity.text.content
+            : `${ENTITY_CONFIG.labels[entity.kind] || "개체"}`,
+        hidden: Boolean(entity.hidden),
+        hasMotion: Boolean(entity.motion),
+        selected: entity.id === this.entityManager.selectedId,
+      })),
     };
   }
 
@@ -1788,6 +1821,7 @@ export class XRSessionController {
       this.chainEngine.reset();
       this.chainEngine.pruneTo(this.chains);
       this.gridSnap = Boolean(materialized.settings && materialized.settings.gridSnap);
+      this.sceneTemplate = materialized.settings && materialized.settings.template ? materialized.settings.template : null;
       this.strokeManager.restoreStrokes(materialized.strokes);
 
       this.geoManager.clearRestored();
@@ -2014,10 +2048,14 @@ export class XRSessionController {
 
   _extraObstaclesFor(entity) {
     if (!entity || entity.zoneId) return [];
-    return this.zoneManager.list().map((zone) => ({
-      id: zone.id,
-      box: boxFromCenterSize(zone.center, zone.size),
-    }));
+    // 자유 배치 개체라도 이미 어떤 구역 안에 들어 있으면 그 구역은 장애물이 아니다(안에서 옮길 수 있어야 한다)
+    return this.zoneManager
+      .list()
+      .filter((zone) => !this.zoneManager.containsPoint(zone.id, entity.center, 0.05))
+      .map((zone) => ({
+        id: zone.id,
+        box: boxFromCenterSize(zone.center, zone.size),
+      }));
   }
 
   addZone() {
@@ -2268,6 +2306,8 @@ export class XRSessionController {
     if (zone && this.zoneManager.isRotated(zone.id)) {
       desiredCenter = this.zoneManager.clampCenter(zone.id, desiredCenter, baseSize, ENTITY_CONFIG.zoneMarginMeters);
     }
+    // 격자 스냅(0.16.0) — 손으로 놓아도 딱 맞게
+    desiredCenter = [this._snapValue(desiredCenter[0]), desiredCenter[1], this._snapValue(desiredCenter[2])];
 
     const result = this.entityManager.place({
       kind,
@@ -2374,6 +2414,208 @@ export class XRSessionController {
     this._status(hidden ? "개체를 숨겼습니다(삭제 아님)." : "개체를 다시 보입니다.");
     this._emitState();
     return hidden;
+  }
+
+  // ===================== 원탭 템플릿 · 목록 · 정렬 (0.16.0) =====================
+
+  /** 템플릿을 지금 자리에 연다. 내용이 있으면 3초 안에 한 번 더 눌러 확인한다 */
+  applyTemplate(templateId, { force = false } = {}) {
+    if (!this.isRunning) {
+      this._status("미리보기나 AR을 시작한 뒤 템플릿을 열 수 있습니다.");
+      return { ok: false, reason: "idle" };
+    }
+    if (!TEMPLATE_IDS.includes(templateId)) return { ok: false, reason: "unknown" };
+    const now = Date.now();
+    if (this._hasSceneContent() && !force) {
+      const armed = this._pendingTemplate;
+      if (!armed || armed.id !== templateId || now > armed.until) {
+        this._pendingTemplate = { id: templateId, until: now + UX_CONFIG.clearConfirmMs };
+        const name = (TEMPLATE_CONFIG.list.find((t) => t.id === templateId) || {}).name || templateId;
+        this._status(`${name} 템플릿을 열면 지금 장면이 바뀝니다 — ${Math.round(UX_CONFIG.clearConfirmMs / 1000)}초 안에 한 번 더 누르면 적용합니다.`);
+        this._emitState();
+        return { ok: false, reason: "confirm" };
+      }
+    }
+    this._pendingTemplate = null;
+
+    const point = this._surfacePoint(this._pointerNdc);
+    const origin = {
+      position: point ? [point.x, point.y, point.z] : [...this.anchorManager.origin.position],
+      rotationY: this.anchorManager.origin.rotationY || 0,
+    };
+    const scene = buildTemplateScene(templateId, {
+      projectId: `${this._projectId || "proj"}_tpl_${templateId}`,
+      revision: 1,
+    });
+    if (!scene) return { ok: false, reason: "unknown" };
+    scene.anchor.localOrigin = origin;
+
+    const result = this.importSceneFromJson(JSON.stringify(scene));
+    if (!result.ok) return { ok: false, reason: "import", error: result.error };
+    this.sceneTemplate = templateId;
+    this.gridSnap = false;
+    this._touchScene();
+    const name = (TEMPLATE_CONFIG.list.find((t) => t.id === templateId) || {}).name || templateId;
+    this._status(
+      `${name} 템플릿을 열었습니다 — 구역 ${this.zoneManager.count()} · 개체 ${this.entityManager.count()} · 연쇄 ${this.chains.length}. 미리보기에서 걸어 들어가 보세요.`
+    );
+    this._emitState();
+    return { ok: true, scene: result.scene };
+  }
+
+  /** 템플릿을 열고 바로 미리보기까지 시작 — 처음 연 사람이 1번에 경험한다 */
+  startWithTemplate(templateId) {
+    if (!this.isRunning) this.startPreview();
+    return this.applyTemplate(templateId, { force: true });
+  }
+
+  /** 격자 스냅 — 좌표를 10cm 격자에 맞춘다 */
+  setGridSnap(on = null) {
+    this.gridSnap = on === null ? !this.gridSnap : Boolean(on);
+    this._touchScene();
+    this._status(this.gridSnap ? `격자 스냅 켜짐 — 좌표를 ${GRID_CONFIG.stepMeters * 100}cm 격자에 맞춥니다.` : "격자 스냅을 껐습니다.");
+    this._emitState();
+    return this.gridSnap;
+  }
+
+  _snapValue(value) {
+    if (!this.gridSnap) return value;
+    return Math.round(value / GRID_CONFIG.stepMeters) * GRID_CONFIG.stepMeters;
+  }
+
+  /** 선택 개체 복제 — 옆으로 살짝 띄워 충돌 없이 놓는다 */
+  duplicateSelectedEntity({ offset = 0.3 } = {}) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._status("먼저 복제할 개체를 탭해서 선택해 주세요.");
+      return null;
+    }
+    const zone = entity.zoneId ? this.zoneManager.get(entity.zoneId) : null;
+    const step = Math.max(GRID_CONFIG.stepMeters, Number(offset) || 0.3);
+    const attempts = [
+      [entity.center[0] + step, entity.center[1], entity.center[2]],
+      [entity.center[0] - step, entity.center[1], entity.center[2]],
+      [entity.center[0], entity.center[1], entity.center[2] + step],
+      [entity.center[0], entity.center[1], entity.center[2] - step],
+    ];
+    for (const center of attempts) {
+      const desired = zone ? this.zoneManager.clampCenter(zone.id, center, entity.size, ENTITY_CONFIG.zoneMarginMeters) : center;
+      const result = this.entityManager.place({
+        kind: entity.kind,
+        center: desired,
+        size: [...entity.size],
+        zoneId: entity.zoneId || null,
+        container: zone ? this.zoneManager.box(zone.id) : null,
+        extraObstacles: zone ? [] : this._extraObstaclesFor(entity),
+        text: entity.text ? { ...entity.text } : null,
+        rotationY: entity.pose ? entity.pose.rotationY : 0,
+      });
+      if (!result.ok) continue;
+      const copy = result.entity;
+      if (entity.motion) {
+        this.entityManager.setMotion(copy.id, JSON.parse(JSON.stringify(entity.motion)));
+        this.entityManager.setMotionPlaying(copy.id, entity.motionPlaying);
+      }
+      if (entity.trigger) this.entityManager.setTrigger(copy.id, { ...entity.trigger });
+      if (entity.motionPolicy) this.entityManager.setMotionPolicy(copy.id, entity.motionPolicy);
+      this.entityManager.setHidden(copy.id, entity.hidden);
+      this._recordHistory("개체 복제");
+      this._syncObjects();
+      this._touchScene();
+      this._status(`${ENTITY_CONFIG.labels[entity.kind] || "개체"}를 복제했습니다 — 탭해서 옮기거나 문구를 바꾸세요.`);
+      this._emitState();
+      return copy;
+    }
+    this._status("복제할 자리가 없습니다 — 주변을 비우거나 격자 간격을 줄여 보세요.");
+    return null;
+  }
+
+  /** 선택 개체를 소속 구역(없으면 장면 중심)의 축에 맞춘다 — axis: 'x' | 'z' | 'center' */
+  alignSelectedEntity(axis = "center") {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._status("먼저 정렬할 개체를 탭해서 선택해 주세요.");
+      return null;
+    }
+    const zone = entity.zoneId ? this.zoneManager.get(entity.zoneId) : null;
+    const anchor = zone ? zone.center : [0, entity.center[1], 0];
+    const next = [...entity.center];
+    if (axis === "x" || axis === "center") next[0] = anchor[0];
+    if (axis === "z" || axis === "center") next[2] = anchor[2];
+    const desired = zone
+      ? this.zoneManager.clampCenter(zone.id, next, entity.size, ENTITY_CONFIG.zoneMarginMeters)
+      : next;
+    const result = this.entityManager.moveTo(entity.id, desired, {
+      container: zone ? this.zoneManager.box(zone.id) : null,
+      extraObstacles: zone ? [] : this._extraObstaclesFor(entity),
+    });
+    if (!result.ok) {
+      this._flashWarning({ entityIds: result.blockedBy, message: "정렬하려는 자리에 다른 개체가 있습니다 — 먼저 치워 주세요." });
+      return null;
+    }
+    this._recordHistory("개체 정렬");
+    this._syncObjects();
+    this._touchScene();
+    this._status(
+      `${ENTITY_CONFIG.labels[entity.kind] || "개체"}를 ${zone ? zone.label : "장면 중심"} 기준으로 ${axis === "center" ? "가운데" : axis.toUpperCase()} 축에 맞췄습니다.`
+    );
+    this._emitState();
+    return result.entity;
+  }
+
+  /** 선택 개체를 격자 한 칸씩 옮긴다 (dx, dz 는 칸 수) */
+  nudgeSelectedEntity(dx = 0, dz = 0) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) return null;
+    const step = GRID_CONFIG.stepMeters;
+    const target = [
+      entity.center[0] + Number(dx) * step,
+      entity.center[1],
+      entity.center[2] + Number(dz) * step,
+    ];
+    const zone = entity.zoneId ? this.zoneManager.get(entity.zoneId) : null;
+    const desired = zone ? this.zoneManager.clampCenter(zone.id, target, entity.size, ENTITY_CONFIG.zoneMarginMeters) : target;
+    const result = this.entityManager.moveTo(entity.id, desired, {
+      container: zone ? this.zoneManager.box(zone.id) : null,
+      extraObstacles: zone ? [] : this._extraObstaclesFor(entity),
+    });
+    if (!result.ok) {
+      this._status("그 방향으로는 옮길 수 없습니다 — 다른 개체나 구역 끝에 닿았습니다.");
+      return null;
+    }
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    return result.entity;
+  }
+
+  /** 아웃라이너(목록)에서 항목 선택 */
+  selectFromOutliner(kind, id) {
+    if (kind === "zone") {
+      if (!this.zoneManager.get(id)) return null;
+      this.zoneManager.select(id);
+      this.entityManager.select(null);
+      if (this.editMode !== EDIT_MODES.ZONE) this.setEditMode(EDIT_MODES.ZONE);
+      const zone = this.zoneManager.get(id);
+      this._syncObjects();
+      this._status(`${zone.label} 선택 — 회전·색·잠금·연쇄를 다룰 수 있습니다.`);
+      this._emitState();
+      return zone;
+    }
+    if (kind === "entity") {
+      if (!this.entityManager.get(id)) return null;
+      this.entityManager.select(id);
+      this.zoneManager.select(null);
+      if (this.editMode !== EDIT_MODES.ENTITY) this.setEditMode(EDIT_MODES.ENTITY);
+      const entity = this.entityManager.get(id);
+      this._syncObjects();
+      this._status(
+        `${ENTITY_CONFIG.labels[entity.kind] || "개체"} 선택 — 이동·문구·연쇄를 다룰 수 있습니다.`
+      );
+      this._emitState();
+      return entity;
+    }
+    return null;
   }
 
   scaleSelectedEntity(factor) {
@@ -3089,7 +3331,7 @@ export class XRSessionController {
 
     const result = this.entityManager.moveTo(
       entity.id,
-      [point.x, entity.center[1], point.z],
+      [this._snapValue(point.x), entity.center[1], this._snapValue(point.z)],
       { container: this._zoneContainerFor(entity), extraObstacles: this._extraObstaclesFor(entity) }
     );
 

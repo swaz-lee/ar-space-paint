@@ -49,6 +49,11 @@ export class HudController {
     onToggleEntityHidden,
     onChainAdd,
     onChainClear,
+    onTemplate,
+    onGridSnap,
+    onDuplicateEntity,
+    onAlignEntity,
+    onOutlinerSelect,
     onDeleteEntity,
     onScaleEntity,
     onStartMotion,
@@ -175,6 +180,17 @@ export class HudController {
     this.chainSummaryEl = document.getElementById("chain-summary");
     this.chainSummaryEntityEl = document.getElementById("chain-summary-entity");
     this._lastChainText = "";
+    this.btnGridSnap = document.getElementById("btn-grid-snap");
+    this.outlinerEl = document.getElementById("outliner");
+    this.btnEntityDuplicate = document.getElementById("btn-entity-duplicate");
+    this.btnAlignCenter = document.getElementById("btn-align-center");
+    this.btnAlignX = document.getElementById("btn-align-x");
+    this.btnAlignZ = document.getElementById("btn-align-z");
+    this.templateButtons =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll("[data-template]"))
+        : [];
+    this._lastOutlinerSig = "";
     this.btnEntityBigger = document.getElementById("btn-entity-bigger");
     this.btnEntitySmaller = document.getElementById("btn-entity-smaller");
     this.btnEntityDelete = document.getElementById("btn-entity-delete");
@@ -263,6 +279,7 @@ export class HudController {
     this._bind(this.btnStartAr, () => onStartAR && onStartAR());
     this._bind(this.btnPreview, () => onStartPreview && onStartPreview());
     this._onClear = () => onClear && onClear();
+    this._onOutlinerSelect = onOutlinerSelect || null;
     this._clearArmedUntil = 0;
     this._clearTimer = null;
     this._bind(this.btnClear, () => this._handleClearClick());
@@ -327,6 +344,14 @@ export class HudController {
     this._bind(this.btnChainAdd, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainAddEntity, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainClear, () => onChainClear && onChainClear());
+    this._bind(this.btnGridSnap, () => onGridSnap && onGridSnap());
+    this._bind(this.btnEntityDuplicate, () => onDuplicateEntity && onDuplicateEntity());
+    this._bind(this.btnAlignCenter, () => onAlignEntity && onAlignEntity("center"));
+    this._bind(this.btnAlignX, () => onAlignEntity && onAlignEntity("x"));
+    this._bind(this.btnAlignZ, () => onAlignEntity && onAlignEntity("z"));
+    for (const btn of this.templateButtons) {
+      this._bind(btn, () => onTemplate && onTemplate(btn.dataset.template));
+    }
     for (const btn of this.glyphButtons) {
       this._bind(btn, () => onPlaceSticker && onPlaceSticker(btn.dataset.glyph));
     }
@@ -551,6 +576,38 @@ export class HudController {
     }
   }
 
+  /** 아웃라이너(목록) — 구역·개체를 눌러 바로 선택한다 */
+  renderOutliner(info) {
+    if (!this.outlinerEl || !info) return;
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return;
+    const signature = JSON.stringify(info);
+    if (signature === this._lastOutlinerSig) return;
+    this._lastOutlinerSig = signature;
+    const container = this.outlinerEl;
+    while (container.firstChild && typeof container.removeChild === "function") {
+      container.removeChild(container.firstChild);
+    }
+    const addRow = (text, kind, id, extraClass = "") => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `outline-row ${extraClass}`.trim();
+      row.dataset.outlineKind = kind;
+      row.dataset.outlineId = id;
+      row.textContent = text;
+      if (typeof row.addEventListener === "function") {
+        row.addEventListener("click", () => this._onOutlinerSelect && this._onOutlinerSelect(kind, id));
+      }
+      container.appendChild(row);
+    };
+    for (const zone of info.zones || []) {
+      addRow(`▭ ${zone.label}${zone.locked ? "🔒" : ""} · ${zone.rotationDeg}°`, "zone", zone.id, zone.selected ? "active" : "");
+    }
+    for (const entity of info.entities || []) {
+      const icon = entity.hidden ? "◌" : entity.hasMotion ? "↗" : "◆";
+      addRow(`${icon} ${entity.label}`, "entity", entity.id, entity.selected ? "active" : "");
+    }
+  }
+
   setSessionState({
     running = false,
     strokeCount = 0,
@@ -583,6 +640,9 @@ export class HudController {
     zoneSnapMode = false,
     chains = null,
     selectedEntityText = null,
+    gridSnap = false,
+    outliner = null,
+    template = null,
     bannerText = "",
     stickerGlyph = null,
   } = {}) {
@@ -721,6 +781,11 @@ export class HudController {
     this._setDisabled(this.btnEntityBigger, !running || !hasEntitySelection);
     this._setDisabled(this.btnEntitySmaller, !running || !hasEntitySelection);
     this._setDisabled(this.btnEntityDelete, !running || !hasEntitySelection);
+    this._setDisabled(this.btnEntityDuplicate, !running || !hasEntitySelection);
+    this._setDisabled(this.btnAlignCenter, !running || !hasEntitySelection);
+    this._setDisabled(this.btnAlignX, !running || !hasEntitySelection);
+    this._setDisabled(this.btnAlignZ, !running || !hasEntitySelection);
+
 
     // 문구 배너·스티커 (0.14.0) — 선택이 없으면 다음 배너 문구를 입력하는 초안으로 쓴다
     const hasText = Boolean(selectedEntityText && selectedEntityText.content);
@@ -809,6 +874,14 @@ export class HudController {
       this._setDisabled(btn, !running);
     }
     this._setActive(this.btnGeoSim, anchorStatus === "simulated");
+
+    // 템플릿·격자·목록 (0.16.0)
+    this._setActive(this.btnGridSnap, Boolean(gridSnap));
+    for (const btn of this.templateButtons) {
+      this._setActive(btn, template && btn.dataset.template === template);
+      this._setDisabled(btn, !running);
+    }
+    this.renderOutliner(outliner);
 
     // 공유 링크 — 만들기는 대기 중에도, 받은 장면 열기는 대기 중에도 가능
     this._setDisabled(this.btnSceneShare, false);
