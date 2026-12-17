@@ -43,6 +43,7 @@ import {
   hasLayer,
   setSpeedScale,
   describeMotion,
+  samplePathPoints,
   MOTION_TYPES,
   MOTION_LAYERS,
 } from "./motion.js";
@@ -112,6 +113,8 @@ export class XRSessionController {
     // 연쇄 트리거(0.15.0) — 규칙은 장면에, 실행 상태는 엔진에
     this.chainEngine = new ChainEngine(CHAIN_CONFIG);
     this.chains = [];
+    this.gridSnap = false;
+    this.sceneTemplate = null;
     this._snapHit = null;
     this._snapStroke = null;
     this.strokeManager = new StrokeManager(
@@ -1145,6 +1148,21 @@ export class XRSessionController {
     });
   }
 
+  // ===================== 이동 경로 고스트 (0.15.0) =====================
+
+  /** 선택한 개체의 이동 경로와 경유지 후보를 점선으로 보여 준다 */
+  _syncGhosts() {
+    const ghosts = [];
+    const selected = this.entityManager.get(this.entityManager.selectedId);
+    if (selected && selected.motion && selected.motion.path) {
+      ghosts.push({ id: selected.id, points: samplePathPoints(selected.motion.path, 64) });
+    }
+    if (this._pendingPick === "route" && this._routePoints.length > 0) {
+      ghosts.push({ id: "route-draft", points: this._routePoints.map((p) => [...p]), draft: true });
+    }
+    this.sceneManager.syncPathGhosts(ghosts);
+  }
+
   // ===================== 개체 반응 · 근접/탭 트리거 (0.10.0) =====================
 
   /** HUD 한 줄 — 반응 요약 + 선택 개체까지의 수평 거리 + 획 성능 안내 */
@@ -1273,13 +1291,175 @@ export class XRSessionController {
     if (!camera) return false;
     camera.updateMatrixWorld();
     const position = [camera.position.x, camera.position.y, camera.position.z];
+    const nowMs = Date.now();
     const events = this.interactionManager.evaluateProximity({
       entities: this.entityManager.list(),
       position,
-      nowMs: Date.now(),
+      nowMs,
     });
-    if (events.length === 0) return false;
     for (const event of events) this._applyTriggerEvent(event);
+
+    // 연쇄 규칙(0.15.0) — 구역 입장/퇴장, 개체 근접을 이벤트로 바꿔 규칙을 판정한다
+    const entities = this.entityManager.list();
+    const chainEvents = [
+      ...this.chainEngine.evaluateZonePresence(this.zoneManager.list(), position, nowMs),
+      ...this.chainEngine.evaluateEntityPresence(entities, position, nowMs),
+    ];
+    for (const event of chainEvents) this._fireChainEvent(event);
+
+    if (events.length === 0 && chainEvents.length === 0) return false;
+    this._emitState();
+    return true;
+  }
+
+  // ===================== 연쇄 트리거 (0.15.0) =====================
+
+  /** 이벤트 → 규칙 → 행동. EMIT 행동은 깊이 제한 안에서 다음 이벤트를 만든다 */
+  _fireChainEvent(event, depth = 0) {
+    if (!event || depth > CHAIN_CONFIG.maxDepth) return 0;
+    const actions = this.chainEngine.evaluate(event, this.chains, event.nowMs || Date.now());
+    if (actions.length === 0) return 0;
+    return this._applyChainActions(actions, depth);
+  }
+
+  /** 규칙 행동을 실제 상태로 반영한다 */
+  _applyChainActions(actions, depth = 0) {
+    const applied = [];
+    const A = CHAIN_CONFIG.ACTIONS;
+    for (const action of actions) {
+      const entity = this.entityManager.get(action.targetId);
+      if (!entity) continue;
+      if (action.kind === A.PLAY) {
+        this.entityManager.setMotionPlaying(entity.id, true);
+        this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
+      } else if (action.kind === A.PAUSE) {
+        this.entityManager.setMotionPlaying(entity.id, false);
+      } else if (action.kind === A.TOGGLE) {
+        if (entity.motion) this.entityManager.toggleMotion(entity.id);
+        this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
+      } else if (action.kind === A.SHOW) {
+        this.entityManager.setHidden(entity.id, false);
+        this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
+      } else if (action.kind === A.HIDE) {
+        this.entityManager.setHidden(entity.id, true);
+      } else if (action.kind === A.HIGHLIGHT) {
+        this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
+      } else if (action.kind === A.SPEED) {
+        this.entityManager.setMotionSpeedScale(entity.id, action.value);
+      } else if (action.kind === A.EMIT && depth < CHAIN_CONFIG.maxDepth) {
+        this._fireChainEvent(
+          { type: CHAIN_CONFIG.EVENTS.TAP, entityId: entity.id, phase: "chain", nowMs: Date.now() },
+          depth + 1
+        );
+      }
+      applied.push({ entity, action });
+    }
+
+    if (applied.length === 0) return 0;
+    this._syncObjects();
+    this._touchScene();
+    const labels = applied.map(({ entity, action }) => {
+      const name = entity.text && entity.text.content ? entity.text.content : ENTITY_CONFIG.labels[entity.kind] || "개체";
+      return `${name} ${CHAIN_CONFIG.actionLabels[action.kind] || action.kind}`;
+    });
+    this._status(`연쇄 반응 — ${labels.join(" · ")}`);
+    this._emitState();
+    return applied.length;
+  }
+
+  /**
+   * 지금 고른 구역/개체로 연쇄 규칙을 만든다.
+   * 구역: 들어가면 → 구역 밖 배너 보이기 + 구역 안 개체 재생
+   * 개체: 탭하면 → 그 개체 재생/정지 + 같은 구역 다른 개체 이어 재생
+   */
+  addChainFromSelection() {
+    if (!this.isRunning) {
+      this._status("미리보기나 AR을 시작한 뒤 연쇄를 만들 수 있습니다.");
+      return null;
+    }
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    const selectedEntity = this.entityManager.get(this.entityManager.selectedId);
+    const A = CHAIN_CONFIG.ACTIONS;
+    const entities = this.entityManager.list();
+    let rule = null;
+
+    if (zone) {
+      const actions = [];
+      const outsideBanner = entities.find(
+        (e) => (e.kind === ENTITY_CONFIG.KINDS.BANNER || e.kind === ENTITY_CONFIG.KINDS.STICKER) && e.zoneId !== zone.id && e.hidden
+      );
+      if (outsideBanner) actions.push({ kind: A.SHOW, targetId: outsideBanner.id });
+      const inside = entities.filter((e) => e.zoneId === zone.id && e.id !== (outsideBanner && outsideBanner.id));
+      for (const e of inside) {
+        if (actions.length >= CHAIN_CONFIG.maxActionsPerRule) break;
+        actions.push({ kind: e.motion ? A.PLAY : A.HIGHLIGHT, targetId: e.id });
+      }
+      if (actions.length === 0) {
+        this._status("이 구역에는 반응할 개체가 없습니다 — 개체를 구역 안에 놓거나 이동을 붙인 뒤 다시 시도하세요.");
+        return null;
+      }
+      rule = {
+        id: `c_${this.chains.length + 1}_${Date.now().toString(36)}`,
+        enabled: true,
+        when: { type: CHAIN_CONFIG.EVENTS.ZONE_ENTER, zoneId: zone.id, entityId: null },
+        actions,
+        cooldownMs: CHAIN_CONFIG.defaultCooldownMs,
+        once: false,
+      };
+    } else if (selectedEntity) {
+      const actions = [];
+      if (selectedEntity.motion) actions.push({ kind: A.TOGGLE, targetId: selectedEntity.id });
+      else actions.push({ kind: A.HIGHLIGHT, targetId: selectedEntity.id });
+      const sameZone = entities.filter(
+        (e) => e.id !== selectedEntity.id && e.zoneId && e.zoneId === selectedEntity.zoneId && e.motion
+      );
+      for (const e of sameZone) {
+        if (actions.length >= CHAIN_CONFIG.maxActionsPerRule) break;
+        actions.push({ kind: A.EMIT, targetId: e.id });
+      }
+      rule = {
+        id: `c_${this.chains.length + 1}_${Date.now().toString(36)}`,
+        enabled: true,
+        when: { type: CHAIN_CONFIG.EVENTS.TAP, zoneId: null, entityId: selectedEntity.id },
+        actions,
+        cooldownMs: CHAIN_CONFIG.defaultCooldownMs,
+        once: false,
+      };
+    } else {
+      this._status("먼저 반응을 시작할 구역이나 개체를 탭해서 골라 주세요.");
+      return null;
+    }
+
+    if (this.chains.length >= CHAIN_CONFIG.maxRules) {
+      this._status(`연쇄 규칙은 ${CHAIN_CONFIG.maxRules}개까지입니다 — [연쇄 지움]으로 정리한 뒤 다시 만들어 주세요.`);
+      return null;
+    }
+    this.chains.push(rule);
+    this.chainEngine.reset();
+    this._recordHistory("연쇄 규칙");
+    this._syncObjects();
+    this._touchScene();
+    const whenLabel = CHAIN_CONFIG.eventLabels[rule.when.type] || rule.when.type;
+    this._status(
+      `연쇄 규칙을 만들었습니다 — ${whenLabel}${zone ? `(${zone.label})` : ""} → ${rule.actions
+        .map((a) => CHAIN_CONFIG.actionLabels[a.kind] || a.kind)
+        .join(" · ")}`
+    );
+    this._emitState();
+    return rule;
+  }
+
+  clearChains() {
+    if (this.chains.length === 0) {
+      this._status("지울 연쇄 규칙이 없습니다.");
+      return false;
+    }
+    const count = this.chains.length;
+    this.chains = [];
+    this.chainEngine.reset();
+    this._recordHistory("연쇄 지움");
+    this._touchScene();
+    this._status(`연쇄 규칙 ${count}개를 지웠습니다.`);
     this._emitState();
     return true;
   }
@@ -1440,6 +1620,8 @@ export class XRSessionController {
       zones: this.zoneManager.list(),
       entities: this.entityManager.list(),
       strokes: this.strokeManager.exportStrokes(),
+      chains: this.chains,
+      settings: { gridSnap: this.gridSnap, template: this.sceneTemplate || null },
       projectId: this._projectId,
       revision,
       savedAt: new Date().toISOString(),
@@ -1602,6 +1784,10 @@ export class XRSessionController {
       const materialized = materializeScene(scene, o);
       this.zoneManager.restore(materialized.zones);
       this.entityManager.restore(materialized.entities);
+      this.chains = materialized.chains || [];
+      this.chainEngine.reset();
+      this.chainEngine.pruneTo(this.chains);
+      this.gridSnap = Boolean(materialized.settings && materialized.settings.gridSnap);
       this.strokeManager.restoreStrokes(materialized.strokes);
 
       this.geoManager.clearRestored();
@@ -1753,17 +1939,20 @@ export class XRSessionController {
       selectedId: this.zoneManager.selectedId,
       warningIds: this._warningZoneIds,
     });
+    const entities = this.entityManager.list();
+    this.sceneManager.syncEntities(entities, {
+      selectedId: this.entityManager.selectedId,
+      warningIds: this._warningEntityIds,
+      activeIds: [...this._collectActiveIds()],
+    });
+    this.sceneManager.syncTriggerRings(entities, [...this._collectActiveIds()]);
+    this._syncGhosts();
     if (this.drawMode === DRAW_MODES.ZONE_SNAP && this._snapHit) {
       // 구역이 바뀌었으면 이전 면 하이라이트는 버린다(없는 면을 계속 그리지 않게)
       const alive = this.zoneManager.get(this._snapHit.zoneId);
       if (!alive) this._syncSnapFace(null);
       else this._syncSnapFace(this._snapHit);
-    }    this.sceneManager.syncEntities(this.entityManager.list(), {
-      selectedId: this.entityManager.selectedId,
-      warningIds: this._warningEntityIds,
-      activeIds: [...this._collectActiveIds()],
-    });
-    this.sceneManager.syncTriggerRings(this.entityManager.list(), [...this._collectActiveIds()]);
+    }
   }
 
   _flashWarning({ zoneIds = [], entityIds = [], message }) {
@@ -2749,6 +2938,8 @@ export class XRSessionController {
         // 탭 반응이 붙은 개체는 탭으로 상태가 바뀐다(0.10.0) — 반응 안내가 선택 안내를 덮도록 마지막에 적용
         const tapEvent = this.interactionManager.evaluateTap(entity, Date.now());
         if (tapEvent) this._applyTriggerEvent(tapEvent);
+        // 연쇄 규칙의 탭 이벤트(0.15.0) — 개체를 누르면 이어지는 규칙이 돈다
+        this._fireChainEvent({ type: CHAIN_CONFIG.EVENTS.TAP, entityId: entity.id, phase: "tap", nowMs: Date.now() });
       } else {
         this.entityManager.select(null);
         this._syncObjects();

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.14.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.15.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -341,7 +341,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.14.0 · schema 4</span>
+            <span id="version-label" class="badge">v0.15.0 · schema 4</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -428,8 +428,13 @@
             <div class="chip-group" role="group" aria-label="구역 면 그리기">
               <button id="btn-zone-snap" class="chip-btn" type="button">면에 그리기</button>
             </div>
+            <div class="chip-group" role="group" aria-label="연쇄 규칙">
+              <button id="btn-chain-add" class="chip-btn" type="button">연쇄 만들기</button>
+              <button id="btn-chain-clear" class="chip-btn" type="button">연쇄 지움</button>
+            </div>
             <input id="zone-name-input" class="text-input" type="text" maxlength="16" placeholder="구역 이름 (선택 후 입력)" />
             <div id="zone-summary" class="hud-note">구역을 탭하면 회전·색·투명도·잠금을 바꿀 수 있습니다</div>
+            <div id="chain-summary" class="hud-note">연쇄 없음</div>
           </div>
 
           <div id="group-entity" class="tab-panel" hidden>
@@ -491,6 +496,10 @@
               <button id="btn-trigger-tap" class="chip-btn" type="button">탭 반응</button>
               <button id="btn-trigger-clear" class="chip-btn" type="button">반응 해제</button>
             </div>
+            <div class="chip-group" role="group" aria-label="개체 연쇄">
+              <button id="btn-chain-add-entity" class="chip-btn" type="button">이 개체로 연쇄</button>
+            </div>
+            <div id="chain-summary-entity" class="hud-note">연쇄 없음</div>
             <div id="motion-summary" class="hud-note">개체를 고르면 조합을 붙일 수 있습니다</div>
             <div id="trigger-summary" class="hud-note">반응 없음</div>
           </div>
@@ -654,6 +663,12 @@
         },
         onToggleEntityHidden: () => {
           if (controller) controller.toggleSelectedEntityHidden();
+        },
+        onChainAdd: () => {
+          if (controller) controller.addChainFromSelection();
+        },
+        onChainClear: () => {
+          if (controller) controller.clearChains();
         },
         onDeleteEntity: () => {
           if (controller) controller.deleteSelectedEntity();

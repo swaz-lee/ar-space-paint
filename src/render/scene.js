@@ -794,6 +794,59 @@ export class SceneManager {
     this.triggerRingGroup.visible = this.triggerRingGroup.children.length > 0;
   }
 
+  // ===================== 이동 경로 고스트 (0.15.0) =====================
+
+  /** 경로 점선과 경유지 점 — 선택한 개체가 어디로 움직일지 미리 보여 준다 */
+  syncPathGhosts(ghosts = []) {
+    if (!this.ghostGroup) {
+      this.ghostGroup = new THREE.Group();
+      this.ghostGroup.name = "ghostGroup";
+      this.scene.add(this.ghostGroup);
+      this._ghostEntries = new Map();
+    }
+    const alive = new Set((ghosts || []).map((ghost) => ghost.id));
+    for (const [id, entry] of this._ghostEntries) {
+      if (!alive.has(id)) {
+        this.ghostGroup.remove(entry.line);
+        entry.line.geometry.dispose();
+        entry.line.material.dispose();
+        this._ghostEntries.delete(id);
+      }
+    }
+
+    for (const ghost of ghosts || []) {
+      const points = (ghost.points || []).filter((p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite));
+      if (points.length < 2) continue;
+      let entry = this._ghostEntries.get(ghost.id);
+      if (!entry) {
+        const geometry = new THREE.BufferGeometry().setFromPoints(
+          points.map((p) => new THREE.Vector3(p[0], p[1], p[2]))
+        );
+        const material = new THREE.LineDashedMaterial({
+          color: ghost.draft ? 0xffd166 : 0x5ce1e6,
+          dashSize: 0.08,
+          gapSize: 0.06,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+        });
+        const line = new THREE.Line(geometry, material);
+        line.name = `ghost_${ghost.id}`;
+        line.computeLineDistances();
+        this.ghostGroup.add(line);
+        entry = { line, material };
+        this._ghostEntries.set(ghost.id, entry);
+      } else {
+        entry.line.geometry.dispose();
+        entry.line.geometry = new THREE.BufferGeometry().setFromPoints(
+          points.map((p) => new THREE.Vector3(p[0], p[1], p[2]))
+        );
+        entry.line.computeLineDistances();
+      }
+      entry.material.color.setHex(ghost.draft ? 0xffd166 : 0x5ce1e6);
+    }
+  }
+
   pick(ndcX, ndcY, camera) {
     const cam = camera || this.camera;
     if (!cam) return null;

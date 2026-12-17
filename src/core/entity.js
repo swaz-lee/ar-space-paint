@@ -467,6 +467,13 @@ export class EntityManager {
         policy: entity.motionPolicy || MOTION_CONFIG.conflictPolicy,
       });
 
+      // 반사 정책: 부딪힌 프레임은 시간을 되감아 경로를 거슬러 올라간다(되튕김)
+      if (solved.bounced) {
+        entity.motionTime = Math.max(0, entity.motionTime - step * 2);
+        updated.push(entity);
+        continue;
+      }
+
       const pose = {
         rotationY: sample.rotationY || 0,
         scaleMul: sample.scaleMul || 1,

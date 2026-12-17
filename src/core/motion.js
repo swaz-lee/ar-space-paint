@@ -433,6 +433,23 @@ export function motionDuration(motion) {
   return 0;
 }
 
+/**
+ * 경로 위 점들을 고르게 뽑는다 — 이동 경로 고스트(미리보기 선)에 쓴다(0.15.0).
+ * 반환: [[x,y,z], ...] (경로가 없으면 빈 배열)
+ */
+export function samplePathPoints(path, count = 48) {
+  if (!path) return [];
+  const n = Math.max(2, Math.min(160, Math.floor(Number(count) || 48)));
+  const duration = Math.max(1, Number(path.duration) || 4);
+  const points = [];
+  for (let i = 0; i < n; i += 1) {
+    const t = (i / (n - 1)) * duration;
+    const sample = evaluatePath(path, t);
+    if (sample && sample.every(Number.isFinite)) points.push(sample);
+  }
+  return points;
+}
+
 export function describePath(path) {
   if (!path) return "경로 없음";
   if (path.kind === MOTION_CONFIG.PATHS.WAYPOINTS) {

@@ -465,6 +465,9 @@ export function migrateToV2(raw) {
       zones: raw.zones,
       entities: raw.entities,
       strokes: raw.strokes,
+      // v4(0.13.0) 이후 필드 — v2/v3 입력에는 없으므로 그대로 넘기고 migrateToV4 가 기본값을 채운다
+      chains: raw.chains,
+      settings: raw.settings,
     },
   };
 }

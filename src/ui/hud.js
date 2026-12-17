@@ -47,6 +47,8 @@ export class HudController {
     onSetEntityText,
     onCycleTextColor,
     onToggleEntityHidden,
+    onChainAdd,
+    onChainClear,
     onDeleteEntity,
     onScaleEntity,
     onStartMotion,
@@ -167,6 +169,12 @@ export class HudController {
         ? Array.from(document.querySelectorAll("[data-glyph]"))
         : [];
     this._lastTextSummary = "";
+    this.btnChainAdd = document.getElementById("btn-chain-add");
+    this.btnChainAddEntity = document.getElementById("btn-chain-add-entity");
+    this.btnChainClear = document.getElementById("btn-chain-clear");
+    this.chainSummaryEl = document.getElementById("chain-summary");
+    this.chainSummaryEntityEl = document.getElementById("chain-summary-entity");
+    this._lastChainText = "";
     this.btnEntityBigger = document.getElementById("btn-entity-bigger");
     this.btnEntitySmaller = document.getElementById("btn-entity-smaller");
     this.btnEntityDelete = document.getElementById("btn-entity-delete");
@@ -316,6 +324,9 @@ export class HudController {
     this._bind(this.btnEntitySticker, () => onPlaceEntity && onPlaceEntity("sticker"));
     this._bind(this.btnTextColor, () => onCycleTextColor && onCycleTextColor());
     this._bind(this.btnEntityHide, () => onToggleEntityHidden && onToggleEntityHidden());
+    this._bind(this.btnChainAdd, () => onChainAdd && onChainAdd());
+    this._bind(this.btnChainAddEntity, () => onChainAdd && onChainAdd());
+    this._bind(this.btnChainClear, () => onChainClear && onChainClear());
     for (const btn of this.glyphButtons) {
       this._bind(btn, () => onPlaceSticker && onPlaceSticker(btn.dataset.glyph));
     }
@@ -721,6 +732,17 @@ export class HudController {
       const nextValue = hasText ? selectedEntityText.content : bannerText || "";
       if (!focused && nextValue && this.entityTextInput.value !== nextValue) this.entityTextInput.value = nextValue;
     }
+    const chainText = chains && chains.summary ? chains.summary : "연쇄 없음";
+    this._setDisabled(this.btnChainAdd, !running);
+    this._setDisabled(this.btnChainAddEntity, !running);
+    this._setDisabled(this.btnChainClear, !(chains && chains.count));
+    for (const el of [this.chainSummaryEl, this.chainSummaryEntityEl]) {
+      if (el && chainText !== this._lastChainText) {
+        el.textContent = chainText;
+      }
+    }
+    if (chainText !== this._lastChainText) this._lastChainText = chainText;
+
     if (this.textSummaryEl && hasEntitySelection) {
       const summary = hasText
         ? `문구 “${selectedEntityText.content}” · 글자색 ${selectedEntityText.color}`

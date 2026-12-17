@@ -58,10 +58,17 @@ export function solveMotionStep({
   const stepLimit = Math.max(0.01, Number(maxStepMeters) || MOTION_CONFIG.maxStepMeters);
   const steps = Math.max(1, Math.min(64, Math.ceil(distance / stepLimit)));
   const allowPass = policy === "allow";
+  const detour = policy === "detour";
 
   let clamped = false;
   let acceptedCenter = previous;
   let acceptedBox = previousBox;
+
+  const isFree = (center) => {
+    const box = boxFromCenterSize(center, s);
+    if (ownZoneBox && !boxFitsInside(box, ownZoneBox, 1e-6)) return false;
+    return !hitsAny(box, otherZoneBoxes) && !hitsAny(box, otherEntityBoxes);
+  };
 
   for (let i = 1; i <= steps; i += 1) {
     const f = i / steps;
@@ -82,12 +89,47 @@ export function solveMotionStep({
     const blockedByEntity = hitsAny(candidateBox, otherEntityBoxes);
 
     if ((blockedByZone || blockedByEntity) && !allowPass) {
+      // 우회(detour): 막힌 축을 빼고 다른 축으로만 미끄러져 본다
+      if (detour) {
+        const slides = [
+          [candidate[0], acceptedCenter[1], acceptedCenter[2]],
+          [acceptedCenter[0], acceptedCenter[1], candidate[2]],
+        ];
+        let slid = false;
+        for (const slide of slides) {
+          const clampedSlide = ownZoneBox
+            ? boxCenter(clampBoxInside(boxFromCenterSize(slide, s), ownZoneBox))
+            : slide;
+          if (isFree(clampedSlide)) {
+            acceptedCenter = clampedSlide;
+            acceptedBox = boxFromCenterSize(clampedSlide, s);
+            slid = true;
+            break;
+          }
+        }
+        if (slid) continue;
+      }
+
+      // 반사(reflect): 이번 프레임을 되돌린다. 호출자(모션 엔진)가 시간을 되감아 실제로 되튕긴다.
+      if (policy === "reflect") {
+        return {
+          ok: false,
+          center: acceptedCenter,
+          box: acceptedBox,
+          clamped,
+          blocked: true,
+          bounced: true,
+          reason: blockedByEntity ? "entity" : "zone",
+        };
+      }
+
       return {
         ok: false,
         center: acceptedCenter,
         box: acceptedBox,
         clamped,
         blocked: true,
+        bounced: false,
         reason: blockedByEntity ? "entity" : "zone",
       };
     }
@@ -97,5 +139,5 @@ export function solveMotionStep({
   }
 
   const moved = distance > epsilon;
-  return { ok: true, center: acceptedCenter, box: acceptedBox, clamped, blocked: false, reason: moved ? "moved" : "still" };
+  return { ok: true, center: acceptedCenter, box: acceptedBox, clamped, blocked: false, bounced: false, reason: moved ? "moved" : "still" };
 }
