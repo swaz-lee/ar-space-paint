@@ -29,6 +29,11 @@ export class HudController {
     onSelectBrushStyle,
     onAssetPreset,
     onImageFile,
+    onClaimZone,
+    onRenameCreator,
+    onPlaceRegister,
+    onPlaceDemo,
+    onPlaceWalk,
     onSetEntityTrigger,
     onClearEntityTrigger,
     onSceneShare,
@@ -167,6 +172,7 @@ export class HudController {
     this.btnZoneOpacity = document.getElementById("btn-zone-opacity");
     this.btnZoneLock = document.getElementById("btn-zone-lock");
     this.btnZoneSnap = document.getElementById("btn-zone-snap");
+    this.btnZoneOwner = document.getElementById("btn-zone-owner");
     this.zoneNameInput = document.getElementById("zone-name-input");
     this.zoneSummaryEl = document.getElementById("zone-summary");
     this._lastZoneText = "";
@@ -187,6 +193,14 @@ export class HudController {
         : [];
     this._lastAssetSummary = "";
     this._brushStyle = "solid";
+    this.creatorNameInput = document.getElementById("creator-name-input");
+    this.creatorSummaryEl = document.getElementById("creator-summary");
+    this.btnPlaceRegister = document.getElementById("btn-place-register");
+    this.btnPlaceDemo = document.getElementById("btn-place-demo");
+    this.btnPlaceWalk = document.getElementById("btn-place-walk");
+    this.placeSummaryEl = document.getElementById("place-summary");
+    this._lastCreatorText = "";
+    this._lastPlaceText = "";
     this.entityTextInput = document.getElementById("entity-text-input");
     this.btnTextColor = document.getElementById("btn-text-color");
     this.btnEntityHide = document.getElementById("btn-entity-hide");
@@ -389,6 +403,16 @@ export class HudController {
     this._bind(this.btnZoneOpacity, () => onCycleZoneOpacity && onCycleZoneOpacity());
     this._bind(this.btnZoneLock, () => onToggleZoneLock && onToggleZoneLock());
     this._bind(this.btnZoneSnap, () => onToggleZoneSnap && onToggleZoneSnap());
+    this._bind(this.btnZoneOwner, () => onClaimZone && onClaimZone());
+    if (this.creatorNameInput && typeof this.creatorNameInput.addEventListener === "function") {
+      this.creatorNameInput.addEventListener("change", (event) => {
+        const input = event && event.target ? event.target : this.creatorNameInput;
+        if (onRenameCreator) onRenameCreator(input.value);
+      });
+    }
+    this._bind(this.btnPlaceRegister, () => onPlaceRegister && onPlaceRegister());
+    this._bind(this.btnPlaceDemo, () => onPlaceDemo && onPlaceDemo());
+    this._bind(this.btnPlaceWalk, () => onPlaceWalk && onPlaceWalk());
     if (this.zoneNameInput && typeof this.zoneNameInput.addEventListener === "function") {
       this.zoneNameInput.addEventListener("change", (event) => {
         const input = event && event.target ? event.target : this.zoneNameInput;
@@ -778,6 +802,8 @@ export class HudController {
     bannerText = "",
     stickerGlyph = null,
     assets = null,
+    creator = null,
+    places = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -880,15 +906,20 @@ export class HudController {
     this._setDisabled(this.btnZoneDelete, !running || !hasZoneSelection || zoneLockedForButtons);
     this._setDisabled(this.btnZoneClear, !running || (zoneCount === 0 && entityCount === 0));
 
-    // 구역 회전·스타일 — 선택한 구역이 있을 때만, 잠긴 구역은 잠금 해제만 활성
+    // 구역 회전·스타일 — 선택한 구역이 있을 때만, 잠긴 구역·남의 구역은 보기만 된다(0.21.0)
     const zoneInfo = selectedZone || null;
     const zoneLocked = Boolean(zoneInfo && zoneInfo.locked);
-    this._setDisabled(this.btnZoneRotateLeft, !running || !hasZoneSelection || zoneLocked);
-    this._setDisabled(this.btnZoneRotateRight, !running || !hasZoneSelection || zoneLocked);
-    this._setDisabled(this.btnZoneRotateFine, !running || !hasZoneSelection || zoneLocked);
-    this._setDisabled(this.btnZoneColor, !running || !hasZoneSelection || zoneLocked);
-    this._setDisabled(this.btnZoneOpacity, !running || !hasZoneSelection || zoneLocked);
-    this._setDisabled(this.btnZoneLock, !running || !hasZoneSelection);
+    const zoneForeign = Boolean(zoneInfo && zoneInfo.foreign);
+    const zoneEditable = !zoneLocked && !zoneForeign;
+    this._setDisabled(this.btnZoneRotateLeft, !running || !hasZoneSelection || !zoneEditable);
+    this._setDisabled(this.btnZoneRotateRight, !running || !hasZoneSelection || !zoneEditable);
+    this._setDisabled(this.btnZoneRotateFine, !running || !hasZoneSelection || !zoneEditable);
+    this._setDisabled(this.btnZoneColor, !running || !hasZoneSelection || !zoneEditable);
+    this._setDisabled(this.btnZoneOpacity, !running || !hasZoneSelection || !zoneEditable);
+    this._setDisabled(this.btnZoneLock, !running || !hasZoneSelection || zoneForeign);
+    this._setDisabled(this.btnZoneOwner, !running || !hasZoneSelection || zoneForeign);
+    this._setActive(this.btnZoneOwner, Boolean(zoneInfo && zoneInfo.owner && !zoneInfo.foreign));
+    if (this.btnZoneOwner) this.btnZoneOwner.textContent = zoneInfo && zoneInfo.owner && !zoneInfo.foreign ? "공용으로" : "내 구역";
     this._setDisabled(this.btnZoneSnap, !running || zoneCount === 0);
     this._setActive(this.btnZoneSnap, Boolean(isZoneSnap));
     this._setActive(this.btnZoneLock, zoneLocked);
@@ -898,10 +929,11 @@ export class HudController {
       if (!focused && this.zoneNameInput.value !== zoneInfo.label) this.zoneNameInput.value = zoneInfo.label;
     }
     if (this.zoneSummaryEl) {
+      const ownerLabel = zoneInfo && zoneInfo.owner ? ` · ${zoneInfo.foreign ? "🔒 " : "👤 "}${zoneInfo.owner}` : "";
       const text = zoneInfo
-        ? `${zoneInfo.label} · ${zoneInfo.rotationDeg}° · ${Math.round((zoneInfo.opacity || 1) * 100)}%${zoneInfo.locked ? " · 잠김" : ""}${
-            isZoneSnap && snapFaceLabel ? ` · ${snapFaceLabel}` : ""
-          }`
+        ? `${zoneInfo.label}${ownerLabel} · ${zoneInfo.rotationDeg}° · ${Math.round((zoneInfo.opacity || 1) * 100)}%${zoneInfo.locked ? " · 잠김" : ""}${
+            zoneForeign ? " · 다른 작성자(읽기 전용)" : ""
+          }${isZoneSnap && snapFaceLabel ? ` · ${snapFaceLabel}` : ""}`
         : zoneCount > 0
           ? `구역 ${zoneCount}개 — 탭해서 선택하면 회전·색·투명도·잠금을 바꿀 수 있습니다`
           : "구역을 먼저 추가하세요";
@@ -1067,6 +1099,31 @@ export class HudController {
       if (text !== this._lastShareText) {
         this.shareStatusEl.textContent = text;
         this._lastShareText = text;
+      }
+    }
+
+    // 작성자·장소 레이어 (0.21.0)
+    if (creator) {
+      if (this.creatorNameInput) {
+        const focused = typeof document !== "undefined" && document.activeElement === this.creatorNameInput;
+        if (!focused && this.creatorNameInput.value !== creator.name) this.creatorNameInput.value = creator.name;
+      }
+      if (this.creatorSummaryEl) {
+        const text = `작성자 “${creator.name}” — 다른 이름의 구역은 잠겨 읽기만 됩니다`;
+        if (text !== this._lastCreatorText) {
+          this.creatorSummaryEl.textContent = text;
+          this._lastCreatorText = text;
+        }
+      }
+    }
+    this._setDisabled(this.btnPlaceRegister, false);
+    this._setDisabled(this.btnPlaceWalk, false);
+    this._setDisabled(this.btnPlaceDemo, false);
+    if (this.placeSummaryEl && places) {
+      const text = places.summary || "장소 0곳";
+      if (text !== this._lastPlaceText) {
+        this.placeSummaryEl.textContent = text;
+        this._lastPlaceText = text;
       }
     }
 

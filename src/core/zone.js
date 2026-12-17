@@ -55,6 +55,7 @@ export class ZoneManager {
       color: z.color || defaultColor(),
       opacity: Number.isFinite(z.opacity) ? z.opacity : 1,
       locked: Boolean(z.locked),
+      owner: typeof z.owner === "string" ? z.owner : "",
     }));
   }
 
@@ -108,7 +109,7 @@ export class ZoneManager {
    * 구역 생성. 회전 구역끼리 겹치면 allowPush일 때 가장 얇은 축으로 밀어 자리를 찾고,
    * 그래도 안 되면 blockedBy(겹친 구역 id)와 함께 실패를 돌려준다.
    */
-  add({ center, size = this.config.defaultSize, label = null, allowPush = true, rotationY = 0, color = null, opacity = 1 } = {}) {
+  add({ center, size = this.config.defaultSize, label = null, allowPush = true, rotationY = 0, color = null, opacity = 1, owner = "" } = {}) {
     const safeSize = clampSize(size, this.config);
     const candidate = zoneToObb({ center, size: safeSize, rotationY });
     const obstacles = this.obbs();
@@ -126,6 +127,7 @@ export class ZoneManager {
           color: color || defaultColor(),
           opacity: Number.isFinite(opacity) ? Math.min(1, Math.max(0.15, opacity)) : 1,
           locked: false,
+          owner: typeof owner === "string" ? owner.slice(0, 16) : "",
         };
         this.zones.push(zone);
         this.selectedId = zone.id;
@@ -239,6 +241,14 @@ export class ZoneManager {
     return zone.opacity;
   }
 
+  /** 구역 소유자(작성자 태그) 설정 — 빈 문자열이면 공용. 다중 제작자 질서(0.21.0) */
+  setOwner(id, owner) {
+    const zone = this.get(id);
+    if (!zone) return null;
+    zone.owner = typeof owner === "string" ? owner.trim().slice(0, 16) : "";
+    return zone.owner;
+  }
+
   setLocked(id, locked) {
     const zone = this.get(id);
     if (!zone) return null;
@@ -278,6 +288,7 @@ export class ZoneManager {
       color: typeof z.color === "string" && /^#[0-9a-fA-F]{6}$/.test(z.color) ? z.color.toLowerCase() : defaultColor(),
       opacity: Number.isFinite(z.opacity) ? Math.min(1, Math.max(0.15, z.opacity)) : 1,
       locked: Boolean(z.locked),
+      owner: typeof z.owner === "string" ? z.owner.slice(0, 16) : "",
     }));
     this.selectedId = null;
     let maxSeq = 0;

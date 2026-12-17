@@ -44,6 +44,7 @@ import { InteractionManager, describeTriggers } from "./interaction.js";
 import { GazeTracker } from "./gaze.js";
 import { normalizeAsset, normalizeAssets, upsertAsset, findAsset, nextAssetId, describeAssets } from "./assets.js";
 import { presetAsset } from "./asset-presets.js";
+import { normalizePlaces, upsertPlace, removePlace, findMatchingPlace, offsetLatLon, nextPlaceId, describePlaces } from "./places.js";
 import { encodeShareCode, decodeShareCode, buildShareUrl, parseShareHash } from "./share.js";
 import {
   createWaypointPath,
@@ -208,6 +209,15 @@ export class XRSessionController {
 
     // 장면(Scene) 저장·불러오기 상태 (0.7.0)
     this.storage = this._resolveStorage();
+    // 다중 제작자 질서·현실 공간 레이어 (0.21.0)
+    this.places = [];
+    this.activePlaceId = null;
+    this.creatorName = PLACE_CONFIG.defaultCreatorName;
+    this._creatorNameTouched = false;
+    this._placeSwitchAt = 0;
+    this._simReference = null;
+    this.stageTheme = STAGE_CONFIG.defaultTheme;
+    this._loadPlaces();
     this._projectId = null;
     this._revision = 0;
     this._lastSavedAt = null;
@@ -379,6 +389,14 @@ export class XRSessionController {
         selectedPreset: this.selectedAssetPreset,
         selectedImageId: selectedEntity ? selectedEntity.imageId || null : null,
       },
+      creator: { name: this.creatorName },
+      places: {
+        count: this.places.length,
+        activeId: this.activePlaceId,
+        summary: describePlaces(this.places, this.activePlaceId),
+        list: this.places.map((place) => ({ id: place.id, name: place.name, radiusMeters: place.radiusMeters, active: place.id === this.activePlaceId })),
+      },
+      theme: this.stageTheme,
       selectedEntityText: selectedEntity && selectedEntity.text ? { ...selectedEntity.text } : null,
       bannerText: this.bannerText,
       stickerGlyph: this.stickerGlyph,
@@ -419,6 +437,7 @@ export class XRSessionController {
         color: zone.color,
         rotationDeg: Math.round(((zone.rotationY || 0) * 180) / Math.PI),
         locked: Boolean(zone.locked),
+        owner: typeof zone.owner === "string" ? zone.owner : "",
         selected: zone.id === this.zoneManager.selectedId,
       })),
       entities: this.entityManager.list().map((entity) => ({
@@ -447,6 +466,8 @@ export class XRSessionController {
       color: zone.color,
       opacity: zone.opacity,
       locked: Boolean(zone.locked),
+      owner: typeof zone.owner === "string" ? zone.owner : "",
+      foreign: Boolean(zone.owner && zone.owner !== this.creatorName),
       size: [zone.size[0], zone.size[1], zone.size[2]],
     };
   }
@@ -1328,6 +1349,7 @@ export class XRSessionController {
       this._status("먼저 반응을 붙일 개체를 탭해서 선택해 주세요.");
       return null;
     }
+    if (!this._ensureEntityEditable(entity)) return null;
     const triggerInput = {
       kind,
       action,
@@ -1671,6 +1693,235 @@ export class XRSessionController {
     this._status(`연쇄 규칙 ${count}개를 지웠습니다.`);
     this._emitState();
     return true;
+  }
+
+  // ===================== 다중 제작자 질서 (0.21.0) =====================
+
+  _isForeignZone(zone) {
+    return Boolean(zone && zone.owner && zone.owner !== this.creatorName);
+  }
+
+  /** 다른 작성자의 구역 안 개체는 읽기만 된다 — 편집 앞에서 확인한다 */
+  _ensureEntityEditable(entity) {
+    if (!entity) return false;
+    const zone = entity.zoneId ? this.zoneManager.get(entity.zoneId) : null;
+    if (this._isForeignZone(zone)) {
+      const label = entity.text && entity.text.content ? entity.text.content : ENTITY_CONFIG.labels[entity.kind] || "개체";
+      this._status(`“${label}”은(는) ${zone.owner} 님의 구역 “${zone.label}” 안에 있습니다 — 이 이름으로는 고칠 수 없습니다.`);
+      return false;
+    }
+    return true;
+  }
+
+  /** 작성자 이름 — 이 이름과 다른 소유자의 구역·개체는 잠긴다 */
+  setCreatorName(name) {
+    const text = String(name || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, PLACE_CONFIG.creatorNameMaxLength);
+    if (!text) {
+      this._status("작성자 이름을 한 글자 이상 입력해 주세요.");
+      return null;
+    }
+    this.creatorName = text;
+    this._creatorNameTouched = true;
+    this._syncObjects();
+    this._touchScene();
+    this._status(`작성자 이름을 “${text}”(으)로 바꿨습니다 — 다른 이름의 구역은 잠기고, 내 구역만 고칠 수 있습니다.`);
+    this._emitState();
+    return text;
+  }
+
+  /** 선택 구역을 내 구역으로 표시/해제 — 남의 구역은 뺏을 수 없다 */
+  claimSelectedZone() {
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (!zone) {
+      this._status("먼저 소유자를 정할 구역을 탭해서 선택해 주세요.");
+      return null;
+    }
+    if (zone.owner === this.creatorName) {
+      const owner = this.zoneManager.setOwner(zone.id, "");
+      this._recordHistory("구역 소유 해제");
+      this._syncObjects();
+      this._touchScene();
+      this._status(`“${zone.label}”을(를) 공용 구역으로 풀었습니다 — 누구나 고칠 수 있습니다.`);
+      this._emitState();
+      return owner;
+    }
+    if (zone.owner) {
+      this._status(`“${zone.label}”은(는) 이미 ${zone.owner} 님의 구역입니다 — 그 이름으로는 뺏을 수 없습니다.`);
+      return null;
+    }
+    const owner = this.zoneManager.setOwner(zone.id, this.creatorName);
+    this._recordHistory("구역 소유 표시");
+    this._syncObjects();
+    this._touchScene();
+    this._status(`“${zone.label}”을(를) ${this.creatorName} 구역으로 표시했습니다 — 다른 작성자 이름으로는 고칠 수 없습니다.`);
+    this._emitState();
+    return owner;
+  }
+
+  // ===================== 현실 공간 레이어 — 장소(GPS)별 장면 (0.21.0) =====================
+
+  _loadPlaces() {
+    if (!this.storage) return;
+    try {
+      const raw = this.storage.getItem(PLACE_CONFIG.storageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.places) ? parsed.places : [];
+      this.places = normalizePlaces(list);
+    } catch (_) {
+      this.places = [];
+    }
+  }
+
+  _savePlaces() {
+    if (!this.storage) return false;
+    try {
+      this.storage.setItem(PLACE_CONFIG.storageKey, JSON.stringify({ version: 1, places: this.places }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  _demoBasePosition() {
+    const snapshot = this.geoManager.snapshot();
+    if (Number.isFinite(snapshot.latitude) && Number.isFinite(snapshot.longitude)) {
+      return { lat: snapshot.latitude, lon: snapshot.longitude };
+    }
+    return { lat: 37.55, lon: 127.1948 };
+  }
+
+  /** 지금 장면을 현재 GPS 위치(없으면 시뮬레이션 기준)의 장소로 등록한다 */
+  registerCurrentPlace(name = null) {
+    const snapshot = this.geoManager.snapshot();
+    const hasFix = Number.isFinite(snapshot.latitude) && Number.isFinite(snapshot.longitude);
+    const base = hasFix ? { lat: snapshot.latitude, lon: snapshot.longitude } : this._demoBasePosition();
+    const active = this.places.find((place) => place.id === this.activePlaceId) || null;
+    const id = active ? active.id : nextPlaceId(this.places, "place");
+    const label = (typeof name === "string" && name.trim() ? name.trim() : active ? active.name : `장소 ${this.places.length + 1}`).slice(0, PLACE_CONFIG.nameMaxLength);
+    const place = {
+      id,
+      name: label,
+      lat: active ? active.lat : base.lat,
+      lon: active ? active.lon : base.lon,
+      radiusMeters: active ? active.radiusMeters : PLACE_CONFIG.defaultRadiusMeters,
+      scene: this._buildSceneData({ bumpRevision: false }),
+      updatedAt: new Date().toISOString(),
+    };
+    this.places = upsertPlace(this.places, place);
+    this.activePlaceId = place.id;
+    this._savePlaces();
+    this._status(
+      `“${label}” 장소로 등록했습니다 — 반경 ${Math.round(place.radiusMeters)}m 안에서 앱을 열면 이 장면이 자동으로 열립니다.${
+        hasFix ? "" : " (GPS 위치가 없어 시뮬레이션 기준 좌표에 묶었습니다)"
+      }`
+    );
+    this._emitState();
+    return place;
+  }
+
+  /** 데모 장소 3곳(팝업스토어·갤러리·안전구역)을 현재 위치 주변에 만든다 */
+  loadDemoPlaces() {
+    const base = this._demoBasePosition();
+    const specs = [
+      { id: "place_demo_popup", name: "팝업스토어 광장", template: "popup", north: 0 },
+      { id: "place_demo_gallery", name: "갤러리 동선", template: "gallery", north: PLACE_CONFIG.demoSpacingMeters },
+      { id: "place_demo_safety", name: "공사 안전구역", template: "safety", north: PLACE_CONFIG.demoSpacingMeters * 2 },
+    ];
+    for (const spec of specs) {
+      const scene = buildTemplateScene(spec.template, { projectId: `proj_place_${spec.template}`, revision: 1 });
+      if (!scene) continue;
+      const coord = offsetLatLon(base.lat, base.lon, 0, spec.north);
+      this.places = upsertPlace(this.places, {
+        id: spec.id,
+        name: spec.name,
+        lat: coord.lat,
+        lon: coord.lon,
+        radiusMeters: Math.max(PLACE_CONFIG.minRadiusMeters, Math.min(PLACE_CONFIG.defaultRadiusMeters, PLACE_CONFIG.demoSpacingMeters / 2 - 2)),
+        scene,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    this._savePlaces();
+    this._status(`데모 장소 ${specs.length}곳을 만들었습니다 — [장소 이동]을 누르면 GPS 가 다음 장소로 옮겨 가며 장면이 자동 전환됩니다.`);
+    this._emitState();
+    return this.places;
+  }
+
+  removePlaceById(id) {
+    const before = this.places.length;
+    this.places = removePlace(this.places, id);
+    if (this.activePlaceId === id) this.activePlaceId = null;
+    this._savePlaces();
+    this._status(`장소를 지웠습니다(${before - this.places.length}곳).`);
+    this._emitState();
+    return before - this.places.length;
+  }
+
+  /** GPS 를 다음 장소로 옮기는 시뮬레이션 — 등록된 장소가 없으면 데모 3곳을 먼저 만든다 */
+  simulatePlaceWalk() {
+    if (this.places.length === 0) this.loadDemoPlaces();
+    if (this.places.length === 0) return null;
+    const currentIndex = this.places.findIndex((place) => place.id === this.activePlaceId);
+    const nextIndex = (currentIndex + 1) % this.places.length;
+    const target = this.places[nextIndex];
+    this._simReference = { lat: target.lat, lon: target.lon, alt: 40 };
+    this._simTime = 0;
+    this.geoManager.startSimulation({ reference: this._simReference, timeSeconds: 0 });
+    const snapshot = this.geoManager.snapshot();
+    const switched = this._updatePlaceMatch({ lat: snapshot.latitude, lon: snapshot.longitude }, { force: true });
+    if (!switched) this._status(`장소 이동(시뮬) — ${target.name} (${nextIndex + 1}/${this.places.length})`);
+    this._emitState();
+    return switched || { place: target, switched: false };
+  }
+
+  /** 지금 좌표가 어떤 장소 반경 안인지 보고, 다르면 그 장소의 장면으로 전환한다 */
+  _updatePlaceMatch(position, { force = false } = {}) {
+    if (!PLACE_CONFIG.autoSwitch || this.places.length === 0) return null;
+    if (!position || !Number.isFinite(position.lat) || !Number.isFinite(position.lon)) return null;
+    const match = findMatchingPlace(this.places, position, {
+      activePlaceId: this.activePlaceId,
+      hysteresisMeters: PLACE_CONFIG.hysteresisMeters,
+    });
+    if (!match || !match.place || match.place.id === this.activePlaceId) return null;
+    const now = Date.now();
+    if (!force && now - this._placeSwitchAt < PLACE_CONFIG.switchCooldownMs) return null;
+    return this._switchToPlace(match.place, { now });
+  }
+
+  _switchToPlace(place, { now = Date.now() } = {}) {
+    if (!place) return null;
+    if (this._applyingScene) return null;
+    // 지금 장소의 편집 내용을 저장해 두고 떠난다
+    if (this.activePlaceId && this.activePlaceId !== place.id) {
+      const previous = this.places.find((item) => item.id === this.activePlaceId);
+      if (previous) {
+        this.places = upsertPlace(this.places, {
+          ...previous,
+          scene: this._buildSceneData({ bumpRevision: false }),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+    let loaded = true;
+    if (place.scene) {
+      const imported = importSceneData(place.scene);
+      if (imported.ok) {
+        this._applyScene(imported.scene, { origin: imported.scene.anchor.localOrigin, preserveGeo: true });
+      } else {
+        loaded = false;
+      }
+    }
+    if (!loaded) {
+      this._status(`장소 “${place.name}”의 장면을 열지 못했습니다 — 장면 데이터를 다시 확인해 주세요.`);
+      return null;
+    }
+    this.activePlaceId = place.id;
+    this._placeSwitchAt = now;
+    this._savePlaces();
+    this._status(`장소 자동 전환 — ${place.name} (${this.places.findIndex((p) => p.id === place.id) + 1}/${this.places.length}) · 이 장소의 구역·개체·연쇄가 열렸습니다.`);
+    this._emitState();
+    return { place, switched: true };
   }
 
   // ===================== 장면 공유 링크 (0.11.0) =====================
@@ -2069,7 +2320,7 @@ export class XRSessionController {
       strokes: this.strokeManager.exportStrokes(),
       chains: this.chains,
       assets: this.assets,
-      settings: { gridSnap: this.gridSnap, template: this.sceneTemplate || null },
+      settings: { gridSnap: this.gridSnap, template: this.sceneTemplate || null, theme: this.stageTheme, creatorName: this.creatorName },
       projectId: this._projectId,
       revision,
       savedAt: new Date().toISOString(),
@@ -2217,7 +2468,7 @@ export class XRSessionController {
   }
 
   /** 검증된 v2 장면을 런타임(구역·개체·선·기준점)으로 펼쳐 통째로 교체한다 */
-  _applyScene(scene, { origin = null } = {}) {
+  _applyScene(scene, { origin = null, preserveGeo = false } = {}) {
     this._applyingScene = true;
     try {
       this._finishCurrentStrokeAndUnlock();
@@ -2238,16 +2489,25 @@ export class XRSessionController {
       this.chainEngine.pruneTo(this.chains);
       this.gridSnap = Boolean(materialized.settings && materialized.settings.gridSnap);
       this.sceneTemplate = materialized.settings && materialized.settings.template ? materialized.settings.template : null;
+      this.stageTheme = STAGE_CONFIG.themes.some((t) => t.id === (materialized.settings && materialized.settings.theme))
+        ? materialized.settings.theme
+        : STAGE_CONFIG.defaultTheme;
+      if (!this._creatorNameTouched && materialized.settings && materialized.settings.creatorName) {
+        this.creatorName = materialized.settings.creatorName;
+      }
       this.strokeManager.restoreStrokes(materialized.strokes);
 
-      this.geoManager.clearRestored();
-      this.geoManager.restoreHint({
-        reference: materialized.geo.reference,
-        manualOffset: materialized.geo.manualOffset,
-      });
-      this.sceneManager.setContentOffset(this.geoManager.effectiveOffset());
-      this.sceneManager.setGeoAnchor({ visible: false });
-      this._lastGeoStatus = null;
+      // 장소 자동 전환(0.21.0)일 때는 지금 GPS fix·시뮬레이션을 그대로 둔다(장면을 바꿨다고 위치가 꺼지면 안 된다)
+      if (!preserveGeo) {
+        this.geoManager.clearRestored();
+        this.geoManager.restoreHint({
+          reference: materialized.geo.reference,
+          manualOffset: materialized.geo.manualOffset,
+        });
+        this.sceneManager.setContentOffset(this.geoManager.effectiveOffset());
+        this.sceneManager.setGeoAnchor({ visible: false });
+        this._lastGeoStatus = null;
+      }
 
       this._warningZoneIds = [];
       this._warningEntityIds = [];
@@ -2493,6 +2753,7 @@ export class XRSessionController {
       size,
       allowPush: true,
       color: palette[this.zoneManager.count() % palette.length],
+      owner: this.creatorName,
     });
 
     if (!result.ok) {
@@ -2523,6 +2784,10 @@ export class XRSessionController {
     const zone = this.zoneManager.get(this.zoneManager.selectedId);
     if (!zone) {
       this._status("먼저 구역을 탭해서 선택해 주세요.");
+      return null;
+    }
+    if (this._isForeignZone(zone)) {
+      this._status(`“${zone.label}”은(는) ${zone.owner} 님이 만든 구역입니다 — 이 이름으로는 고칠 수 없습니다(구역 목록 표시만).`);
       return null;
     }
     if (zone.locked) {
@@ -2662,6 +2927,10 @@ export class XRSessionController {
       this._status("먼저 구역을 탭해서 선택해 주세요.");
       return false;
     }
+    if (this._isForeignZone(zone)) {
+      this._status(`“${zone.label}”은(는) ${zone.owner} 님이 만든 구역입니다 — 삭제할 수 없습니다.`);
+      return false;
+    }
     if (zone.locked) {
       this._status("잠긴 구역은 삭제할 수 없습니다 — [잠금]을 먼저 풀어 주세요.");
       return false;
@@ -2681,6 +2950,21 @@ export class XRSessionController {
   }
 
   clearZones() {
+    // 다른 작성자의 구역은 남긴다(0.21.0) — 내 구역·공용 구역만 지운다
+    const foreignZones = this.zoneManager.list().filter((zone) => this._isForeignZone(zone));
+    if (foreignZones.length > 0) {
+      const foreignIds = new Set(foreignZones.map((zone) => zone.id));
+      const keepZones = foreignZones.map((zone) => ({ ...zone }));
+      const keepEntities = this.entityManager.list().filter((entity) => entity.zoneId && foreignIds.has(entity.zoneId));
+      this.zoneManager.restore(keepZones);
+      this.entityManager.restore(keepEntities);
+      this._recordHistory("구역 전체 삭제(남의 구역 유지)");
+      this._syncObjects();
+      this._touchScene();
+      this._status(`${foreignZones.length}곳은 다른 작성자의 구역이라 남기고, 내 구역만 지웠습니다.`);
+      this._emitState();
+      return;
+    }
     this.zoneManager.removeAll();
     this.entityManager.removeAll();
     this._warningZoneIds = [];
@@ -2803,6 +3087,7 @@ export class XRSessionController {
     if (!asset) return null;
     const selected = this.entityManager.get(this.entityManager.selectedId);
     if (selected && selected.kind === ENTITY_CONFIG.KINDS.IMAGE) {
+      if (!this._ensureEntityEditable(selected)) return { ok: false, reason: "foreignZone" };
       this.entityManager.setImage(selected.id, asset.id);
       this._recordHistory("포스터 변경");
       this._syncObjects();
@@ -2901,6 +3186,7 @@ export class XRSessionController {
       this._status("먼저 문구를 바꿀 배너나 스티커를 탭해 선택해 주세요.");
       return null;
     }
+    if (!this._ensureEntityEditable(entity)) return null;
     if (entity.kind !== ENTITY_CONFIG.KINDS.BANNER && entity.kind !== ENTITY_CONFIG.KINDS.STICKER) {
       this.bannerText = String(text || "").slice(0, TEXT_CONFIG.maxLength) || this.bannerText;
       this._status("배너·스티커를 골라야 문구를 바꿀 수 있습니다 — 지금 입력한 문구는 다음 배너에 쓰입니다.");
@@ -2928,6 +3214,7 @@ export class XRSessionController {
       this._status("먼저 문구가 있는 배너·스티커를 탭해 선택해 주세요.");
       return null;
     }
+    if (!this._ensureEntityEditable(entity)) return null;
     const next = cycleTextColor(entity.text.color);
     entity.text = { ...entity.text, color: next };
     this._recordHistory("문구 색");
@@ -2959,6 +3246,7 @@ export class XRSessionController {
   toggleSelectedEntityHidden() {
     const entity = this.entityManager.get(this.entityManager.selectedId);
     if (!entity) return null;
+    if (!this._ensureEntityEditable(entity)) return null;
     const hidden = this.entityManager.toggleHidden(entity.id);
     this._recordHistory(hidden ? "개체 숨김" : "개체 보이기");
     this._syncObjects();
@@ -3042,6 +3330,7 @@ export class XRSessionController {
       this._status("먼저 복제할 개체를 탭해서 선택해 주세요.");
       return null;
     }
+    if (!this._ensureEntityEditable(entity)) return null;
     const zone = entity.zoneId ? this.zoneManager.get(entity.zoneId) : null;
     const step = Math.max(GRID_CONFIG.stepMeters, Number(offset) || 0.3);
     const attempts = [
@@ -3177,6 +3466,7 @@ export class XRSessionController {
       this._status("먼저 개체를 탭해서 선택해 주세요.");
       return { ok: false, reason: "noSelection" };
     }
+    if (!this._ensureEntityEditable(entity)) return { ok: false, reason: "foreignZone" };
 
     const result = this.entityManager.scale(entity.id, factor, {
       container: this._zoneContainerFor(entity),
@@ -3210,6 +3500,7 @@ export class XRSessionController {
       this._status("먼저 개체를 탭해서 선택해 주세요.");
       return false;
     }
+    if (!this._ensureEntityEditable(entity)) return false;
     const removed = this.entityManager.remove(entity.id);
     if (removed) this._recordHistory("개체 삭제");
     this._syncObjects();
@@ -3483,6 +3774,7 @@ export class XRSessionController {
       this._status("시뮬레이션을 껐습니다.");
       this._touchScene();
     } else {
+      this._simReference = null;
       this.geoManager.startSimulation({ timeSeconds: 0 });
       this._simTime = 0;
       const point = this._surfacePoint(this._pointerNdc);
@@ -3577,7 +3869,13 @@ export class XRSessionController {
     // 시뮬레이션일 때는 가상 fix 를 조금씩 흘러가게 해서 보정 루프를 실제로 돌린다
     if (manager.simulated) {
       this._simTime = (this._simTime || 0) + step;
-      manager.startSimulation({ timeSeconds: this._simTime });
+      manager.startSimulation({ timeSeconds: this._simTime, ...(this._simReference ? { reference: this._simReference } : {}) });
+    }
+
+    // 현실 공간 레이어(0.21.0) — 지금 GPS 좌표가 어떤 장소 반경 안이면 그 장소의 장면으로 자동 전환한다
+    const latest = manager.snapshot();
+    if (Number.isFinite(latest.latitude) && Number.isFinite(latest.longitude)) {
+      this._updatePlaceMatch({ lat: latest.latitude, lon: latest.longitude });
     }
 
     if (!reference || !snapshot.latitude) {
@@ -3889,6 +4187,10 @@ export class XRSessionController {
   _dragEntityToPointer(pointer) {
     const entity = this.entityManager.get(this._draggingEntityId);
     if (!entity) {
+      this._draggingEntityId = null;
+      return;
+    }
+    if (!this._ensureEntityEditable(entity)) {
       this._draggingEntityId = null;
       return;
     }

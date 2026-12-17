@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.20.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.21.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -523,7 +523,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.20.0 · schema 5</span>
+            <span id="version-label" class="badge">v0.21.0 · schema 5</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -608,6 +608,7 @@
               <button id="btn-zone-color" class="chip-btn" type="button">색</button>
               <button id="btn-zone-opacity" class="chip-btn" type="button">투명도</button>
               <button id="btn-zone-lock" class="chip-btn" type="button">잠금</button>
+              <button id="btn-zone-owner" class="chip-btn" type="button">내 구역</button>
             </div>
             <div class="chip-group" role="group" aria-label="구역 면 그리기">
               <button id="btn-zone-snap" class="chip-btn" type="button">면에 그리기</button>
@@ -736,6 +737,14 @@
             <div class="chip-group" role="group" aria-label="격자">
               <button id="btn-grid-snap" class="chip-btn" type="button">격자 10cm</button>
             </div>
+            <div class="chip-group" role="group" aria-label="현실 공간 레이어">
+              <button id="btn-place-register" class="chip-btn" type="button">이 장소 등록</button>
+              <button id="btn-place-demo" class="chip-btn" type="button">장소 데모</button>
+              <button id="btn-place-walk" class="chip-btn" type="button">장소 이동</button>
+            </div>
+            <input id="creator-name-input" class="text-input" type="text" maxlength="16" placeholder="작성자 이름 (예: 승주)" />
+            <div id="creator-summary" class="hud-note">작성자 “나” — 다른 이름의 구역은 잠겨 읽기만 됩니다</div>
+            <div id="place-summary" class="hud-note">장소 0곳 — [이 장소 등록]으로 현재 장면을 장소에 묶거나 [장소 데모]로 체험해 보세요</div>
             <div id="outliner" class="outliner" aria-label="장면 목록"></div>
             <div class="chip-group" role="group" aria-label="장면 저장">
               <button id="btn-scene-save" class="chip-btn" type="button">지금 저장</button>
@@ -838,6 +847,21 @@
         },
         onImageFile: (file) => {
           if (controller) controller.importImageFile(file);
+        },
+        onClaimZone: () => {
+          if (controller) controller.claimSelectedZone();
+        },
+        onRenameCreator: (name) => {
+          if (controller) controller.setCreatorName(name);
+        },
+        onPlaceRegister: () => {
+          if (controller) controller.registerCurrentPlace();
+        },
+        onPlaceDemo: () => {
+          if (controller) controller.loadDemoPlaces();
+        },
+        onPlaceWalk: () => {
+          if (controller) controller.simulatePlaceWalk();
         },
         onSetEntityTrigger: (kind) => {
           if (controller) controller.setSelectedEntityTrigger(kind);
