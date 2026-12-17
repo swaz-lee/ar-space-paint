@@ -50,6 +50,7 @@ import { boxFromCenterSize, shrinkBox } from "./collision.js";
 import { zoneToObb, obbAabb, normalizeAngle } from "./obb.js";
 import { intersectZones, shouldSplitSnapStroke, zoneFaces } from "./surface-snap.js";
 import { ChainEngine, describeChains } from "./chain.js";
+import { normalizeTextSpec, cycleTextColor } from "./text-spec.js";
 import {
   exportSceneData,
   importSceneData,
@@ -100,6 +101,8 @@ export class XRSessionController {
     this.history = new HistoryManager(HISTORY_CONFIG);
     this.brush = { color: BRUSH_CONFIG.defaultColor, widthMeters: null };
     this.eraser = false;
+    this.bannerText = "WELCOME";
+    this.stickerGlyph = TEXT_CONFIG.glyphs[0];
 
     // 개체 반응(0.10.0) — 근접/탭 트리거 상태기계와 강조 표시
     this.interactionManager = new InteractionManager(TRIGGER_CONFIG);
@@ -308,6 +311,9 @@ export class XRSessionController {
       snapFaceLabel: this._snapHit ? this._snapHit.label || null : null,
       zoneSnapMode: this.drawMode === DRAW_MODES.ZONE_SNAP,
       chains: { count: this.chains.length, summary: describeChains(this.chains) },
+      selectedEntityText: selectedEntity && selectedEntity.text ? { ...selectedEntity.text } : null,
+      bannerText: this.bannerText,
+      stickerGlyph: this.stickerGlyph,
     };
   }
 
@@ -2040,8 +2046,17 @@ export class XRSessionController {
     this._emitState();
   }
 
-  placeEntity(kind = ENTITY_CONFIG.KINDS.CUBE) {
+  placeEntity(kind = ENTITY_CONFIG.KINDS.CUBE, { text = null } = {}) {
     if (!this.isRunning) return { ok: false, reason: "idle" };
+
+    const isBanner = kind === ENTITY_CONFIG.KINDS.BANNER;
+    const isSticker = kind === ENTITY_CONFIG.KINDS.STICKER;
+    const rawText = text !== null ? text : isBanner ? this.bannerText : isSticker ? this.stickerGlyph : null;
+    const textSpec = isBanner || isSticker ? normalizeTextSpec(rawText, kind) : null;
+    if ((isBanner || isSticker) && !textSpec) {
+      this._status(isBanner ? "배너에 넣을 문구를 먼저 입력해 주세요." : "스티커 글자를 골라 주세요.");
+      return { ok: false, reason: "noText" };
+    }
 
     const point = this._surfacePoint(this._pointerNdc);
     if (!point) return { ok: false, reason: "noPoint" };
@@ -2071,6 +2086,7 @@ export class XRSessionController {
       zoneId: zone ? zone.id : null,
       container,
       extraObstacles,
+      text: textSpec,
     });
 
     if (!result.ok) {
@@ -2089,10 +2105,86 @@ export class XRSessionController {
     this._syncObjects();
     this._touchScene();
     this._status(
-      `${ENTITY_CONFIG.labels[kind] || "개체"} 배치 — 탭해서 선택하면 크기·이동을 지정할 수 있습니다.`
+      textSpec
+        ? `${isBanner ? "배너" : "스티커"} “${textSpec.content}” 배치 — 탭해서 선택하면 문구·색을 바꿀 수 있습니다.`
+        : `${ENTITY_CONFIG.labels[kind] || "개체"} 배치 — 탭해서 선택하면 크기·이동을 지정할 수 있습니다.`
     );
     this._emitState();
     return result;
+  }
+
+  /** 선택한 배너·스티커의 문구 바꾸기 (0.14.0) */
+  setSelectedEntityText(text) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._status("먼저 문구를 바꿀 배너나 스티커를 탭해 선택해 주세요.");
+      return null;
+    }
+    if (entity.kind !== ENTITY_CONFIG.KINDS.BANNER && entity.kind !== ENTITY_CONFIG.KINDS.STICKER) {
+      this.bannerText = String(text || "").slice(0, TEXT_CONFIG.maxLength) || this.bannerText;
+      this._status("배너·스티커를 골라야 문구를 바꿀 수 있습니다 — 지금 입력한 문구는 다음 배너에 쓰입니다.");
+      return null;
+    }
+    const spec = this.entityManager.setText(entity.id, text);
+    if (!spec) {
+      this._status("문구를 비울 수 없습니다 — 한 글자 이상 입력해 주세요.");
+      return null;
+    }
+    if (entity.kind === ENTITY_CONFIG.KINDS.BANNER) this.bannerText = spec.content;
+    else this.stickerGlyph = spec.content;
+    this._recordHistory("문구 변경");
+    this._syncObjects();
+    this._touchScene();
+    this._status(`문구를 “${spec.content}”(으)로 바꿨습니다.`);
+    this._emitState();
+    return spec;
+  }
+
+  /** 선택한 배너·스티커의 글자 색 순환 */
+  cycleSelectedEntityTextColor() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity || !entity.text) {
+      this._status("먼저 문구가 있는 배너·스티커를 탭해 선택해 주세요.");
+      return null;
+    }
+    const next = cycleTextColor(entity.text.color);
+    entity.text = { ...entity.text, color: next };
+    this._recordHistory("문구 색");
+    this._syncObjects();
+    this._touchScene();
+    this._status(`글자 색을 ${next} 로 바꿨습니다.`);
+    this._emitState();
+    return next;
+  }
+
+  /** 스티커 글자 고르기 — 누르면 그 글자로 스티커를 바로 놓는다 */
+  placeSticker(glyph) {
+    const normalized = normalizeTextSpec(glyph, ENTITY_CONFIG.KINDS.STICKER);
+    if (!normalized) return { ok: false, reason: "invalidGlyph" };
+    this.stickerGlyph = normalized.content;
+    return this.placeEntity(ENTITY_CONFIG.KINDS.STICKER, { text: normalized.content });
+  }
+
+  /** 다음 배너에 쓸 문구 기억(HUD 입력) */
+  setBannerDraft(text) {
+    const normalized = normalizeTextSpec(text, ENTITY_CONFIG.KINDS.BANNER);
+    if (!normalized) return null;
+    this.bannerText = normalized.content;
+    this._emitState();
+    return this.bannerText;
+  }
+
+  /** 선택 개체 보이기/숨기기 — 연쇄 규칙과 같은 상태를 손으로도 바꿀 수 있게 */
+  toggleSelectedEntityHidden() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) return null;
+    const hidden = this.entityManager.toggleHidden(entity.id);
+    this._recordHistory(hidden ? "개체 숨김" : "개체 보이기");
+    this._syncObjects();
+    this._touchScene();
+    this._status(hidden ? "개체를 숨겼습니다(삭제 아님)." : "개체를 다시 보입니다.");
+    this._emitState();
+    return hidden;
   }
 
   scaleSelectedEntity(factor) {

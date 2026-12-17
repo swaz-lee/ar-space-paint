@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.13.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.14.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -341,7 +341,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.13.0 · schema 4</span>
+            <span id="version-label" class="badge">v0.14.0 · schema 4</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -438,7 +438,25 @@
               <button id="btn-entity-sphere" class="chip-btn" type="button">구체</button>
               <button id="btn-entity-pillar" class="chip-btn" type="button">기둥</button>
               <button id="btn-entity-panel" class="chip-btn" type="button">패널</button>
+              <button id="btn-entity-banner" class="chip-btn" type="button">배너</button>
+              <button id="btn-entity-sticker" class="chip-btn" type="button">스티커</button>
             </div>
+            <div class="chip-group" role="group" aria-label="문구">
+              <button id="btn-text-color" class="chip-btn" type="button">글자색</button>
+              <button id="btn-entity-hide" class="chip-btn" type="button">보이기/숨기기</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="스티커 글자">
+              <button class="chip-btn glyph-chip" type="button" data-glyph="★">★</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="→">→</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="↑">↑</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="ⓘ">ⓘ</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="☕">☕</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="🎨">🎨</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="✓">✓</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="!">!</button>
+            </div>
+            <input id="entity-text-input" class="text-input" type="text" maxlength="40" placeholder="배너 문구 (예: WELCOME · 3F 안내)" />
+            <div id="text-summary" class="hud-note">배너를 놓고 문구를 입력하면 공간에 글자가 섭니다</div>
             <div class="chip-group" role="group" aria-label="선택 개체 편집">
               <button id="btn-entity-bigger" class="chip-btn" type="button">크게</button>
               <button id="btn-entity-smaller" class="chip-btn" type="button">작게</button>
@@ -624,6 +642,18 @@
         },
         onPlaceEntity: (kind) => {
           if (controller) controller.placeEntity(kind);
+        },
+        onPlaceSticker: (glyph) => {
+          if (controller) controller.placeSticker(glyph);
+        },
+        onSetEntityText: (text) => {
+          if (controller) controller.setSelectedEntityText(text);
+        },
+        onCycleTextColor: () => {
+          if (controller) controller.cycleSelectedEntityTextColor();
+        },
+        onToggleEntityHidden: () => {
+          if (controller) controller.toggleSelectedEntityHidden();
         },
         onDeleteEntity: () => {
           if (controller) controller.deleteSelectedEntity();

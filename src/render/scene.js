@@ -1,7 +1,8 @@
 // [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
 
 import * as THREE from "three";
-import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG } from "../config.js";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG } from "../config.js";
+import { createLabelTexture, labelTextureKey } from "./text-texture.js";
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const UNIT_BOX_EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
@@ -448,7 +449,37 @@ export class SceneManager {
     if (kind === ENTITY_CONFIG.KINDS.PILLAR) {
       return new THREE.CylinderGeometry(0.5, 0.5, 1, 20);
     }
+    if (kind === ENTITY_CONFIG.KINDS.BANNER || kind === ENTITY_CONFIG.KINDS.STICKER) {
+      // 글자는 XY 평면에 그려 +z 를 바라본다(빌보드가 카메라 쪽으로 돌린다)
+      return new THREE.PlaneGeometry(1, 1);
+    }
     return UNIT_BOX;
+  }
+
+  /** 배너·스티커 메시의 글자 재질을 문구에 맞춰 갱긴다 */
+  updateTextMaterial(entry, entity) {
+    if (!entry || (entry.kind !== ENTITY_CONFIG.KINDS.BANNER && entry.kind !== ENTITY_CONFIG.KINDS.STICKER)) return false;
+    const key = labelTextureKey(entity.text, entry.kind);
+    if (entry.textKey === key) return false;
+    const made = createLabelTexture(entity.text, { kind: entry.kind });
+    if (entry.material.map) {
+      entry.material.map.dispose();
+      entry.material.map = null;
+    }
+    if (made) {
+      entry.material.map = made.texture;
+      entry.material.transparent = true;
+      entry.material.color.setHex(0xffffff);
+    } else {
+      // 캔버스가 없는 환경 — 색판으로 대체해 위치·크기가 보이게 한다
+      const base = ENTITY_CONFIG.colors[entry.kind] || ENTITY_CONFIG.colors.banner;
+      entry.material.color.set(base);
+      entry.material.transparent = true;
+      entry.material.opacity = 0.9;
+    }
+    entry.material.needsUpdate = true;
+    entry.textKey = key;
+    return true;
   }
 
   ensureEntityMesh(entity) {
@@ -459,12 +490,19 @@ export class SceneManager {
     group.name = `entity_${entity.id}`;
 
     const geometry = this.createEntityGeometry(entity.kind);
-    const material = new THREE.MeshStandardMaterial({
-      color: makeZoneColor(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.cube),
-      roughness: 0.45,
-      metalness: 0.1,
-      emissive: new THREE.Color(0x000000),
-    });
+    const isTextual = entity.kind === ENTITY_CONFIG.KINDS.BANNER || entity.kind === ENTITY_CONFIG.KINDS.STICKER;
+    const material = isTextual
+      ? new THREE.MeshBasicMaterial({
+          color: new THREE.Color(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.banner),
+          transparent: true,
+          side: THREE.DoubleSide,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: makeZoneColor(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.cube),
+          roughness: 0.45,
+          metalness: 0.1,
+          emissive: new THREE.Color(0x000000),
+        });
     const mesh = new THREE.Mesh(geometry, material);
     mesh.userData.entityId = entity.id;
     mesh.userData.objectKind = "entity";
@@ -482,8 +520,9 @@ export class SceneManager {
     group.add(outline);
 
     this.entityGroup.add(group);
-    const entry = { group, mesh, outline, material, outlineMaterial, kind: entity.kind };
+    const entry = { group, mesh, outline, material, outlineMaterial, kind: entity.kind, textKey: null };
     this._entityMeshes.set(entity.id, entry);
+    this.updateTextMaterial(entry, entity);
     return entry;
   }
 
@@ -511,6 +550,7 @@ export class SceneManager {
     this.entityGroup.remove(entry.group);
     entry.outline.geometry.dispose();
     entry.outlineMaterial.dispose();
+    if (entry.material.map) entry.material.map.dispose();
     entry.material.dispose();
     if (entry.mesh.geometry !== UNIT_BOX) entry.mesh.geometry.dispose();
     this._entityMeshes.delete(id);
@@ -524,11 +564,14 @@ export class SceneManager {
 
     for (const entity of entities) {
       const entry = this.ensureEntityMesh(entity);
+      this.updateTextMaterial(entry, entity);
       this.setEntityTransform(entity.id, entity.center, entity.size, {
         rotationY: entity.rotationY,
         scaleMul: entity.scaleMul,
         billboard: entity.billboard,
       });
+      // 숨김(show/hide 연쇄)은 메시를 아예 감춘다(삭제하지 않고 상태만 바꿈)
+      entry.group.visible = !entity.hidden;
       const warning = warningIds.includes(entity.id);
       const active = activeIds.includes(entity.id);
       entry.outline.visible = warning || active || entity.id === selectedId;
@@ -539,8 +582,10 @@ export class SceneManager {
             ? SLATE_CONFIG.lockedColor
             : ENTITY_CONFIG.selectedColor
       );
-      entry.material.emissive.setHex(warning ? 0x5a0d13 : 0x000000);
-      if (active && entry.material.emissive) entry.material.emissive.setHex(0x1f3a12);
+      if (entry.material.emissive) {
+        entry.material.emissive.setHex(warning ? 0x5a0d13 : 0x000000);
+        if (active) entry.material.emissive.setHex(0x1f3a12);
+      }
     }
   }
 

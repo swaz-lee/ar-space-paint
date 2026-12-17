@@ -43,6 +43,10 @@ export class HudController {
     onToggleZoneLock,
     onRenameZone,
     onPlaceEntity,
+    onPlaceSticker,
+    onSetEntityText,
+    onCycleTextColor,
+    onToggleEntityHidden,
     onDeleteEntity,
     onScaleEntity,
     onStartMotion,
@@ -152,6 +156,17 @@ export class HudController {
     this.btnEntitySphere = document.getElementById("btn-entity-sphere");
     this.btnEntityPillar = document.getElementById("btn-entity-pillar");
     this.btnEntityPanel = document.getElementById("btn-entity-panel");
+    this.btnEntityBanner = document.getElementById("btn-entity-banner");
+    this.btnEntitySticker = document.getElementById("btn-entity-sticker");
+    this.entityTextInput = document.getElementById("entity-text-input");
+    this.btnTextColor = document.getElementById("btn-text-color");
+    this.btnEntityHide = document.getElementById("btn-entity-hide");
+    this.textSummaryEl = document.getElementById("text-summary");
+    this.glyphButtons =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll("[data-glyph]"))
+        : [];
+    this._lastTextSummary = "";
     this.btnEntityBigger = document.getElementById("btn-entity-bigger");
     this.btnEntitySmaller = document.getElementById("btn-entity-smaller");
     this.btnEntityDelete = document.getElementById("btn-entity-delete");
@@ -297,6 +312,19 @@ export class HudController {
     this._bind(this.btnEntitySphere, () => onPlaceEntity && onPlaceEntity("sphere"));
     this._bind(this.btnEntityPillar, () => onPlaceEntity && onPlaceEntity("pillar"));
     this._bind(this.btnEntityPanel, () => onPlaceEntity && onPlaceEntity("panel"));
+    this._bind(this.btnEntityBanner, () => onPlaceEntity && onPlaceEntity("banner"));
+    this._bind(this.btnEntitySticker, () => onPlaceEntity && onPlaceEntity("sticker"));
+    this._bind(this.btnTextColor, () => onCycleTextColor && onCycleTextColor());
+    this._bind(this.btnEntityHide, () => onToggleEntityHidden && onToggleEntityHidden());
+    for (const btn of this.glyphButtons) {
+      this._bind(btn, () => onPlaceSticker && onPlaceSticker(btn.dataset.glyph));
+    }
+    if (this.entityTextInput && typeof this.entityTextInput.addEventListener === "function") {
+      this.entityTextInput.addEventListener("change", (event) => {
+        const input = event && event.target ? event.target : this.entityTextInput;
+        if (onSetEntityText) onSetEntityText(input.value);
+      });
+    }
     this._bind(this.btnEntityBigger, () => onScaleEntity && onScaleEntity(1.25));
     this._bind(this.btnEntitySmaller, () => onScaleEntity && onScaleEntity(0.8));
     this._bind(this.btnEntityDelete, () => onDeleteEntity && onDeleteEntity());
@@ -543,6 +571,9 @@ export class HudController {
     snapFaceLabel = null,
     zoneSnapMode = false,
     chains = null,
+    selectedEntityText = null,
+    bannerText = "",
+    stickerGlyph = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -674,9 +705,33 @@ export class HudController {
     this._setDisabled(this.btnEntitySphere, !running);
     this._setDisabled(this.btnEntityPillar, !running);
     this._setDisabled(this.btnEntityPanel, !running);
+    this._setDisabled(this.btnEntityBanner, !running);
+    this._setDisabled(this.btnEntitySticker, !running);
     this._setDisabled(this.btnEntityBigger, !running || !hasEntitySelection);
     this._setDisabled(this.btnEntitySmaller, !running || !hasEntitySelection);
     this._setDisabled(this.btnEntityDelete, !running || !hasEntitySelection);
+
+    // 문구 배너·스티커 (0.14.0) — 선택이 없으면 다음 배너 문구를 입력하는 초안으로 쓴다
+    const hasText = Boolean(selectedEntityText && selectedEntityText.content);
+    this._setDisabled(this.btnTextColor, !running || !hasText);
+    this._setDisabled(this.btnEntityHide, !running || !hasEntitySelection);
+    if (this.btnEntityHide) this.btnEntityHide.textContent = hasEntitySelection && hasText ? "숨기기/보이기" : "보이기/숨기기";
+    if (this.entityTextInput) {
+      const focused = typeof document !== "undefined" && document.activeElement === this.entityTextInput;
+      const nextValue = hasText ? selectedEntityText.content : bannerText || "";
+      if (!focused && nextValue && this.entityTextInput.value !== nextValue) this.entityTextInput.value = nextValue;
+    }
+    if (this.textSummaryEl && hasEntitySelection) {
+      const summary = hasText
+        ? `문구 “${selectedEntityText.content}” · 글자색 ${selectedEntityText.color}`
+        : stickerGlyph
+          ? `스티커 글자 ${stickerGlyph} · [스티커]를 누르면 바로 붙습니다`
+          : "문구가 없는 개체 — 배너/스티커를 놓고 문구를 입력하세요";
+      if (summary !== this._lastTextSummary) {
+        this.textSummaryEl.textContent = summary;
+        this._lastTextSummary = summary;
+      }
+    }
 
     const pickingRoute = pendingPick === "route";
     this._setDisabled(this.btnMotionP2P, !running || !hasEntitySelection);
