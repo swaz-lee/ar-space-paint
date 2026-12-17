@@ -512,6 +512,10 @@ export class HudController {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
     this._setDisabled(this.btnStop, !running);
+    // 세로 화면에서 실행 버튼이 3줄로 늘어나지 않게, 지금 쓸 수 없는 버튼은 숨긴다(0.12.0)
+    this._setHidden(this.btnStartAr, running);
+    this._setHidden(this.btnPreview, running);
+    this._setHidden(this.btnStop, !running);
     this._setDisabled(this.btnClear, strokeCount === 0);
 
     const isPhoneBrush = drawMode === DRAW_MODES.PHONE_BRUSH;

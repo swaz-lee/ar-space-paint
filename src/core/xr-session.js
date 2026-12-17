@@ -419,6 +419,12 @@ export class XRSessionController {
 
     if (this.drawMode === DRAW_MODES.SLATE && this.isRunning) {
       // 판이 없으면 지금 보는 방향에 바로 세워 준다(사용자가 버튼을 한 번 더 누르지 않아도 되게)
+      // 저장된 판이 시야 밖이면 지금 보는 방향으로 다시 세운다(복원된 판을 찾지 못하는 혼란 방지).
+      // 모드를 고르는 것만으로 세우는 판은 사용자의 편집이 아니므로 이력에는 남기지 않는다.
+      if (this._slateNeedsRecentering()) {
+        const pose = this._cameraPose();
+        if (pose) this.slateManager.place(pose, { keepLock: false });
+      }
       this._ensureSlatePlaced();
       // 모드를 다시 고르면 판을 항상 보이게 — 숨긴 채로 들어오면 그릴 곳이 없어 보인다
       this.slateManager.setVisible(true);
@@ -610,6 +616,22 @@ export class XRSessionController {
     if (!pose) return false;
     this.slateManager.place(pose);
     return true;
+  }
+
+  /** 저장된 판이 지금 시야에서 너무 멀거나 등지고 있으면 다시 세워야 한다(0.12.0) */
+  _slateNeedsRecentering() {
+    if (!this.slateManager.isPlaced) return true;
+    const pose = this._cameraPose();
+    if (!pose) return false;
+    const p = this.slateManager.state.position;
+    const dx = p[0] - pose.position[0];
+    const dy = p[1] - pose.position[1];
+    const dz = p[2] - pose.position[2];
+    const distance = Math.hypot(dx, dy, dz);
+    if (distance < 0.1 || distance > 4.5) return true;
+    const forwardLength = Math.hypot(pose.forward[0], pose.forward[1], pose.forward[2]) || 1;
+    const cos = (dx * pose.forward[0] + dy * pose.forward[1] + dz * pose.forward[2]) / (distance * forwardLength);
+    return cos < 0.5; // 60도 이상 벗어나면 화면 밖일 가능성이 높다
   }
 
   /** [판 놓기] — 지금 보는 방향·자리로 판을 다시 놓는다 */
