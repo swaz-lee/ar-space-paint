@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.10.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.11.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -275,7 +275,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.10.0 · schema 3</span>
+            <span id="version-label" class="badge">v0.11.0 · schema 3</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -427,6 +427,11 @@
             <div class="chip-group" role="group" aria-label="장면 위치">
               <button id="btn-scene-place" class="chip-btn" type="button">기준점 놓기</button>
             </div>
+            <div class="chip-group" role="group" aria-label="장면 공유">
+              <button id="btn-scene-share" class="chip-btn" type="button">공유 링크</button>
+              <button id="btn-scene-open-share" class="chip-btn" type="button">공유 장면 열기</button>
+            </div>
+            <div id="share-status" class="hud-note">공유 · 링크를 만들면 서버 없이 장면을 그대로 보낼 수 있습니다</div>
             <input id="scene-import-file" type="file" accept="application/json,.json" hidden />
             <div id="scene-status" class="hud-note">장면 · 아직 저장 없음</div>
           </div>
@@ -587,6 +592,12 @@
         },
         onScenePlace: () => {
           if (controller) controller.beginScenePlacement();
+        },
+        onSceneShare: () => {
+          if (controller) controller.buildShareLink();
+        },
+        onSceneOpenShare: () => {
+          if (controller) controller.applySharedScene();
         },
       });
 

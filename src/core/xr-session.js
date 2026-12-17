@@ -17,6 +17,7 @@ import {
   BRUSH_CONFIG,
   ERASER_CONFIG,
   TRIGGER_CONFIG,
+  SHARE_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -26,6 +27,7 @@ import { GeoAnchorManager } from "./geo-anchor.js";
 import { SlateManager, shouldSplitSlateStroke } from "./slate.js";
 import { HistoryManager, createSceneSnapshot } from "./history.js";
 import { InteractionManager, describeTriggers } from "./interaction.js";
+import { encodeShareCode, decodeShareCode, buildShareUrl, parseShareHash } from "./share.js";
 import {
   createWaypointPath,
   createWallFollowMotion,
@@ -143,6 +145,10 @@ export class XRSessionController {
     this._applyingScene = false;
     this._restoredScene = false;
     this._placingScene = false;
+    this._pendingShare = null;
+    this._shareState = "idle";
+    this._shareMessage = "";
+    this._lastShareUrl = "";
 
     this._previewYaw = 0;
     this._previewPitch = 0.6;
@@ -190,6 +196,8 @@ export class XRSessionController {
     this._restoreSavedSceneAtBoot();
     // 스케치판도 마지막 배치를 복원한다(작업대일 뿐이라 장면 JSON과 분리해 둔다)
     this._restoreSlateHint();
+    // 공유 링크로 들어왔으면 그 장면을 대기시킨다(로컬 장면이 비어 있으면 바로 연다)
+    this._restoreSharedSceneAtBoot();
     // 이력의 기준점은 앱을 열었을 때의 장면 — 첫 되돌리기가 빈 장면으로 가지 않게 한다
     this.history.reset(this._captureHistoryState(), HISTORY_CONFIG.initialLabel);
   }
@@ -252,6 +260,15 @@ export class XRSessionController {
       brush: { ...this.brush },
       eraser: this.eraser,
       triggerSummary: describeTriggers(this.entityManager.list(), this.interactionManager.activeIds),
+      sharedScene: {
+        state: this._shareState,
+        message: this._shareMessage,
+        available: Boolean(this._pendingShare),
+        zoneCount: this._pendingShare?.zones?.length || 0,
+        entityCount: this._pendingShare?.entities?.length || 0,
+        strokeCount: this._pendingShare?.strokes?.length || 0,
+        lastUrlLength: this._lastShareUrl ? this._lastShareUrl.length : 0,
+      },
       activeTriggerIds: [...this._collectActiveIds()],
       selectedEntityTrigger: selectedEntity ? selectedEntity.trigger || null : null,
     };
@@ -1107,6 +1124,106 @@ export class XRSessionController {
     return true;
   }
 
+  // ===================== 장면 공유 링크 (0.11.0) =====================
+
+  /** 현재 장면을 링크로 만든다 — 서버 없이 주소에 장면이 담긴다 */
+  buildShareLink() {
+    const scene = this._buildSceneData({ bumpRevision: false });
+    const encoded = encodeShareCode(scene);
+    if (!encoded.ok) {
+      this._shareState = "invalid";
+      this._shareMessage = encoded.error;
+      this._status(encoded.error);
+      this._emitState();
+      return { ok: false, error: encoded.error };
+    }
+    const base =
+      typeof location !== "undefined" && location.origin
+        ? `${location.origin}${location.pathname}`
+        : "";
+    const url = buildShareUrl(base, encoded.code);
+    this._lastShareUrl = url;
+    this._shareState = "created";
+    this._shareMessage = encoded.tooLong
+      ? `링크가 ${encoded.length}자로 깁니다 — 메신저에서 잘릴 수 있으니 복사해 붙여 주세요.`
+      : `링크 ${encoded.length}자`;
+
+    let copied = false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(url).catch(() => {});
+        copied = true;
+      }
+    } catch (_) {
+      copied = false;
+    }
+
+    this._status(
+      `공유 링크를 만들었습니다 (${encoded.length}자) — ${copied ? "클립보드에 복사했습니다." : "링크를 길게 눌러 복사해 주세요."}${
+        encoded.tooLong ? " 길이가 길어 일부 앱에서 잘릴 수 있습니다." : ""
+      }`
+    );
+    this._emitState();
+    return { ok: true, url, code: encoded.code, length: encoded.length, tooLong: encoded.tooLong, copied };
+  }
+
+  /** 링크로 받은 장면을 연다(현재 장면은 대체된다) */
+  applySharedScene() {
+    if (!this._pendingShare) {
+      const hash = typeof location !== "undefined" ? location.hash : "";
+      const code = parseShareHash(hash);
+      const decoded = code ? decodeShareCode(code) : { ok: false, error: "공유 링크에 장면이 없습니다." };
+      if (!decoded.ok) {
+        this._shareState = "invalid";
+        this._shareMessage = decoded.error;
+        this._status(decoded.error);
+        this._emitState();
+        return { ok: false, error: decoded.error };
+      }
+      this._pendingShare = decoded.scene;
+    }
+
+    const result = this.importSceneFromJson(JSON.stringify(this._pendingShare));
+    if (!result.ok) {
+      this._shareState = "invalid";
+      this._shareMessage = result.error || "공유 장면을 열지 못했습니다.";
+      this._emitState();
+      return result;
+    }
+    const counts = {
+      zones: this.zoneManager.count(),
+      entities: this.entityManager.count(),
+      strokes: this.strokeManager.getStrokeCount(),
+    };
+    this._shareState = "applied";
+    this._shareMessage = `공유 장면을 열었습니다 — 구역 ${counts.zones} · 개체 ${counts.entities} · 선 ${counts.strokes}`;
+    this._pendingShare = null;
+    this._status(`${this._shareMessage} (미리보기로 확인해 보세요)`);
+    this._emitState();
+    return { ok: true, counts };
+  }
+
+  /** 시작할 때 URL 해시의 공유 장면을 확인한다 */
+  _restoreSharedSceneAtBoot() {
+    if (typeof location === "undefined" || !location.hash) return false;
+    const code = parseShareHash(location.hash);
+    if (!code) return false;
+    const decoded = decodeShareCode(code);
+    if (!decoded.ok) {
+      this._shareState = "invalid";
+      this._shareMessage = decoded.error;
+      return false;
+    }
+    this._pendingShare = decoded.scene;
+    this._shareState = "pending";
+    this._shareMessage = "공유 링크로 받은 장면이 있습니다 — [공유 장면 열기]를 누르면 엽니다.";
+    // 로컬에 장면이 없으면 물어보지 않고 바로 연다(링크를 받은 사람이 바로 보게)
+    if (!this._hasSceneContent()) {
+      return Boolean(this.applySharedScene().ok);
+    }
+    return false;
+  }
+
   // ===================== 장면(Scene) 저장·불러오기 (0.7.0) =====================
 
   /** 내용이 바뀌면 디바운스 뒤 자동 저장 — 획 그리는 중에는 획이 끝난 뒤로 미룬다 */
@@ -1334,6 +1451,10 @@ export class XRSessionController {
       this._warningEntityIds = [];
       this._warningUntil = 0;
       this._placingScene = false;
+    this._pendingShare = null;
+    this._shareState = "idle";
+    this._shareMessage = "";
+    this._lastShareUrl = "";
 
       this._projectId = scene.projectId || this._projectId || createProjectId();
       this._revision = Number.isFinite(scene.revision) ? scene.revision : 0;
@@ -1400,6 +1521,10 @@ export class XRSessionController {
     localScene.anchor.localOrigin = newOrigin;
     this._applyScene(localScene, { origin: newOrigin });
     this._placingScene = false;
+    this._pendingShare = null;
+    this._shareState = "idle";
+    this._shareMessage = "";
+    this._lastShareUrl = "";
     this._touchScene();
     this._status(
       `장면을 이 자리에 놓았습니다 — 기준점 (${point.x.toFixed(2)}, ${point.y.toFixed(2)}, ${point.z.toFixed(2)})m`
@@ -2838,6 +2963,10 @@ export class XRSessionController {
     this._lastGeoStatus = null;
     this._geoAccumulator = 0;
     this._placingScene = false;
+    this._pendingShare = null;
+    this._shareState = "idle";
+    this._shareMessage = "";
+    this._lastShareUrl = "";
 
     this.sceneManager.renderer.setAnimationLoop(null);
     this._finishCurrentStrokeAndUnlock();

@@ -27,6 +27,8 @@ export class HudController {
     onSelectBrushWidth,
     onSetEntityTrigger,
     onClearEntityTrigger,
+    onSceneShare,
+    onSceneOpenShare,
     onClear,
     onStop,
     onSelectEditMode,
@@ -115,6 +117,9 @@ export class HudController {
     this.btnSceneExport = document.getElementById("btn-scene-export");
     this.btnSceneImport = document.getElementById("btn-scene-import");
     this.btnScenePlace = document.getElementById("btn-scene-place");
+    this.btnSceneShare = document.getElementById("btn-scene-share");
+    this.btnSceneOpenShare = document.getElementById("btn-scene-open-share");
+    this.shareStatusEl = document.getElementById("share-status");
     this.sceneImportFile = document.getElementById("scene-import-file");
     this.sceneStatusEl = document.getElementById("scene-status");
 
@@ -175,6 +180,7 @@ export class HudController {
     this._lastMotionText = "";
     this._lastSceneText = "";
     this._lastTriggerText = "";
+    this._lastShareText = "";
 
     if (this.versionEl) {
       this.versionEl.textContent = `v${APP_VERSION} · schema ${SCHEMA_VERSION}`;
@@ -232,6 +238,8 @@ export class HudController {
       }
     });
     this._bind(this.btnScenePlace, () => onScenePlace && onScenePlace());
+    this._bind(this.btnSceneShare, () => onSceneShare && onSceneShare());
+    this._bind(this.btnSceneOpenShare, () => onSceneOpenShare && onSceneOpenShare());
     if (this.sceneImportFile && typeof this.sceneImportFile.addEventListener === "function") {
       this.sceneImportFile.addEventListener("change", (event) => {
         const input = event && event.target ? event.target : this.sceneImportFile;
@@ -458,6 +466,7 @@ export class HudController {
     eraser = false,
     triggerSummary = "",
     selectedEntityTrigger = null,
+    sharedScene = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -608,6 +617,26 @@ export class HudController {
       this._setDisabled(btn, !running);
     }
     this._setActive(this.btnGeoSim, anchorStatus === "simulated");
+
+    // 공유 링크 — 만들기는 대기 중에도, 받은 장면 열기는 대기 중에도 가능
+    this._setDisabled(this.btnSceneShare, false);
+    this._setDisabled(this.btnSceneOpenShare, !(sharedScene && (sharedScene.available || sharedScene.state === "invalid")));
+    if (this.shareStatusEl && sharedScene) {
+      const text =
+        sharedScene.state === "created"
+          ? `공유 · ${sharedScene.message || "링크를 만들었습니다"}`
+          : sharedScene.state === "applied"
+            ? `공유 · ${sharedScene.message || "공유 장면을 열었습니다"}`
+            : sharedScene.state === "invalid"
+              ? `공유 · ${sharedScene.message || "링크를 읽지 못했습니다"}`
+              : sharedScene.available
+                ? `공유 · 받은 장면 ${sharedScene.zoneCount}구역 ${sharedScene.entityCount}개체 — [공유 장면 열기]`
+                : "공유 · 링크를 만들면 서버 없이 장면을 그대로 보낼 수 있습니다";
+      if (text !== this._lastShareText) {
+        this.shareStatusEl.textContent = text;
+        this._lastShareText = text;
+      }
+    }
 
     // 장면 탭 — 저장·내보내기·가져오기는 대기 중에도 쓰고, 기준점 놓기는 세션 실행 중에만
     this._setDisabled(this.btnScenePlace, !running);

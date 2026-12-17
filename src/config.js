@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.10.0";
+export const APP_VERSION = "0.11.0";
 export const SCHEMA_VERSION = 3;
 
 export const DRAW_MODES = {
@@ -135,6 +135,18 @@ export const TRIGGER_CONFIG = {
   maxActivePerFrame: 3, // 한 번에 반응하는 개체 수 상한(모션·소리 폭주 방지)
   highlightMs: 900,
   activeColor: 0xffd166,
+};
+
+/**
+ * 장면 공유 링크(0.11.0) — 서버 없이 장면을 URL 해시로 넘긴다.
+ * 좌표는 mm로 반올림하고 LZW+base64url 로 압축해 링크 길이를 줄인다.
+ */
+export const SHARE_CONFIG = {
+  hashKey: "scene",
+  codePrefix: "S1",
+  precisionMeters: 0.001,
+  maxCodeLength: 12000, // 이보다 길면 메신저에서 잘릴 수 있다고 경고
+  maxImportBytes: 4000000,
 };
 
 export const XR_CONFIG = {
