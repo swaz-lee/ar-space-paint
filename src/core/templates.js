@@ -33,6 +33,7 @@ function entity(id, kind, center, size, extra = {}) {
     text: extra.text ?? null,
     hidden: Boolean(extra.hidden),
     motionPolicy: extra.motionPolicy ?? null,
+    imageId: extra.imageId ?? null,
   };
 }
 
