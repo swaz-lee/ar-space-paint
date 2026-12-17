@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.11.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.12.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -183,6 +183,53 @@
         outline: 2px solid #f5f7fa;
         outline-offset: 1px;
       }
+      /* 세로 화면(폰) — 칩·버튼을 낮추고 상태 문구를 두 줄로 제한해 캔버스를 가리지 않는다 */
+      @media (max-width: 480px) {
+        #hud {
+          padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+        }
+        .tab-bar {
+          gap: 2px;
+          padding: 3px;
+        }
+        .tab-btn {
+          padding: 7px 4px;
+          font-size: 11.5px;
+          min-height: 34px;
+        }
+        .chip-btn {
+          padding: 6px 8px;
+          font-size: 11.5px;
+          min-height: 34px;
+        }
+        .color-chip {
+          width: 24px;
+          height: 24px;
+          min-height: 24px;
+        }
+        .action-btn {
+          padding: 9px 8px;
+          font-size: 12px;
+          min-height: 38px;
+        }
+        #status-message {
+          font-size: 12px;
+          line-height: 1.35;
+          max-width: 92vw;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+        }
+        .hud-note {
+          font-size: 10.5px;
+        }
+      }
+      .action-btn.armed {
+        background: #ffd166;
+        color: #1b1204;
+        border-color: #ffe3a3;
+      }
       .collapse-btn {
         margin-left: 4px;
         background: rgba(255, 255, 255, 0.08);
@@ -275,7 +322,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.11.0 · schema 3</span>
+            <span id="version-label" class="badge">v0.12.0 · schema 3</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 

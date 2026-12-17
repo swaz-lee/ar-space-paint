@@ -1,7 +1,7 @@
 // [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
 
 import * as THREE from "three";
-import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG } from "../config.js";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG } from "../config.js";
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const UNIT_BOX_EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
@@ -642,6 +642,68 @@ export class SceneManager {
       if (!best || hit.distance < best.distance) best = { id, distance: hit.distance };
     }
     return best;
+  }
+
+  // ===================== 반응 반경 링 (0.12.0) =====================
+
+  /** 근접 반응 반경을 바닥에 눕힌 링으로 보여 준다 — 사용자가 '어디까지 가면 반응하는지' 눈으로 안다 */
+  syncTriggerRings(entities = [], activeIds = []) {
+    if (!this.triggerRingGroup) {
+      this.triggerRingGroup = new THREE.Group();
+      this.triggerRingGroup.name = "triggerRingGroup";
+      this.scene.add(this.triggerRingGroup);
+      this._triggerRings = new Map();
+    }
+
+    const withRings = (entities || []).filter(
+      (entity) => entity && entity.trigger && entity.trigger.kind === "proximity"
+    );
+    const alive = new Set(withRings.map((entity) => entity.id));
+    for (const [id, ring] of this._triggerRings) {
+      if (!alive.has(id)) {
+        this.triggerRingGroup.remove(ring.mesh);
+        ring.mesh.geometry.dispose();
+        ring.mesh.material.dispose();
+        this._triggerRings.delete(id);
+      }
+    }
+
+    for (const entity of withRings) {
+      const radius = Math.max(0.1, Number(entity.trigger.radiusMeters) || 0.5);
+      let entry = this._triggerRings.get(entity.id);
+      if (!entry) {
+        const geometry = new THREE.RingGeometry(radius * 0.985, radius, UX_CONFIG.triggerRingSegments);
+        geometry.rotateX(-Math.PI / 2); // 지면에 눕힌다
+        const material = new THREE.MeshBasicMaterial({
+          color: UX_CONFIG.triggerRingColor,
+          transparent: true,
+          opacity: UX_CONFIG.triggerRingOpacity,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.name = `triggerRing_${entity.id}`;
+        this.triggerRingGroup.add(mesh);
+        entry = { mesh, radius, material };
+        this._triggerRings.set(entity.id, entry);
+      } else if (Math.abs(entry.radius - radius) > 1e-6) {
+        // 반경이 바뀌면 링을 다시 만든다(스케일 대신 지오메트리 교체 — 두께가 일정하게 유지)
+        entry.mesh.geometry.dispose();
+        const geometry = new THREE.RingGeometry(radius * 0.985, radius, UX_CONFIG.triggerRingSegments);
+        geometry.rotateX(-Math.PI / 2);
+        entry.mesh.geometry = geometry;
+        entry.radius = radius;
+      }
+      const active = activeIds.includes(entity.id);
+      entry.material.color.setHex(active ? UX_CONFIG.triggerRingActiveColor : UX_CONFIG.triggerRingColor);
+      entry.material.opacity = active ? 0.85 : UX_CONFIG.triggerRingOpacity;
+      entry.mesh.position.set(
+        entity.center[0],
+        entity.center[1] - entity.size[1] / 2 + 0.01,
+        entity.center[2]
+      );
+    }
+    this.triggerRingGroup.visible = this.triggerRingGroup.children.length > 0;
   }
 
   pick(ndcX, ndcY, camera) {

@@ -18,6 +18,7 @@ import {
   ERASER_CONFIG,
   TRIGGER_CONFIG,
   SHARE_CONFIG,
+  UX_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -97,6 +98,7 @@ export class XRSessionController {
     this.interactionManager = new InteractionManager(TRIGGER_CONFIG);
     this._interactionAccumulator = 0;
     this._highlightUntil = new Map();
+    this._manualOverrideUntil = new Map();
     this.strokeManager = new StrokeManager(
       this.sceneManager.strokeGroup,
       this.anchorManager,
@@ -163,6 +165,25 @@ export class XRSessionController {
       onDrawEnd: () => this._handleDrawEnd(),
     });
     this.pointerManager.attach();
+
+    // 그래픽 장치를 잃었을 때(백그라운드 장시간·메모리 부족) 안내하고 복구를 기다린다 (0.12.0)
+    this._onContextLost = (event) => {
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
+      this._contextLost = true;
+      this._status("그래픽 장치(WebGL) 연결이 끊겼습니다 — 화면이 검게 보이면 잠시 뒤 자동으로 복구됩니다. 계속되면 [종료] 후 다시 열어 주세요.");
+    };
+    this._onContextRestored = () => {
+      this._contextLost = false;
+      this._syncObjects();
+      this._syncSlateMesh();
+      this.sceneManager.render();
+      this._status("그래픽 장치를 복구했습니다 — 이어서 작업하세요.");
+    };
+    const canvasEl = this.sceneManager.getCanvas();
+    if (canvasEl && typeof canvasEl.addEventListener === "function") {
+      canvasEl.addEventListener("webglcontextlost", this._onContextLost, false);
+      canvasEl.addEventListener("webglcontextrestored", this._onContextRestored, false);
+    }
 
     this._handleResize = this._handleResize.bind(this);
     this._onXRFrame = this._onXRFrame.bind(this);
@@ -259,7 +280,7 @@ export class XRSessionController {
       history: this.history.summary(),
       brush: { ...this.brush },
       eraser: this.eraser,
-      triggerSummary: describeTriggers(this.entityManager.list(), this.interactionManager.activeIds),
+      triggerSummary: this._triggerSummaryText(selectedEntity),
       sharedScene: {
         state: this._shareState,
         message: this._shareMessage,
@@ -1011,6 +1032,22 @@ export class XRSessionController {
 
   // ===================== 개체 반응 · 근접/탭 트리거 (0.10.0) =====================
 
+  /** HUD 한 줄 — 반응 요약 + 선택 개체까지의 수평 거리 + 획 성능 안내 */
+  _triggerSummaryText(selectedEntity) {
+    const base = describeTriggers(this.entityManager.list(), this.interactionManager.activeIds);
+    const parts = [base];
+    if (selectedEntity && this.sceneManager.camera) {
+      const camera = this.sceneManager.camera;
+      const dx = selectedEntity.center[0] - camera.position.x;
+      const dz = selectedEntity.center[2] - camera.position.z;
+      parts.push(`선택까지 ${Math.hypot(dx, dz).toFixed(1)}m`);
+    }
+    if (this.strokeManager.getStrokeCount() >= UX_CONFIG.strokeWarnThreshold) {
+      parts.push(`선 ${this.strokeManager.getStrokeCount()}개 — 많아지면 느려질 수 있습니다`);
+    }
+    return parts.join(" · ");
+  }
+
   /** 지금 강조할 개체 — 근접 반응 중이거나 강조 시간이 남은 개체 */
   _collectActiveIds() {
     const now = Date.now();
@@ -1078,6 +1115,14 @@ export class XRSessionController {
     if (!event) return false;
     const entity = this.entityManager.get(event.entityId);
     if (!entity) return false;
+
+    // 자동 반응이 사용자의 수동 재생/정지와 싸우지 않게 한다
+    const overrideUntil = this._manualOverrideUntil.get(event.entityId) || 0;
+    const isPlaybackAction =
+      event.action === TRIGGER_CONFIG.ACTIONS.PLAY || event.action === TRIGGER_CONFIG.ACTIONS.PAUSE;
+    if (isPlaybackAction && Date.now() < overrideUntil) {
+      return false;
+    }
 
     if (event.action === TRIGGER_CONFIG.ACTIONS.PLAY) {
       this.entityManager.setMotionPlaying(entity.id, true);
@@ -1462,6 +1507,7 @@ export class XRSessionController {
       this._syncObjects();
       this.interactionManager.reset();
       this._highlightUntil.clear();
+      this._manualOverrideUntil.clear();
       // 장면을 통째로 바꿨으니 이력도 여기서부터 새로 시작한다(엉뚱한 상태로 되돌리지 않게)
       this.history.reset(this._captureHistoryState(), "장면 불러옴");
       return materialized;
@@ -1591,6 +1637,7 @@ export class XRSessionController {
       warningIds: this._warningEntityIds,
       activeIds: [...this._collectActiveIds()],
     });
+    this.sceneManager.syncTriggerRings(this.entityManager.list(), [...this._collectActiveIds()]);
   }
 
   _flashWarning({ zoneIds = [], entityIds = [], message }) {
@@ -2239,6 +2286,11 @@ export class XRSessionController {
   }
 
   toggleSelectedMotion() {
+    const selected = this.entityManager.get(this.entityManager.selectedId);
+    if (selected) {
+      // 사용자가 직접 재생/정지를 누르면 잠시 자동 반응이 끼어들지 않는다(0.12.0)
+      this._manualOverrideUntil.set(selected.id, Date.now() + UX_CONFIG.manualOverrideMs);
+    }
     const entity = this.entityManager.get(this.entityManager.selectedId);
     if (!entity || !entity.motion) {
       this._status("선택한 개체에 이동 규칙이 없습니다 — [왕복]/[벽면]/[기둥]으로 먼저 지정하세요.");

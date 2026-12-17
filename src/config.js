@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.11.0";
+export const APP_VERSION = "0.12.0";
 export const SCHEMA_VERSION = 3;
 
 export const DRAW_MODES = {
@@ -147,6 +147,21 @@ export const SHARE_CONFIG = {
   precisionMeters: 0.001,
   maxCodeLength: 12000, // 이보다 길면 메신저에서 잘릴 수 있다고 경고
   maxImportBytes: 4000000,
+};
+
+/**
+ * 실사용 품질(0.12.0) — 세로 화면·되돌릴 수 없는 동작 보호·성능 경고 임계값.
+ */
+export const UX_CONFIG = {
+  clearConfirmMs: 3000, // [전체 지우기] 첫 탭 뒤 이 시간 안에 다시 누르면 실행
+  clearArmLabel: "한 번 더",
+  strokeWarnThreshold: 500, // 이보다 많으면 성능 안내를 한 번 띄운다
+  manualOverrideMs: 5000, // 사용자가 직접 재생/정지한 개체는 이 시간 동안 자동 반응이 건드리지 않는다
+  triggerRingSegments: 48,
+  triggerRingColor: 0xffd166,
+  triggerRingActiveColor: 0x7cf29c,
+  triggerRingOpacity: 0.55,
+  distanceReadoutEnabled: true,
 };
 
 export const XR_CONFIG = {

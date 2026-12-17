@@ -1,6 +1,6 @@
 // [MODULE] src/ui/hud.js — 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
 
-import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG } from "../config.js";
+import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG } from "../config.js";
 
 const LAYER_ORDER = [
   MOTION_CONFIG.LAYERS.SPIN,
@@ -221,7 +221,10 @@ export class HudController {
 
     this._bind(this.btnStartAr, () => onStartAR && onStartAR());
     this._bind(this.btnPreview, () => onStartPreview && onStartPreview());
-    this._bind(this.btnClear, () => onClear && onClear());
+    this._onClear = () => onClear && onClear();
+    this._clearArmedUntil = 0;
+    this._clearTimer = null;
+    this._bind(this.btnClear, () => this._handleClearClick());
     this._bind(this.btnStop, () => onStop && onStop());
 
     this._bind(this.tabPaint, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.PAINT));
@@ -293,6 +296,44 @@ export class HudController {
       const sign = key[1] === "+" ? 1 : -1;
       this._bind(btn, () => onGeoNudge && onGeoNudge(axis, sign));
     }
+  }
+
+  /** 되돌릴 수 없는 [전체 지우기] — 3초 안에 두 번째 탭이 와야 실행한다 */
+  _handleClearClick() {
+    const now = Date.now();
+    if (this._clearArmedUntil && now < this._clearArmedUntil) {
+      this._disarmClear();
+      if (this._onClear) this._onClear();
+      return true;
+    }
+    this._clearArmedUntil = now + UX_CONFIG.clearConfirmMs;
+    this._setClearLabel(true);
+    this.setStatus(`전체 지우기 — ${Math.round(UX_CONFIG.clearConfirmMs / 1000)}초 안에 한 번 더 누르면 모두 지워집니다.`, null);
+    if (this._clearTimer !== null && typeof clearTimeout === "function") clearTimeout(this._clearTimer);
+    this._clearTimer = setTimeout(() => {
+      this._clearTimer = null;
+      this._disarmClear();
+    }, UX_CONFIG.clearConfirmMs);
+    return false;
+  }
+
+  _disarmClear() {
+    this._clearArmedUntil = 0;
+    this._setClearLabel(false);
+    if (this._clearTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(this._clearTimer);
+      this._clearTimer = null;
+    }
+  }
+
+  _setClearLabel(armed) {
+    if (!this.btnClear) return;
+    this.btnClear.textContent = armed ? UX_CONFIG.clearArmLabel : "전체 지우기";
+    if (this.btnClear.classList) this.btnClear.classList.toggle("armed", Boolean(armed));
+  }
+
+  get isClearArmed() {
+    return Boolean(this._clearArmedUntil && Date.now() < this._clearArmedUntil);
   }
 
   _bind(element, handler) {
