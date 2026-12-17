@@ -34,6 +34,7 @@ export class HudController {
     onPlaceRegister,
     onPlaceDemo,
     onPlaceWalk,
+    onCycleTheme,
     onSetEntityTrigger,
     onClearEntityTrigger,
     onSceneShare,
@@ -199,6 +200,7 @@ export class HudController {
     this.btnPlaceDemo = document.getElementById("btn-place-demo");
     this.btnPlaceWalk = document.getElementById("btn-place-walk");
     this.placeSummaryEl = document.getElementById("place-summary");
+    this.btnStageTheme = document.getElementById("btn-stage-theme");
     this._lastCreatorText = "";
     this._lastPlaceText = "";
     this.entityTextInput = document.getElementById("entity-text-input");
@@ -413,6 +415,7 @@ export class HudController {
     this._bind(this.btnPlaceRegister, () => onPlaceRegister && onPlaceRegister());
     this._bind(this.btnPlaceDemo, () => onPlaceDemo && onPlaceDemo());
     this._bind(this.btnPlaceWalk, () => onPlaceWalk && onPlaceWalk());
+    this._bind(this.btnStageTheme, () => onCycleTheme && onCycleTheme());
     if (this.zoneNameInput && typeof this.zoneNameInput.addEventListener === "function") {
       this.zoneNameInput.addEventListener("change", (event) => {
         const input = event && event.target ? event.target : this.zoneNameInput;
@@ -804,6 +807,8 @@ export class HudController {
     assets = null,
     creator = null,
     places = null,
+    theme = null,
+    themeLabel = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -1119,6 +1124,11 @@ export class HudController {
     this._setDisabled(this.btnPlaceRegister, false);
     this._setDisabled(this.btnPlaceWalk, false);
     this._setDisabled(this.btnPlaceDemo, false);
+    if (this.btnStageTheme) {
+      const label = themeLabel || "미드나잇";
+      const text = `무대 · ${label}`;
+      if (this.btnStageTheme.textContent !== text) this.btnStageTheme.textContent = text;
+    }
     if (this.placeSummaryEl && places) {
       const text = places.summary || "장소 0곳";
       if (text !== this._lastPlaceText) {

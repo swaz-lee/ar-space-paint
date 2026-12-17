@@ -397,6 +397,7 @@ export class XRSessionController {
         list: this.places.map((place) => ({ id: place.id, name: place.name, radiusMeters: place.radiusMeters, active: place.id === this.activePlaceId })),
       },
       theme: this.stageTheme,
+      themeLabel: (STAGE_CONFIG.themes.find((t) => t.id === this.stageTheme) || STAGE_CONFIG.themes[0]).label,
       selectedEntityText: selectedEntity && selectedEntity.text ? { ...selectedEntity.text } : null,
       bannerText: this.bannerText,
       stickerGlyph: this.stickerGlyph,
@@ -1183,6 +1184,7 @@ export class XRSessionController {
       this._syncBrushTipIndicatorVisibility();
 
       this.sceneManager.showCanvas(true);
+      this._applyStageTheme();
 
       session.addEventListener("end", () => {
         this._cleanupAfterEnd("AR 세션이 종료되었습니다.", "대기 중");
@@ -1243,6 +1245,7 @@ export class XRSessionController {
 
     this.sceneManager.showCanvas(false);
     this.sceneManager.setupPreviewEnvironment();
+    this._applyStageTheme();
     this._applyPreviewCameraOrbit();
     this._syncBrushTipIndicatorVisibility();
     this._syncObjects();
@@ -1693,6 +1696,30 @@ export class XRSessionController {
     this._status(`연쇄 규칙 ${count}개를 지웠습니다.`);
     this._emitState();
     return true;
+  }
+
+  // ===================== 무대 테마 (0.22.0) =====================
+
+  _applyStageTheme() {
+    if (!this.sceneManager || typeof this.sceneManager.setStageTheme !== "function") return;
+    this.sceneManager.setStageTheme(this.stageTheme, { isAR: this.mode === "ar" });
+  }
+
+  setStageTheme(themeId) {
+    const theme = STAGE_CONFIG.themes.find((t) => t.id === themeId);
+    if (!theme) return null;
+    this.stageTheme = theme.id;
+    this._applyStageTheme();
+    this._touchScene();
+    this._status(`무대 테마 “${theme.label}” — 조명·안개·바닥·글로우가 바뀌었습니다(장면에 저장됩니다).`);
+    this._emitState();
+    return theme.id;
+  }
+
+  cycleStageTheme() {
+    const index = STAGE_CONFIG.themes.findIndex((t) => t.id === this.stageTheme);
+    const next = STAGE_CONFIG.themes[(index + 1) % STAGE_CONFIG.themes.length];
+    return this.setStageTheme(next.id);
   }
 
   // ===================== 다중 제작자 질서 (0.21.0) =====================
@@ -2492,6 +2519,7 @@ export class XRSessionController {
       this.stageTheme = STAGE_CONFIG.themes.some((t) => t.id === (materialized.settings && materialized.settings.theme))
         ? materialized.settings.theme
         : STAGE_CONFIG.defaultTheme;
+      this._applyStageTheme();
       if (!this._creatorNameTouched && materialized.settings && materialized.settings.creatorName) {
         this.creatorName = materialized.settings.creatorName;
       }

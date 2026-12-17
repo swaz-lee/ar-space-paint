@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.21.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.22.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -523,7 +523,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.21.0 · schema 5</span>
+            <span id="version-label" class="badge">v0.22.0 · schema 5</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -734,8 +734,9 @@
               <button class="chip-btn" type="button" data-template="safety">안전구역</button>
               <button class="chip-btn" type="button" data-template="photozone">포토존</button>
             </div>
-            <div class="chip-group" role="group" aria-label="격자">
+            <div class="chip-group" role="group" aria-label="격자·무대">
               <button id="btn-grid-snap" class="chip-btn" type="button">격자 10cm</button>
+              <button id="btn-stage-theme" class="chip-btn" type="button">무대 · 미드나잇</button>
             </div>
             <div class="chip-group" role="group" aria-label="현실 공간 레이어">
               <button id="btn-place-register" class="chip-btn" type="button">이 장소 등록</button>
@@ -862,6 +863,9 @@
         },
         onPlaceWalk: () => {
           if (controller) controller.simulatePlaceWalk();
+        },
+        onCycleTheme: () => {
+          if (controller) controller.cycleStageTheme();
         },
         onSetEntityTrigger: (kind) => {
           if (controller) controller.setSelectedEntityTrigger(kind);

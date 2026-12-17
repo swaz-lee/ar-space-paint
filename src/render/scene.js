@@ -1,7 +1,7 @@
 // [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
 
 import * as THREE from "three";
-import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG, ASSET_CONFIG } from "../config.js";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG, ASSET_CONFIG, STAGE_CONFIG } from "../config.js";
 import { createLabelTexture, labelTextureKey } from "./text-texture.js";
 import { getImageTexture, imageTextureKey } from "./image-texture.js";
 
@@ -49,6 +49,19 @@ export class SceneManager {
     const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
     dirLight.position.set(1, 3, 2);
     this.scene.add(dirLight);
+
+    // 무대 조명(0.22.0) — 하늘/땅 반구광 + 반대편 림 라이트로 입체감을 준다
+    this.ambientLight = ambientLight;
+    this.dirLight = dirLight;
+    this.hemiLight = new THREE.HemisphereLight(0x2a3a55, 0x0b0e15, 0.5);
+    this.scene.add(this.hemiLight);
+    this.rimLight = new THREE.DirectionalLight(0x5ce1e6, 0.3);
+    this.rimLight.position.set(-2.2, 1.4, -1.8);
+    this.scene.add(this.rimLight);
+    this.stageTheme = STAGE_CONFIG.defaultTheme;
+    this.isARMode = false;
+    this._glowTexture = null;
+    this._glowTextureReady = false;
 
     this.strokeGroup = new THREE.Group();
     this.strokeGroup.name = "strokeGroup";
@@ -147,11 +160,13 @@ export class SceneManager {
   }
 
   showCanvas(isAR) {
+    this.isARMode = Boolean(isAR);
     this.renderer.xr.enabled = isAR;
     this.renderer.domElement.style.display = "block";
     if (!isAR) {
       this.renderer.setSize(window.innerWidth, window.innerHeight);
     }
+    this.setStageTheme(this.stageTheme, { isAR: this.isARMode });
   }
 
   hideCanvas() {
@@ -159,6 +174,126 @@ export class SceneManager {
     this.setBrushTipVisible(false);
     this.setGeoAnchor({ visible: false });
     this.renderer.domElement.style.display = "none";
+  }
+
+  // ===================== 무대 테마 — 조명·안개·바닥·글로우 (0.22.0) =====================
+
+  /** 방사형 글로우 텍스처 — 캔버스가 없으면 null(색판 가산 혼합으로 대체) */
+  getGlowTexture() {
+    if (this._glowTextureReady) return this._glowTexture;
+    this._glowTextureReady = true;
+    if (typeof document === "undefined" || typeof document.createElement !== "function") {
+      this._glowTexture = null;
+      return null;
+    }
+    try {
+      const size = 128;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+      if (!ctx || typeof ctx.createRadialGradient !== "function") {
+        this._glowTexture = null;
+        return null;
+      }
+      const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      gradient.addColorStop(0, "rgba(255,255,255,0.95)");
+      gradient.addColorStop(0.35, "rgba(255,255,255,0.35)");
+      gradient.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, size, size);
+      const texture = new THREE.CanvasTexture(canvas);
+      if (THREE.SRGBColorSpace) texture.colorSpace = THREE.SRGBColorSpace;
+      this._glowTexture = texture;
+    } catch (_) {
+      this._glowTexture = null;
+    }
+    return this._glowTexture;
+  }
+
+  /** 무대 테마 적용 — 미드나잇 / 네온 / 자연광. AR 에서는 안개를 끈다(현실 카메라를 흐리지 않게) */
+  setStageTheme(themeId, { isAR = null } = {}) {
+    const theme = STAGE_CONFIG.themes.find((t) => t.id === themeId) || STAGE_CONFIG.themes[0];
+    this.stageTheme = theme.id;
+    if (isAR !== null) this.isARMode = Boolean(isAR);
+
+    if (this.ambientLight) {
+      this.ambientLight.intensity = theme.ambient + 0.4;
+      this.ambientLight.color.setHex(theme.sky);
+    }
+    if (this.dirLight) {
+      this.dirLight.intensity = theme.sunIntensity;
+      this.dirLight.color.setHex(theme.sun);
+    }
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(theme.sky);
+      this.hemiLight.groundColor.setHex(theme.ground);
+      this.hemiLight.intensity = 0.55;
+    }
+    if (this.rimLight) {
+      this.rimLight.color.setHex(theme.rim);
+      this.rimLight.intensity = theme.rimIntensity;
+    }
+    if (this.isARMode) {
+      this.scene.fog = null;
+    } else {
+      this.scene.fog = new THREE.FogExp2(theme.fog, theme.fogDensity);
+    }
+    if (this.renderer) {
+      if (THREE.ACESFilmicToneMapping !== undefined) this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = theme.exposure;
+      if (THREE.SRGBColorSpace && "outputColorSpace" in this.renderer) this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    }
+    this._applyStageFloor(theme);
+    if (this.shadowGroup) this.shadowGroup.visible = !this.isARMode;
+    return theme;
+  }
+
+  /** 미리보기 바닥 무대 — 어두운 원판 + 발광 동심 링(공간의 '바닥'과 깊이감을 만든다) */
+  _applyStageFloor(theme) {
+    if (!this.stageGroup && !this.previewGrid) return;
+    if (!this.stageGroup) {
+      const group = new THREE.Group();
+      group.name = "stageFloor";
+      const floorY = HIT_TEST_CONFIG.fallbackFloorHeightMeters - 0.004;
+      const discGeo = new THREE.CircleGeometry(3.6, 64);
+      discGeo.rotateX(-Math.PI / 2);
+      const discMat = new THREE.MeshBasicMaterial({ color: theme.floor, transparent: true, opacity: 0.55, depthWrite: false });
+      const disc = new THREE.Mesh(discGeo, discMat);
+      disc.name = "stageDisc";
+      disc.position.y = floorY;
+      group.add(disc);
+
+      const ringMat = () =>
+        new THREE.MeshBasicMaterial({ color: theme.glow, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+      const rings = [1.15, 2.35, 3.3].map((radius, index) => {
+        const geo = new THREE.RingGeometry(radius - 0.012, radius + 0.012, 96);
+        geo.rotateX(-Math.PI / 2);
+        const mesh = new THREE.Mesh(geo, ringMat());
+        mesh.position.y = floorY + 0.002 + index * 0.0005;
+        mesh.name = `stageRing${index}`;
+        group.add(mesh);
+        return mesh;
+      });
+      const glowGeo = new THREE.RingGeometry(0.0, 1.1, 64);
+      glowGeo.rotateX(-Math.PI / 2);
+      const glowMat = new THREE.MeshBasicMaterial({ color: theme.glow, transparent: true, opacity: 0.07, depthWrite: false, blending: THREE.AdditiveBlending });
+      const centerGlow = new THREE.Mesh(glowGeo, glowMat);
+      centerGlow.position.y = floorY + 0.001;
+      centerGlow.name = "stageCenterGlow";
+      group.add(centerGlow);
+
+      this.scene.add(group);
+      this.stageGroup = group;
+      this._stageFloorParts = { disc, discMat, rings, centerGlow, glowMat };
+    }
+    const parts = this._stageFloorParts;
+    if (!parts) return;
+    parts.discMat.color.setHex(theme.floor);
+    parts.glowMat.color.setHex(theme.glow);
+    for (const ring of parts.rings) ring.material.color.setHex(theme.glow);
+    parts.centerGlow.material.color.setHex(theme.glow);
+    this.stageGroup.visible = !this.isARMode;
   }
 
   setupPreviewEnvironment() {
@@ -171,6 +306,9 @@ export class SceneManager {
       this.previewGrid.position.y = HIT_TEST_CONFIG.fallbackFloorHeightMeters;
       this.scene.add(this.previewGrid);
     }
+    // 무대 바닥·조명을 지금 테마로 맞춘다(안개 포함)
+    this.isARMode = false;
+    this.setStageTheme(this.stageTheme, { isAR: false });
   }
 
   teardownPreviewEnvironment() {
@@ -180,6 +318,21 @@ export class SceneManager {
       this.previewGrid.material.dispose();
       this.previewGrid = null;
     }
+    if (this.stageGroup) {
+      this.scene.remove(this.stageGroup);
+      this.stageGroup.traverse((node) => {
+        if (node.geometry) node.geometry.dispose();
+        if (node.material) node.material.dispose();
+      });
+      this.stageGroup = null;
+      this._stageFloorParts = null;
+    }
+    if (this.shadowGroup) {
+      this.scene.remove(this.shadowGroup);
+      this.shadowGroup = null;
+      this._shadowMeshes = null;
+    }
+    this.scene.fog = null;
   }
 
   setReticleFromMatrix(matrixArray, isAirMode = false) {
@@ -633,8 +786,30 @@ export class SceneManager {
     outline.visible = false;
     group.add(outline);
 
+    // 글로우(활성·선택 강조) — 가산 혼합 판을 개체 뒤에 겹쳐 빛나 보이게 한다 (0.22.0)
+    let glow = null;
+    if (isFlat) {
+      const glowTexture = this.getGlowTexture();
+      const glowMaterial = new THREE.MeshBasicMaterial({
+        color: 0x5ce1e6,
+        transparent: true,
+        opacity: glowTexture ? 0.55 : 0.22,
+        map: glowTexture || null,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      glow = new THREE.Mesh(geometry, glowMaterial);
+      glow.name = `entityGlow_${entity.id}`;
+      glow.position.z = -0.12;
+      glow.scale.set(2.4, 2.4, 1);
+      glow.visible = false;
+      glow.renderOrder = -1;
+      group.add(glow);
+    }
+
     this.entityGroup.add(group);
-    const entry = { group, mesh, outline, material, outlineMaterial, kind: entity.kind, textKey: null, imageKey: null };
+    const entry = { group, mesh, outline, glow, material, outlineMaterial, kind: entity.kind, textKey: null, imageKey: null };
     this._entityMeshes.set(entity.id, entry);
     this.updateTextMaterial(entry, entity);
     return entry;
@@ -695,7 +870,8 @@ export class SceneManager {
       entry.group.visible = !entity.hidden;
       const warning = warningIds.includes(entity.id);
       const active = activeIds.includes(entity.id);
-      entry.outline.visible = warning || active || entity.id === selectedId;
+      const highlighted = warning || active || entity.id === selectedId;
+      entry.outline.visible = highlighted;
       entry.outlineMaterial.color.setHex(
         warning
           ? ENTITY_CONFIG.warningColor
@@ -703,11 +879,58 @@ export class SceneManager {
             ? SLATE_CONFIG.lockedColor
             : ENTITY_CONFIG.selectedColor
       );
+      if (entry.glow) {
+        const theme = STAGE_CONFIG.themes.find((t) => t.id === this.stageTheme) || STAGE_CONFIG.themes[0];
+        entry.glow.visible = highlighted && !entity.hidden;
+        entry.glow.material.color.setHex(active ? theme.glow : warning ? 0xff4d5e : theme.glow);
+        entry.glow.material.opacity = active ? 0.7 : warning ? 0.5 : 0.35;
+      }
       if (entry.material.emissive) {
         entry.material.emissive.setHex(warning ? 0x5a0d13 : 0x000000);
         if (active) entry.material.emissive.setHex(0x1f3a12);
       }
     }
+    this._syncEntityShadows(entities);
+  }
+
+  /** 개체 아래 부드러운 그림자 — 공간에 '바닥'이 느껴지게 하는 가짜 접지 그림자 (0.22.0) */
+  _syncEntityShadows(entities) {
+    if (!this.shadowGroup) {
+      this.shadowGroup = new THREE.Group();
+      this.shadowGroup.name = "shadowGroup";
+      this.scene.add(this.shadowGroup);
+      this._shadowMeshes = new Map();
+    }
+    const alive = new Set((entities || []).map((e) => e.id));
+    for (const [id, mesh] of this._shadowMeshes) {
+      if (!alive.has(id)) {
+        this.shadowGroup.remove(mesh);
+        mesh.material.dispose();
+        this._shadowMeshes.delete(id);
+      }
+    }
+    const floorY = HIT_TEST_CONFIG.fallbackFloorHeightMeters + 0.004;
+    const shadowGeo = this._shadowGeometry || (this._shadowGeometry = (() => {
+      const geo = new THREE.CircleGeometry(0.5, 24);
+      geo.rotateX(-Math.PI / 2);
+      return geo;
+    })());
+    for (const entity of entities || []) {
+      let mesh = this._shadowMeshes.get(entity.id);
+      if (!mesh) {
+        const material = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: STAGE_CONFIG.shadowOpacity, depthWrite: false });
+        mesh = new THREE.Mesh(shadowGeo, material);
+        mesh.name = `shadow_${entity.id}`;
+        this.shadowGroup.add(mesh);
+        this._shadowMeshes.set(entity.id, mesh);
+      }
+      const groundY = this.isARMode ? entity.center[1] - entity.size[1] / 2 - 0.02 : floorY;
+      mesh.position.set(entity.center[0], groundY, entity.center[2]);
+      const radius = Math.max(0.12, Math.max(entity.size[0], entity.size[2]) * STAGE_CONFIG.shadowRadiusFactor);
+      mesh.scale.set(radius * 2, 1, radius * 2);
+      mesh.visible = !entity.hidden;
+    }
+    this.shadowGroup.visible = !this.isARMode;
   }
 
   applyEntityTransforms(entities) {
