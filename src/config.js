@@ -1,7 +1,7 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.19.0";
-export const SCHEMA_VERSION = 4;
+export const APP_VERSION = "0.20.0";
+export const SCHEMA_VERSION = 5;
 
 export const DRAW_MODES = {
   PHONE_BRUSH: "phoneBrush",
@@ -92,6 +92,17 @@ export const BRUSH_CONFIG = {
   defaultColor: "#ff5a5f",
   defaultWidthMeters: 0.02,
   phoneBrushWidthMeters: 0.01, // 폰 붓 기본굵기(모드별 기본값)
+  // 0.20.0 — 다른 방식의 페인팅: 네온(발광) 획. 획마다 brush.style 로 저장된다
+  styles: [
+    { id: "solid", label: "일반" },
+    { id: "neon", label: "네온" },
+  ],
+  defaultStyle: "solid",
+  neon: {
+    haloPointsScale: 2.6, // 발광 점 크기 배율
+    haloOpacity: 0.32,
+    coreOpacity: 0.95,
+  },
 };
 
 /** 지우개(0.9.0) — 탭한 지점에서 가장 가까운 획을 지운다 */
@@ -347,6 +358,64 @@ export const GRID_CONFIG = {
   maxY: 3.0,
 };
 
+/**
+ * 이미지 포스터·로고 (0.20.0) — 기본 도형을 넘어 실제 광고물·작품을 공간에 세운다.
+ * 이미지는 장면의 assets[] 에 data URL 로 저장되고 개체(imageId)가 참조한다.
+ * QR 이진 포장에는 원본이 담기지 않으므로 QR 로 받은 쪽은 색판(자리표시)으로 보인다 — 전체는 링크/JSON.
+ */
+export const ASSET_CONFIG = {
+  maxAssets: 8,
+  maxDataUrlLength: 800000, // data URL 길이 상한(약 600KB 원본)
+  maxFileBytes: 600000,
+  allowedMime: ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"],
+  nameMaxLength: 24,
+  maxDimension: 2048,
+  defaultWidth: 600,
+  defaultHeight: 800,
+  posterSize: [0.7, 0.9, 0.02],
+  fallbackColor: 0x1b2230,
+  presets: [
+    { id: "sale", name: "SALE 50%", label: "세일" },
+    { id: "open", name: "GRAND OPEN", label: "오픈" },
+    { id: "art", name: "ART SPACE", label: "작품" },
+    { id: "arrow", name: "→ NEXT", label: "안내" },
+    { id: "neon", name: "NEON LOGO", label: "네온" },
+    { id: "safe", name: "KEEP CLEAR", label: "안전" },
+  ],
+};
+
+/**
+ * 현실 공간 레이어 — 장소(Place)별로 등록된 장면을 GPS 로 자동 매칭·전환한다 (0.21.0).
+ * 장소 목록은 장면 파일과 분리해 localStorage 에 두고, 각 장소의 scene 은 검증된 장면 JSON 이다.
+ */
+export const PLACE_CONFIG = {
+  storageKey: "ar_space_paint:v2:places",
+  maxPlaces: 12,
+  nameMaxLength: 24,
+  defaultRadiusMeters: 30,
+  minRadiusMeters: 5,
+  maxRadiusMeters: 200,
+  hysteresisMeters: 3,
+  switchCooldownMs: 2500, // 같은 장소가 연달아 재진입하지 않게
+  autoSwitch: true,
+  demoSpacingMeters: 60, // 데모 장소 3곳 간 거리
+  creatorNameMaxLength: 16,
+  defaultCreatorName: "나",
+};
+
+/** 무대 테마 (0.22.0) — 조명·안개·바닥·글로우로 공간 분위기를 바꾼다 */
+export const STAGE_CONFIG = {
+  defaultTheme: "midnight",
+  themes: [
+    { id: "midnight", label: "미드나잇", fog: 0x0a0f18, fogDensity: 0.035, sky: 0x2a3a55, ground: 0x0b0e15, ambient: 0.55, sun: 0xdbeafe, sunIntensity: 0.9, rim: 0x5ce1e6, rimIntensity: 0.35, floor: 0x1b2a44, glow: 0x5ce1e6, exposure: 1.05 },
+    { id: "neon", label: "네온", fog: 0x12081f, fogDensity: 0.05, sky: 0x4a2a7a, ground: 0x140a20, ambient: 0.5, sun: 0xff7ab6, sunIntensity: 0.75, rim: 0xb07cff, rimIntensity: 0.6, floor: 0x2a1648, glow: 0xff7ab6, exposure: 1.15 },
+    { id: "daylight", label: "자연광", fog: 0xdce8f2, fogDensity: 0.014, sky: 0xeaf4ff, ground: 0x8a8f96, ambient: 0.85, sun: 0xfff6e0, sunIntensity: 1.15, rim: 0x9bd0ff, rimIntensity: 0.2, floor: 0xb9c7d6, glow: 0x38bdf8, exposure: 1.0 },
+  ],
+  glowSpriteSizeFactor: 2.4,
+  shadowOpacity: 0.32,
+  shadowRadiusFactor: 1.1,
+};
+
 export const XR_CONFIG = {
   sessionMode: "immersive-ar",
   requiredFeatures: ["hit-test"],
@@ -412,6 +481,7 @@ export const ENTITY_CONFIG = {
     PANEL: "panel",
     BANNER: "banner", // 0.14.0 — 공간에 세우는 3D 문자 배너
     STICKER: "sticker", // 0.14.0 — 글리프(이모지·기호) 스티커 스탬프
+    IMAGE: "image", // 0.20.0 — 이미지 포스터·로고 패널(자산 참조 imageId)
   },
   labels: {
     cube: "큐브",
@@ -420,6 +490,7 @@ export const ENTITY_CONFIG = {
     panel: "패널",
     banner: "배너",
     sticker: "스티커",
+    image: "포스터",
   },
   defaultSizes: {
     cube: [0.25, 0.25, 0.25],
@@ -428,6 +499,7 @@ export const ENTITY_CONFIG = {
     panel: [0.6, 0.4, 0.03],
     banner: [0.9, 0.26, 0.02],
     sticker: [0.24, 0.24, 0.02],
+    image: [0.7, 0.9, 0.02],
   },
   colors: {
     cube: 0x6ea8ff,
@@ -436,6 +508,7 @@ export const ENTITY_CONFIG = {
     panel: 0x7cf29c,
     banner: 0x0b1220,
     sticker: 0x38bdf8,
+    image: 0x1b2230,
   },
   placeDistanceMeters: 1.2,
   placeLiftMeters: 0.02,
@@ -578,7 +651,7 @@ export const GEO_CONFIG = {
  * 모든 좌표는 로컬 앵커 원점 기준 미터(m) 좌표로 저장하고, 기기 절대좌표·Three.js 객체는 섞지 않는다.
  */
 export const SCENE_CONFIG = {
-  schemaVersion: 4,
+  schemaVersion: 5,
   storageKey: "ar_space_paint:v2:autosave",
   metaKey: "ar_space_paint:v2:meta",
   corruptKeyPrefix: "ar_space_paint:corrupt:",

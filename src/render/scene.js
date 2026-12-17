@@ -1,8 +1,9 @@
 // [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
 
 import * as THREE from "three";
-import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG } from "../config.js";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG, ASSET_CONFIG } from "../config.js";
 import { createLabelTexture, labelTextureKey } from "./text-texture.js";
+import { getImageTexture, imageTextureKey } from "./image-texture.js";
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const UNIT_BOX_EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
@@ -528,8 +529,8 @@ export class SceneManager {
     if (kind === ENTITY_CONFIG.KINDS.PILLAR) {
       return new THREE.CylinderGeometry(0.5, 0.5, 1, 20);
     }
-    if (kind === ENTITY_CONFIG.KINDS.BANNER || kind === ENTITY_CONFIG.KINDS.STICKER) {
-      // 글자는 XY 평면에 그려 +z 를 바라본다(빌보드가 카메라 쪽으로 돌린다)
+    if (kind === ENTITY_CONFIG.KINDS.BANNER || kind === ENTITY_CONFIG.KINDS.STICKER || kind === ENTITY_CONFIG.KINDS.IMAGE) {
+      // 글자·포스터는 XY 평면에 그려 +z 를 바라본다(빌보드가 카메라 쪽으로 돌린다)
       return new THREE.PlaneGeometry(1, 1);
     }
     return UNIT_BOX;
@@ -561,6 +562,39 @@ export class SceneManager {
     return true;
   }
 
+  /** 포스터·로고 메시의 이미지 재질을 자산에 맞춰 갱신한다 (0.20.0) — 이미지가 없거나 로드 전이면 색판 */
+  updateImageMaterial(entry, entity, asset) {
+    if (!entry || entry.kind !== ENTITY_CONFIG.KINDS.IMAGE) return false;
+    const key = imageTextureKey(asset) || "none";
+    if (entry.imageKey === key) return false;
+    if (entry.material.map) {
+      entry.material.map.dispose();
+      entry.material.map = null;
+    }
+    const applyFallback = () => {
+      entry.material.color.setHex(ASSET_CONFIG.fallbackColor);
+      entry.material.opacity = 0.82;
+      entry.material.needsUpdate = true;
+    };
+    const applyTexture = (texture) => {
+      if (!texture || !entry.material) return;
+      if (entry.material.map && entry.material.map !== texture) entry.material.map.dispose();
+      entry.material.map = texture;
+      entry.material.color.setHex(0xffffff);
+      entry.material.opacity = 1;
+      entry.material.needsUpdate = true;
+    };
+    if (asset && asset.dataUrl) {
+      const ready = getImageTexture(asset, applyTexture);
+      if (ready) applyTexture(ready);
+      else applyFallback();
+    } else {
+      applyFallback();
+    }
+    entry.imageKey = key;
+    return true;
+  }
+
   ensureEntityMesh(entity) {
     const existing = this._entityMeshes.get(entity.id);
     if (existing) return existing;
@@ -570,7 +604,8 @@ export class SceneManager {
 
     const geometry = this.createEntityGeometry(entity.kind);
     const isTextual = entity.kind === ENTITY_CONFIG.KINDS.BANNER || entity.kind === ENTITY_CONFIG.KINDS.STICKER;
-    const material = isTextual
+    const isFlat = isTextual || entity.kind === ENTITY_CONFIG.KINDS.IMAGE;
+    const material = isFlat
       ? new THREE.MeshBasicMaterial({
           color: new THREE.Color(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.banner),
           transparent: true,
@@ -599,7 +634,7 @@ export class SceneManager {
     group.add(outline);
 
     this.entityGroup.add(group);
-    const entry = { group, mesh, outline, material, outlineMaterial, kind: entity.kind, textKey: null };
+    const entry = { group, mesh, outline, material, outlineMaterial, kind: entity.kind, textKey: null, imageKey: null };
     this._entityMeshes.set(entity.id, entry);
     this.updateTextMaterial(entry, entity);
     return entry;
@@ -635,15 +670,22 @@ export class SceneManager {
     this._entityMeshes.delete(id);
   }
 
-  syncEntities(entities, { selectedId = null, warningIds = [], activeIds = [] } = {}) {
+  syncEntities(entities, { selectedId = null, warningIds = [], activeIds = [], assets = [] } = {}) {
     const alive = new Set(entities.map((e) => e.id));
     for (const id of [...this._entityMeshes.keys()]) {
       if (!alive.has(id)) this.removeEntityMesh(id);
+    }
+    const assetById = new Map();
+    for (const asset of assets || []) {
+      if (asset && asset.id) assetById.set(asset.id, asset);
     }
 
     for (const entity of entities) {
       const entry = this.ensureEntityMesh(entity);
       this.updateTextMaterial(entry, entity);
+      if (entity.kind === ENTITY_CONFIG.KINDS.IMAGE) {
+        this.updateImageMaterial(entry, entity, entity.imageId ? assetById.get(entity.imageId) || null : null);
+      }
       this.setEntityTransform(entity.id, entity.center, entity.size, {
         rotationY: entity.rotationY,
         scaleMul: entity.scaleMul,

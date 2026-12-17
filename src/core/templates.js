@@ -4,6 +4,7 @@
 
 import { APP_VERSION, SCHEMA_VERSION } from "../config.js";
 import { createMotionRig, createWaypointPath } from "./motion.js";
+import { presetAsset } from "./asset-presets.js";
 
 const COORDINATE_SPACE = {
   basis: "local-anchor",
@@ -99,7 +100,13 @@ const BUILDERS = {
     const zones = [
       zone("z_hall", "전시 홀", [0, 1.1, 0], [3.2, 2.2, 4.0], 0, "#59c3ff", 0.6),
     ];
+    // 0.20.0 — 작품 포스터(프리셋 SVG) 한 점: 실제 광고물·작품 패널의 첫 예
+    const posterAsset = presetAsset("art");
     const entities = [
+      entity("e_poster", "image", [-1.2, 0.82, 1.2], [0.62, 0.82, 0.02], {
+        imageId: posterAsset ? posterAsset.id : null,
+        billboard: true,
+      }),
       entity("e_art1", "banner", [-1.2, 1.35, 1.2], [0.6, 0.24, 0.02], {
         text: { content: "빛의 결", color: "#ffffff", background: "#1b2230" },
         billboard: true,
@@ -145,7 +152,7 @@ const BUILDERS = {
         { kind: "speed", targetId: "e_trail", value: 2 },
       ]),
     ];
-    return { zones, entities, chains };
+    return { zones, entities, chains, assets: posterAsset ? [posterAsset] : [] };
   },
 
   /** 공사 안전구역 — 빗금 경고존에 들어가면 경고 배너가 켜지고 이동 개체가 멈춘다 */
@@ -250,7 +257,7 @@ export const TEMPLATE_IDS = Object.keys(BUILDERS);
 export function buildTemplateScene(id, { projectId = `proj_tpl_${id}`, revision = 1 } = {}) {
   const build = BUILDERS[id];
   if (!build) return null;
-  const { zones, entities, chains } = build();
+  const { zones, entities, chains, assets = [] } = build();
   return {
     schemaVersion: SCHEMA_VERSION,
     appVersion: APP_VERSION,
@@ -262,7 +269,8 @@ export function buildTemplateScene(id, { projectId = `proj_tpl_${id}`, revision 
     zones,
     entities,
     strokes: [],
+    assets,
     chains,
-    settings: { gridSnap: false, template: id },
+    settings: { gridSnap: false, template: id, theme: "midnight", creatorName: null },
   };
 }

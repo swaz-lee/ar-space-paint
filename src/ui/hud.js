@@ -26,6 +26,9 @@ export class HudController {
     onToggleEraser,
     onSelectBrushColor,
     onSelectBrushWidth,
+    onSelectBrushStyle,
+    onAssetPreset,
+    onImageFile,
     onSetEntityTrigger,
     onClearEntityTrigger,
     onSceneShare,
@@ -104,6 +107,7 @@ export class HudController {
     this.btnSlateNear = document.getElementById("btn-slate-near");
     this.btnSlateFar = document.getElementById("btn-slate-far");
     this.btnEraser = document.getElementById("btn-eraser");
+    this.btnBrushNeon = document.getElementById("btn-brush-neon");
     this.btnTriggerNear = document.getElementById("btn-trigger-near");
     this.btnTriggerTap = document.getElementById("btn-trigger-tap");
     this.btnTriggerGaze = document.getElementById("btn-trigger-gaze");
@@ -173,6 +177,16 @@ export class HudController {
     this.btnEntityPanel = document.getElementById("btn-entity-panel");
     this.btnEntityBanner = document.getElementById("btn-entity-banner");
     this.btnEntitySticker = document.getElementById("btn-entity-sticker");
+    this.btnEntityImage = document.getElementById("btn-entity-image");
+    this.btnImageUpload = document.getElementById("btn-image-upload");
+    this.entityImageFile = document.getElementById("entity-image-file");
+    this.assetSummaryEl = document.getElementById("asset-summary");
+    this.assetPresetButtons =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll("[data-asset-preset]"))
+        : [];
+    this._lastAssetSummary = "";
+    this._brushStyle = "solid";
     this.entityTextInput = document.getElementById("entity-text-input");
     this.btnTextColor = document.getElementById("btn-text-color");
     this.btnEntityHide = document.getElementById("btn-entity-hide");
@@ -283,6 +297,24 @@ export class HudController {
     this._bind(this.btnUndoStroke, () => onUndoStroke && onUndoStroke());
     this._bind(this.btnRedoStroke, () => onRedoStroke && onRedoStroke());
     this._bind(this.btnEraser, () => onToggleEraser && onToggleEraser());
+    this._bind(this.btnBrushNeon, () => onSelectBrushStyle && onSelectBrushStyle(this._brushStyle === "neon" ? "solid" : "neon"));
+    this._bind(this.btnEntityImage, () => onPlaceEntity && onPlaceEntity("image"));
+    for (const btn of this.assetPresetButtons) {
+      this._bind(btn, () => onAssetPreset && onAssetPreset(btn.dataset.assetPreset));
+    }
+    this._bind(this.btnImageUpload, () => {
+      if (this.entityImageFile && typeof this.entityImageFile.click === "function") this.entityImageFile.click();
+    });
+    if (this.entityImageFile && typeof this.entityImageFile.addEventListener === "function") {
+      this.entityImageFile.addEventListener("change", (event) => {
+        const input = event && event.target ? event.target : this.entityImageFile;
+        const file = input && input.files && input.files[0] ? input.files[0] : null;
+        if (file && onImageFile) onImageFile(file);
+        try {
+          input.value = "";
+        } catch (_) {}
+      });
+    }
     this._bind(this.btnTriggerNear, () => onSetEntityTrigger && onSetEntityTrigger("proximity"));
     this._bind(this.btnTriggerTap, () => onSetEntityTrigger && onSetEntityTrigger("tap"));
     this._bind(this.btnTriggerGaze, () => onSetEntityTrigger && onSetEntityTrigger("gaze"));
@@ -745,6 +777,7 @@ export class HudController {
     walk = null,
     bannerText = "",
     stickerGlyph = null,
+    assets = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -795,6 +828,10 @@ export class HudController {
       const meters = Number(btn.dataset.brushWidth);
       this._setActive(btn, activeWidth !== null && Math.abs(meters - activeWidth) < 1e-6);
     }
+    // 붓 스타일(0.20.0) — 네온 발광 획
+    this._brushStyle = brush && brush.style ? brush.style : "solid";
+    this._setDisabled(this.btnBrushNeon, !running);
+    this._setActive(this.btnBrushNeon, this._brushStyle === "neon");
     this._setActive(this.btnSlateLock, Boolean(slateState && slateState.locked));
     this._setActive(this.btnSlateHide, Boolean(slateState && !slateState.visible));
     if (this.btnSlateLock) {
@@ -820,9 +857,11 @@ export class HudController {
     const triggerKind = selectedEntityTrigger ? selectedEntityTrigger.kind : null;
     this._setDisabled(this.btnTriggerNear, !running || !hasEntitySelection);
     this._setDisabled(this.btnTriggerTap, !running || !hasEntitySelection);
+    this._setDisabled(this.btnTriggerGaze, !running || !hasEntitySelection);
     this._setDisabled(this.btnTriggerClear, !running || !hasEntitySelection || !selectedEntityTrigger);
     this._setActive(this.btnTriggerNear, triggerKind === "proximity");
     this._setActive(this.btnTriggerTap, triggerKind === "tap");
+    this._setActive(this.btnTriggerGaze, triggerKind === "gaze");
     if (this.triggerSummaryEl && triggerSummary) {
       if (triggerSummary !== this._lastTriggerText) {
         this.triggerSummaryEl.textContent = triggerSummary;
@@ -878,6 +917,17 @@ export class HudController {
     this._setDisabled(this.btnEntityPanel, !running);
     this._setDisabled(this.btnEntityBanner, !running);
     this._setDisabled(this.btnEntitySticker, !running);
+    this._setDisabled(this.btnEntityImage, !running);
+    for (const btn of this.assetPresetButtons) {
+      this._setActive(btn, Boolean(assets && assets.selectedPreset === btn.dataset.assetPreset));
+    }
+    if (this.assetSummaryEl && assets) {
+      const assetText = assets.summary || "이미지 0장";
+      if (assetText !== this._lastAssetSummary) {
+        this.assetSummaryEl.textContent = assetText;
+        this._lastAssetSummary = assetText;
+      }
+    }
     this._setDisabled(this.btnEntityBigger, !running || !hasEntitySelection);
     this._setDisabled(this.btnEntitySmaller, !running || !hasEntitySelection);
     this._setDisabled(this.btnEntityDelete, !running || !hasEntitySelection);

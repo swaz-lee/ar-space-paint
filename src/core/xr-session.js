@@ -29,6 +29,9 @@ import {
   COLLAB_CONFIG,
   WALK_CONFIG,
   GAZE_CONFIG,
+  ASSET_CONFIG,
+  STAGE_CONFIG,
+  PLACE_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -39,6 +42,8 @@ import { SlateManager, shouldSplitSlateStroke } from "./slate.js";
 import { HistoryManager, createSceneSnapshot } from "./history.js";
 import { InteractionManager, describeTriggers } from "./interaction.js";
 import { GazeTracker } from "./gaze.js";
+import { normalizeAsset, normalizeAssets, upsertAsset, findAsset, nextAssetId, describeAssets } from "./assets.js";
+import { presetAsset } from "./asset-presets.js";
 import { encodeShareCode, decodeShareCode, buildShareUrl, parseShareHash } from "./share.js";
 import {
   createWaypointPath,
@@ -112,8 +117,11 @@ export class XRSessionController {
 
     // 되돌리기/다시 실행(0.9.0) — 장면 데이터 스냅샷 이력
     this.history = new HistoryManager(HISTORY_CONFIG);
-    this.brush = { color: BRUSH_CONFIG.defaultColor, widthMeters: null };
+    this.brush = { color: BRUSH_CONFIG.defaultColor, widthMeters: null, style: BRUSH_CONFIG.defaultStyle };
     this.eraser = false;
+    // 이미지 자산(0.20.0) — 장면과 함께 저장되는 포스터·로고 목록
+    this.assets = [];
+    this.selectedAssetPreset = ASSET_CONFIG.presets[0].id;
     this.bannerText = "WELCOME";
     this.stickerGlyph = TEXT_CONFIG.glyphs[0];
 
@@ -365,6 +373,12 @@ export class XRSessionController {
       snapFaceLabel: this._snapHit ? this._snapHit.label || null : null,
       zoneSnapMode: this.drawMode === DRAW_MODES.ZONE_SNAP,
       chains: { count: this.chains.length, summary: describeChains(this.chains) },
+      assets: {
+        count: this.assets.length,
+        summary: describeAssets(this.assets),
+        selectedPreset: this.selectedAssetPreset,
+        selectedImageId: selectedEntity ? selectedEntity.imageId || null : null,
+      },
       selectedEntityText: selectedEntity && selectedEntity.text ? { ...selectedEntity.text } : null,
       bannerText: this.bannerText,
       stickerGlyph: this.stickerGlyph,
@@ -729,7 +743,7 @@ export class XRSessionController {
 
   /** 새 획에 실을 붓 설정 */
   _brushOverride(defaultWidth = null) {
-    const override = { color: this.brush.color };
+    const override = { color: this.brush.color, style: this.brush.style || BRUSH_CONFIG.defaultStyle };
     const width = Number.isFinite(this.brush.widthMeters) && this.brush.widthMeters > 0
       ? this.brush.widthMeters
       : defaultWidth;
@@ -753,6 +767,20 @@ export class XRSessionController {
     this._emitState();
     this._status(`붓 굵기를 ${(width * 100).toFixed(1)}cm 로 바꿨습니다 — 새 획부터 적용됩니다.`);
     return width;
+  }
+
+  /** 붓 스타일 — solid(일반) | neon(네온 발광). 새 획부터 적용된다 (0.20.0) */
+  setBrushStyle(style) {
+    if (!BRUSH_CONFIG.styles.some((s) => s.id === style)) return null;
+    this.brush.style = style;
+    this._emitState();
+    const meta = BRUSH_CONFIG.styles.find((s) => s.id === style);
+    this._status(
+      style === "neon"
+        ? "네온 붓 켜짐 — 새로 그리는 선부터 빛나는 발광 획으로 그려집니다."
+        : "일반 붓 — 새로 그리는 선부터 기본 선으로 그려집니다."
+    );
+    return meta ? meta.id : style;
   }
 
   /** [지우개] — 켜져 있으면 탭한 자리의 획을 지운다(그리기는 멈춘다) */
@@ -2040,6 +2068,7 @@ export class XRSessionController {
       entities: this.entityManager.list(),
       strokes: this.strokeManager.exportStrokes(),
       chains: this.chains,
+      assets: this.assets,
       settings: { gridSnap: this.gridSnap, template: this.sceneTemplate || null },
       projectId: this._projectId,
       revision,
@@ -2204,6 +2233,7 @@ export class XRSessionController {
       this.zoneManager.restore(materialized.zones);
       this.entityManager.restore(materialized.entities);
       this.chains = materialized.chains || [];
+      this.assets = Array.isArray(materialized.assets) ? materialized.assets : [];
       this.chainEngine.reset();
       this.chainEngine.pruneTo(this.chains);
       this.gridSnap = Boolean(materialized.settings && materialized.settings.gridSnap);
@@ -2367,6 +2397,7 @@ export class XRSessionController {
       selectedId: this.entityManager.selectedId,
       warningIds: this._warningEntityIds,
       activeIds: [...this._collectActiveIds()],
+      assets: this.assets,
     });
     this.sceneManager.syncTriggerRings(entities, [...this._collectActiveIds()]);
     if (this._gazeProgress) this._syncGazeRing();
@@ -2663,16 +2694,31 @@ export class XRSessionController {
     this._emitState();
   }
 
-  placeEntity(kind = ENTITY_CONFIG.KINDS.CUBE, { text = null } = {}) {
+  placeEntity(kind = ENTITY_CONFIG.KINDS.CUBE, { text = null, imageId = null } = {}) {
     if (!this.isRunning) return { ok: false, reason: "idle" };
 
     const isBanner = kind === ENTITY_CONFIG.KINDS.BANNER;
     const isSticker = kind === ENTITY_CONFIG.KINDS.STICKER;
+    const isImage = kind === ENTITY_CONFIG.KINDS.IMAGE;
     const rawText = text !== null ? text : isBanner ? this.bannerText : isSticker ? this.stickerGlyph : null;
     const textSpec = isBanner || isSticker ? normalizeTextSpec(rawText, kind) : null;
     if ((isBanner || isSticker) && !textSpec) {
       this._status(isBanner ? "배너에 넣을 문구를 먼저 입력해 주세요." : "스티커 글자를 골라 주세요.");
       return { ok: false, reason: "noText" };
+    }
+    // 포스터·로고(0.20.0) — 지정한 이미지가 없으면 지금 고른 프리셋 자산을 장면에 붙인다
+    let resolvedImageId = null;
+    let imageAsset = null;
+    if (isImage) {
+      imageAsset = imageId ? findAsset(this.assets, imageId) : null;
+      if (!imageAsset) {
+        imageAsset = this._ensurePresetAsset(this.selectedAssetPreset);
+      }
+      if (!imageAsset) {
+        this._status("이미지 자산을 준비하지 못했습니다 — 다시 시도해 주세요.");
+        return { ok: false, reason: "noAsset" };
+      }
+      resolvedImageId = imageAsset.id;
     }
 
     const point = this._surfacePoint(this._pointerNdc);
@@ -2706,6 +2752,7 @@ export class XRSessionController {
       container,
       extraObstacles,
       text: textSpec,
+      imageId: resolvedImageId,
     });
 
     if (!result.ok) {
@@ -2724,12 +2771,127 @@ export class XRSessionController {
     this._syncObjects();
     this._touchScene();
     this._status(
-      textSpec
-        ? `${isBanner ? "배너" : "스티커"} “${textSpec.content}” 배치 — 탭해서 선택하면 문구·색을 바꿀 수 있습니다.`
-        : `${ENTITY_CONFIG.labels[kind] || "개체"} 배치 — 탭해서 선택하면 크기·이동을 지정할 수 있습니다.`
+      isImage && imageAsset
+        ? `포스터 “${imageAsset.name}” 배치 — 탭해서 선택하면 다른 프리셋으로 바꾸거나 크기·이동을 지정할 수 있습니다.`
+        : textSpec
+          ? `${isBanner ? "배너" : "스티커"} “${textSpec.content}” 배치 — 탭해서 선택하면 문구·색을 바꿀 수 있습니다.`
+          : `${ENTITY_CONFIG.labels[kind] || "개체"} 배치 — 탭해서 선택하면 크기·이동을 지정할 수 있습니다.`
     );
     this._emitState();
     return result;
+  }
+
+  // ===================== 이미지 포스터·로고 자산 (0.20.0) =====================
+
+  /** 프리셋 자산을 확보한다 — 이미 있으면 그대로, 없으면 SVG 데이터를 만들어 장면에 담는다 */
+  _ensurePresetAsset(presetId) {
+    const meta = ASSET_CONFIG.presets.find((p) => p.id === presetId) || ASSET_CONFIG.presets[0];
+    const existing = findAsset(this.assets, `preset_${meta.id}`);
+    if (existing) return existing;
+    const built = presetAsset(meta.id);
+    if (!built) return null;
+    this.assets = upsertAsset(this.assets, built);
+    return findAsset(this.assets, built.id);
+  }
+
+  /** 프리셋 칩 — 선택한 개체가 포스터면 그 포스터를 바꾸고, 아니면 새 포스터를 놓는다 */
+  applyAssetPreset(presetId) {
+    const meta = ASSET_CONFIG.presets.find((p) => p.id === presetId);
+    if (!meta) return null;
+    this.selectedAssetPreset = meta.id;
+    const asset = this._ensurePresetAsset(meta.id);
+    if (!asset) return null;
+    const selected = this.entityManager.get(this.entityManager.selectedId);
+    if (selected && selected.kind === ENTITY_CONFIG.KINDS.IMAGE) {
+      this.entityManager.setImage(selected.id, asset.id);
+      this._recordHistory("포스터 변경");
+      this._syncObjects();
+      this._touchScene();
+      this._status(`포스터를 “${asset.name}”(으)로 바꿨습니다.`);
+      this._emitState();
+      return { ok: true, asset, replaced: true };
+    }
+    if (!this.isRunning) {
+      this._emitState();
+      this._status(`“${asset.name}” 프리셋을 골랐습니다 — 미리보기나 AR을 시작한 뒤 누르면 포스터로 배치됩니다.`);
+      return { ok: false, reason: "idle", asset };
+    }
+    const placed = this.placeEntity(ENTITY_CONFIG.KINDS.IMAGE, { imageId: asset.id });
+    return placed.ok ? { ok: true, asset, entity: placed.entity } : placed;
+  }
+
+  /** data URL 로 이미지 자산을 추가한다 — 선택한 개체가 포스터면 바꾸고, 아니면 새로 놓는다 */
+  applyImageDataUrl({ dataUrl, name = "업로드 이미지", width = ASSET_CONFIG.defaultWidth, height = ASSET_CONFIG.defaultHeight } = {}) {
+    const raw = {
+      id: nextAssetId(this.assets, "img"),
+      name,
+      dataUrl,
+      width,
+      height,
+      kind: "upload",
+    };
+    const asset = normalizeAsset(raw, { index: this.assets.length });
+    if (!asset) {
+      this._status("이미지를 받지 못했습니다 — PNG/JPG/WebP/GIF/SVG 파일을 600KB 이하로 올려 주세요.");
+      return { ok: false, reason: "invalid" };
+    }
+    this.assets = upsertAsset(this.assets, asset);
+    const stored = findAsset(this.assets, asset.id) || asset;
+    const selected = this.entityManager.get(this.entityManager.selectedId);
+    if (selected && selected.kind === ENTITY_CONFIG.KINDS.IMAGE) {
+      this.entityManager.setImage(selected.id, stored.id);
+      this._recordHistory("포스터 변경");
+      this._syncObjects();
+      this._touchScene();
+      this._status(`포스터를 업로드한 “${stored.name}”(으)로 바꿨습니다.`);
+      this._emitState();
+      return { ok: true, asset: stored, replaced: true };
+    }
+    this._emitState();
+    if (!this.isRunning) return { ok: true, asset: stored, placed: false };
+    const placed = this.placeEntity(ENTITY_CONFIG.KINDS.IMAGE, { imageId: stored.id });
+    return placed.ok ? { ok: true, asset: stored, entity: placed.entity, placed: true } : { ok: true, asset: stored, placed: false };
+  }
+
+  /** 로컬 이미지 파일 업로드 — 크기·형식을 확인하고 data URL 로 읽어 자산으로 만든다 */
+  async importImageFile(file) {
+    if (!file) return { ok: false, reason: "noFile" };
+    const type = String(file.type || "").toLowerCase();
+    const name = String(file.name || "업로드 이미지").replace(/\.[^.]+$/, "").slice(0, ASSET_CONFIG.nameMaxLength);
+    if (type && !ASSET_CONFIG.allowedMime.includes(type)) {
+      this._status(`지원하지 않는 이미지 형식(${type})입니다 — PNG/JPG/WebP/GIF/SVG를 올려 주세요.`);
+      return { ok: false, reason: "type" };
+    }
+    if (Number(file.size) > ASSET_CONFIG.maxFileBytes) {
+      this._status(`이미지가 너무 큽니다(${Math.round(Number(file.size) / 1024)}KB) — ${Math.round(ASSET_CONFIG.maxFileBytes / 1000)}KB 이하로 줄여 올려 주세요.`);
+      return { ok: false, reason: "tooLarge" };
+    }
+    try {
+      let dataUrl = "";
+      const mime = type || "image/png";
+      if (typeof FileReader !== "undefined") {
+        dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.onerror = () => reject(new Error("read"));
+          reader.readAsDataURL(file);
+        });
+      } else if (typeof file.arrayBuffer === "function") {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+        const base64 = typeof btoa === "function" ? btoa(binary) : typeof Buffer !== "undefined" ? Buffer.from(bytes).toString("base64") : "";
+        dataUrl = `data:${mime};base64,${base64}`;
+      }
+      if (!dataUrl) {
+        this._status("이미지를 읽지 못했습니다 — 다시 시도해 주세요.");
+        return { ok: false, reason: "read" };
+      }
+      return this.applyImageDataUrl({ dataUrl, name });
+    } catch (_) {
+      this._status("이미지를 읽지 못했습니다 — 다시 시도해 주세요.");
+      return { ok: false, reason: "read" };
+    }
   }
 
   /** 선택한 배너·스티커의 문구 바꾸기 (0.14.0) */
@@ -2899,6 +3061,7 @@ export class XRSessionController {
         extraObstacles: zone ? [] : this._extraObstaclesFor(entity),
         text: entity.text ? { ...entity.text } : null,
         rotationY: entity.pose ? entity.pose.rotationY : 0,
+        imageId: entity.imageId || null,
       });
       if (!result.ok) continue;
       const copy = result.entity;

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.19.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.20.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -523,7 +523,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.19.0 · schema 4</span>
+            <span id="version-label" class="badge">v0.20.0 · schema 5</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -576,8 +576,9 @@
                 <button id="btn-width-mid" class="chip-btn" type="button" data-brush-width="0.02">보통</button>
                 <button id="btn-width-thick" class="chip-btn" type="button" data-brush-width="0.035">굵게</button>
               </div>
-              <div class="chip-group" role="group" aria-label="지우개">
+              <div class="chip-group" role="group" aria-label="붓 스타일·지우개">
                 <button id="btn-eraser" class="chip-btn" type="button">지우개</button>
+                <button id="btn-brush-neon" class="chip-btn" type="button">네온</button>
               </div>
             </div>
 
@@ -628,7 +629,19 @@
               <button id="btn-entity-panel" class="chip-btn" type="button">패널</button>
               <button id="btn-entity-banner" class="chip-btn" type="button">배너</button>
               <button id="btn-entity-sticker" class="chip-btn" type="button">스티커</button>
+              <button id="btn-entity-image" class="chip-btn" type="button">포스터</button>
             </div>
+            <div class="chip-group" role="group" aria-label="포스터 프리셋">
+              <button class="chip-btn" type="button" data-asset-preset="sale">세일</button>
+              <button class="chip-btn" type="button" data-asset-preset="open">오픈</button>
+              <button class="chip-btn" type="button" data-asset-preset="art">작품</button>
+              <button class="chip-btn" type="button" data-asset-preset="arrow">안내</button>
+              <button class="chip-btn" type="button" data-asset-preset="neon">네온</button>
+              <button class="chip-btn" type="button" data-asset-preset="safe">안전</button>
+              <button id="btn-image-upload" class="chip-btn" type="button">이미지 올리기</button>
+            </div>
+            <input id="entity-image-file" type="file" accept="image/*" hidden />
+            <div id="asset-summary" class="hud-note">이미지 0장 — [포스터]나 프리셋·업로드로 광고물·로고를 세워 보세요</div>
             <div class="chip-group" role="group" aria-label="문구">
               <button id="btn-text-color" class="chip-btn" type="button">글자색</button>
               <button id="btn-entity-hide" class="chip-btn" type="button">보이기/숨기기</button>
@@ -816,6 +829,15 @@
         },
         onSelectBrushWidth: (meters) => {
           if (controller) controller.setBrushWidth(meters);
+        },
+        onSelectBrushStyle: (style) => {
+          if (controller) controller.setBrushStyle(style);
+        },
+        onAssetPreset: (presetId) => {
+          if (controller) controller.applyAssetPreset(presetId);
+        },
+        onImageFile: (file) => {
+          if (controller) controller.importImageFile(file);
         },
         onSetEntityTrigger: (kind) => {
           if (controller) controller.setSelectedEntityTrigger(kind);

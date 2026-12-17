@@ -16,6 +16,8 @@ import {
   GEO_CONFIG,
   TRIGGER_CONFIG,
   GAZE_CONFIG,
+  STAGE_CONFIG,
+  PLACE_CONFIG,
 } from "../config.js";
 import {
   createWaypointPath,
@@ -28,6 +30,7 @@ import {
 import { normalizeTextSpec } from "./text-spec.js";
 import { normalizeChains } from "./chain.js";
 import { normalizeAngle } from "./obb.js";
+import { normalizeAssets } from "./assets.js";
 
 const COORDINATE_SPACE = {
   basis: "local-anchor",
@@ -274,6 +277,7 @@ export function exportSceneData({
   entities = [],
   strokes = [],
   chains = [],
+  assets = [],
   settings = null,
   projectId = null,
   revision = 1,
@@ -291,6 +295,7 @@ export function exportSceneData({
     color: typeof z.color === "string" && /^#[0-9a-fA-F]{6}$/.test(z.color) ? z.color : ZONE_OBB_CONFIG.palette[0],
     opacity: isFiniteNumber(z.opacity) ? z.opacity : 1,
     locked: Boolean(z.locked),
+    owner: typeof z.owner === "string" ? z.owner.slice(0, PLACE_CONFIG.creatorNameMaxLength) : "",
   }));
 
   const localEntities = (entities || []).map((e) => ({
@@ -311,6 +316,7 @@ export function exportSceneData({
     text: normalizeTextSpec(e.text, e.kind),
     hidden: Boolean(e.hidden),
     motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
+    imageId: e.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
   }));
 
   const localStrokes = (strokes || []).map((s) => ({
@@ -356,6 +362,7 @@ export function exportSceneData({
     zones: localZones,
     entities: localEntities,
     strokes: localStrokes,
+    assets: normalizeAssets(assets),
     chains: (chains || []).map((rule) => ({
       id: rule.id,
       enabled: rule.enabled !== false,
@@ -367,6 +374,11 @@ export function exportSceneData({
     settings: {
       gridSnap: Boolean(settings && settings.gridSnap),
       template: settings && typeof settings.template === "string" ? settings.template : null,
+      theme: STAGE_CONFIG.themes.some((t) => t.id === (settings && settings.theme)) ? settings.theme : STAGE_CONFIG.defaultTheme,
+      creatorName:
+        settings && typeof settings.creatorName === "string" && settings.creatorName.trim()
+          ? settings.creatorName.trim().slice(0, PLACE_CONFIG.creatorNameMaxLength)
+          : null,
     },
   };
 }
@@ -466,9 +478,10 @@ export function migrateToV2(raw) {
       zones: raw.zones,
       entities: raw.entities,
       strokes: raw.strokes,
-      // v4(0.13.0) 이후 필드 — v2/v3 입력에는 없으므로 그대로 넘기고 migrateToV4 가 기본값을 채운다
+      // v4(0.13.0)·v5(0.20.0) 이후 필드 — 이전 입력에는 없으므로 그대로 넘기고 migrateToV4/V5 가 기본값을 채운다
       chains: raw.chains,
       settings: raw.settings,
+      assets: raw.assets,
     },
   };
 }
@@ -551,6 +564,50 @@ export function migrateToV4(scene) {
   };
 }
 
+// ===================== 마이그레이션 (v4 → v5) =====================
+
+/**
+ * v5(0.20.0) 승격 — 이미지 자산(assets[]·entities.imageId), 구역 소유자(zones.owner),
+ * 설정(theme·creatorName)을 더한다. v1~v4 저장본에는 없으므로 기본값을 채워 무손실로 연다.
+ */
+export function migrateToV5(scene) {
+  if (!scene || typeof scene !== "object") {
+    return { ok: false, error: "장면 데이터가 JSON 객체가 아닙니다." };
+  }
+  const zones = Array.isArray(scene.zones)
+    ? scene.zones.map((zone) =>
+        zone && typeof zone === "object"
+          ? { ...zone, owner: typeof zone.owner === "string" ? zone.owner : "" }
+          : zone
+      )
+    : scene.zones;
+  const entities = Array.isArray(scene.entities)
+    ? scene.entities.map((entity) =>
+        entity && typeof entity === "object"
+          ? { ...entity, imageId: typeof entity.imageId === "string" && entity.imageId ? entity.imageId : null }
+          : entity
+      )
+    : scene.entities;
+  const baseSettings = scene.settings && typeof scene.settings === "object" ? scene.settings : { gridSnap: false, template: null };
+  return {
+    ok: true,
+    migratedFrom: scene.schemaVersion,
+    scene: {
+      ...scene,
+      schemaVersion: SCENE_CONFIG.schemaVersion,
+      zones,
+      entities,
+      assets: Array.isArray(scene.assets) ? scene.assets : [],
+      settings: {
+        gridSnap: Boolean(baseSettings.gridSnap),
+        template: typeof baseSettings.template === "string" ? baseSettings.template : null,
+        theme: STAGE_CONFIG.themes.some((t) => t.id === baseSettings.theme) ? baseSettings.theme : STAGE_CONFIG.defaultTheme,
+        creatorName: typeof baseSettings.creatorName === "string" && baseSettings.creatorName.trim() ? baseSettings.creatorName.trim().slice(0, PLACE_CONFIG.creatorNameMaxLength) : null,
+      },
+    },
+  };
+}
+
 // ===================== 검증·복구 (가져오기) =====================
 
 function sanitizeZones(rawZones, warnings) {
@@ -589,6 +646,7 @@ function sanitizeZones(rawZones, warnings) {
           : ZONE_OBB_CONFIG.palette[zones.length % ZONE_OBB_CONFIG.palette.length],
       opacity: isFiniteNumber(raw.opacity) ? clamp(raw.opacity, 0.15, 1) : 1,
       locked: Boolean(raw.locked),
+      owner: typeof raw.owner === "string" ? raw.owner.trim().slice(0, PLACE_CONFIG.creatorNameMaxLength) : "",
     });
   });
   return zones;
@@ -649,7 +707,7 @@ function sanitizeTrigger(raw, warnings) {
   return trigger;
 }
 
-function sanitizeEntities(rawEntities, zoneIds, warnings) {
+function sanitizeEntities(rawEntities, zoneIds, warnings, assetIds = null) {
   const entities = [];
   const ids = new Set();
   if (!Array.isArray(rawEntities)) {
@@ -689,6 +747,11 @@ function sanitizeEntities(rawEntities, zoneIds, warnings) {
     const poseRaw = raw.pose && typeof raw.pose === "object" ? raw.pose : {};
     const isTextKind = raw.kind === ENTITY_CONFIG.KINDS.BANNER || raw.kind === ENTITY_CONFIG.KINDS.STICKER;
     const motionPolicyRaw = Object.values(MOTION_CONFIG.POLICIES).includes(raw.motionPolicy) ? raw.motionPolicy : null;
+    let imageId = raw.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof raw.imageId === "string" && raw.imageId ? raw.imageId : null;
+    if (imageId && assetIds && !assetIds.has(imageId)) {
+      warnings.push(`개체(${id})가 참조하는 이미지(${String(imageId)})가 없어 빈 패널로 표시합니다.`);
+      imageId = null;
+    }
     entities.push({
       id,
       kind: raw.kind,
@@ -707,6 +770,7 @@ function sanitizeEntities(rawEntities, zoneIds, warnings) {
       text: isTextKind ? normalizeTextSpec(raw.text, raw.kind) : null,
       hidden: Boolean(raw.hidden),
       motionPolicy: motionPolicyRaw,
+      imageId,
     });
   });
   return entities;
@@ -722,6 +786,7 @@ function sanitizeBrush(raw) {
     color: typeof raw.color === "string" && HEX_COLOR_RE.test(raw.color) ? raw.color : base.color,
     width: isFiniteNumber(raw.width) ? clamp(raw.width, 0.001, 0.5) : base.width,
     opacity: isFiniteNumber(raw.opacity) ? clamp(raw.opacity, 0, 1) : base.opacity,
+    style: raw.style === "neon" ? "neon" : "solid",
   };
 }
 
@@ -799,12 +864,16 @@ export function importSceneData(raw) {
   if (!upgradedV3.ok) return { ok: false, error: upgradedV3.error, warnings: [] };
   const upgraded = migrateToV4(upgradedV3.scene);
   if (!upgraded.ok) return { ok: false, error: upgraded.error, warnings: [] };
-  const candidate = upgraded.scene;
+  const upgradedV5 = migrateToV5(upgraded.scene);
+  if (!upgradedV5.ok) return { ok: false, error: upgradedV5.error, warnings: [] };
+  const candidate = upgradedV5.scene;
   const warnings = [];
 
+  const assets = normalizeAssets(candidate.assets, warnings);
+  const assetIds = new Set(assets.map((a) => a.id));
   const zones = sanitizeZones(candidate.zones, warnings);
   const zoneIds = new Set(zones.map((z) => z.id));
-  const entities = sanitizeEntities(candidate.entities, zoneIds, warnings);
+  const entities = sanitizeEntities(candidate.entities, zoneIds, warnings, assetIds);
   const entityIds = new Set(entities.map((e) => e.id));
   const chainResult = normalizeChains(candidate.chains, { zoneIds, entityIds });
   warnings.push(...chainResult.warnings);
@@ -829,10 +898,16 @@ export function importSceneData(raw) {
     zones,
     entities,
     strokes,
+    assets,
     chains: chainResult.rules,
     settings: {
       gridSnap: Boolean(candidate.settings && candidate.settings.gridSnap),
       template: candidate.settings && typeof candidate.settings.template === "string" ? candidate.settings.template : null,
+      theme: STAGE_CONFIG.themes.some((t) => t.id === (candidate.settings && candidate.settings.theme)) ? candidate.settings.theme : STAGE_CONFIG.defaultTheme,
+      creatorName:
+        candidate.settings && typeof candidate.settings.creatorName === "string" && candidate.settings.creatorName.trim()
+          ? candidate.settings.creatorName.trim().slice(0, PLACE_CONFIG.creatorNameMaxLength)
+          : null,
     },
   };
 
@@ -851,6 +926,7 @@ export function materializeScene(scene, origin = null, warnings = []) {
     color: z.color,
     opacity: Number.isFinite(z.opacity) ? z.opacity : 1,
     locked: Boolean(z.locked),
+    owner: typeof z.owner === "string" ? z.owner : "",
   }));
 
   const entities = (scene?.entities || []).map((e) => ({
@@ -867,6 +943,7 @@ export function materializeScene(scene, origin = null, warnings = []) {
     text: e.text ? { ...e.text } : null,
     hidden: Boolean(e.hidden),
     motionPolicy: e.motionPolicy || null,
+    imageId: e.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
   }));
 
   const strokes = (scene?.strokes || []).map((s) => ({
@@ -894,12 +971,15 @@ export function materializeScene(scene, origin = null, warnings = []) {
     zones,
     entities,
     strokes,
+    assets: (scene?.assets || []).map((asset) => ({ ...asset })),
     chains: (scene?.chains || []).map((rule) => ({
       ...rule,
       when: { ...rule.when },
       actions: (rule.actions || []).map((action) => ({ ...action })),
     })),
-    settings: scene?.settings ? { ...scene.settings } : { gridSnap: false, template: null },
+    settings: scene?.settings
+      ? { gridSnap: false, template: null, theme: STAGE_CONFIG.defaultTheme, creatorName: null, ...scene.settings }
+      : { gridSnap: false, template: null, theme: STAGE_CONFIG.defaultTheme, creatorName: null },
     geo: {
       enabled: Boolean(geoHint.enabled),
       simulated: Boolean(geoHint.simulated),

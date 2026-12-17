@@ -1,7 +1,7 @@
 // [MODULE] src/render/stroke.js — EMA 스무딩(순수 함수 포함), THREE.Line + THREE.Points 굵기 보완 및 전체 지우기 관리
 
 import * as THREE from "three";
-import { SCHEMA_VERSION, DRAW_CONFIG, STROKE_DEFAULTS } from "../config.js";
+import { SCHEMA_VERSION, DRAW_CONFIG, STROKE_DEFAULTS, BRUSH_CONFIG } from "../config.js";
 
 // 점(Points)이 사각형으로 보이지 않도록 둥근 스프라이트 텍스처를 한 번만 만들어 공유한다.
 // 브라우저에 canvas가 없는 헤드리스 환경에서는 false를 돌려주고 스프라이트 없이 진행한다.
@@ -111,7 +111,43 @@ export class StrokeManager {
     points.frustumCulled = false;
     strokeGroup.add(points);
 
-    return { strokeGroup, geometry, line, lineMaterial, points, pointsMaterial };
+    // 네온(발광) 획 (0.20.0) — 같은 궤적에 넓고 흐린 가산 혼합 층을 겹쳐 빛나는 선을 만든다
+    let haloLine = null;
+    let haloLineMaterial = null;
+    let haloPoints = null;
+    let haloPointsMaterial = null;
+    if (brush.style === "neon") {
+      const neon = BRUSH_CONFIG.neon;
+      haloLineMaterial = new THREE.LineBasicMaterial({
+        color: new THREE.Color(brush.color),
+        transparent: true,
+        opacity: Math.min(1, brush.opacity * 0.55),
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      haloLine = new THREE.Line(geometry, haloLineMaterial);
+      haloLine.frustumCulled = false;
+      strokeGroup.add(haloLine);
+      haloPointsMaterial = new THREE.PointsMaterial({
+        color: new THREE.Color(brush.color),
+        size: Math.max(0.03, brush.width * neon.haloPointsScale),
+        transparent: true,
+        opacity: neon.haloOpacity,
+        sizeAttenuation: true,
+        map: sprite || null,
+        alphaTest: sprite ? 0.03 : 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      haloPoints = new THREE.Points(geometry, haloPointsMaterial);
+      haloPoints.frustumCulled = false;
+      strokeGroup.add(haloPoints);
+      // 가운데 심지는 밝게 — 빛의 코어
+      lineMaterial.color = new THREE.Color(0xffffff).lerp(new THREE.Color(brush.color), 0.35);
+      pointsMaterial.color = new THREE.Color(0xffffff).lerp(new THREE.Color(brush.color), 0.35);
+    }
+
+    return { strokeGroup, geometry, line, lineMaterial, points, pointsMaterial, haloLine, haloLineMaterial, haloPoints, haloPointsMaterial };
   }
 
   beginStroke(rawWorldPoint, brushOverride = null) {
@@ -361,6 +397,12 @@ export class StrokeManager {
     }
     if (stroke.pointsMaterial) {
       stroke.pointsMaterial.dispose();
+    }
+    if (stroke.haloLineMaterial) {
+      stroke.haloLineMaterial.dispose();
+    }
+    if (stroke.haloPointsMaterial) {
+      stroke.haloPointsMaterial.dispose();
     }
   }
 }

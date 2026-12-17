@@ -84,6 +84,7 @@ export class EntityManager {
       text: e.text ? { ...e.text } : null,
       hidden: Boolean(e.hidden),
       motionPolicy: e.motionPolicy || null,
+      imageId: e.imageId || null,
     }));
   }
 
@@ -132,6 +133,7 @@ export class EntityManager {
     allowPush = false,
     text = null,
     rotationY = 0,
+    imageId = null,
   } = {}) {
     const baseSize = this.config.defaultSizes[kind] || this.config.defaultSizes.cube;
     const entitySize = size ? toVec3(size) : [...baseSize];
@@ -170,10 +172,19 @@ export class EntityManager {
       text: normalizeTextSpec(text, kind),
       hidden: false,
       motionPolicy: null,
+      imageId: kind === this.config.KINDS.IMAGE && typeof imageId === "string" && imageId ? imageId : null,
     };
     this.entities.push(entity);
     this.selectedId = entity.id;
     return { ok: true, entity, box: result.box, clamped: result.clamped, blockedBy: [] };
+  }
+
+  /** 포스터·로고 이미지 참조 변경(0.20.0) — imageId 는 장면 assets[] 의 id */
+  setImage(id, imageId) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.imageId = typeof imageId === "string" && imageId ? imageId : null;
+    return entity.imageId;
   }
 
   /** 문구(배너·스티커) 설정 — 빈 문구는 null 로 두어 렌더가 색판으로 대체한다 */
@@ -326,6 +337,7 @@ export class EntityManager {
         text: normalizeTextSpec(e.text, e.kind),
         hidden: Boolean(e.hidden),
         motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
+        imageId: e.kind === this.config.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
       };
     });
     this.selectedId = null;

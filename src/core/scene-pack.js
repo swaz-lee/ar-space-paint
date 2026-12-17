@@ -15,10 +15,11 @@ const ENTITY_KINDS = [
   ENTITY_CONFIG.KINDS.PANEL,
   ENTITY_CONFIG.KINDS.BANNER,
   ENTITY_CONFIG.KINDS.STICKER,
+  ENTITY_CONFIG.KINDS.IMAGE,
 ];
 const LAYERS = [MOTION_CONFIG.LAYERS.SPIN, MOTION_CONFIG.LAYERS.ORBIT, MOTION_CONFIG.LAYERS.BOB, MOTION_CONFIG.LAYERS.PULSE, MOTION_CONFIG.LAYERS.BILLBOARD];
 const POLICIES = ["clampAndHold", "reflect", "detour", "allow"];
-const EVENT_TYPES = [CHAIN_CONFIG.EVENTS.ZONE_ENTER, CHAIN_CONFIG.EVENTS.ZONE_EXIT, CHAIN_CONFIG.EVENTS.ENTITY_ENTER, CHAIN_CONFIG.EVENTS.ENTITY_EXIT, CHAIN_CONFIG.EVENTS.TAP];
+const EVENT_TYPES = [CHAIN_CONFIG.EVENTS.ZONE_ENTER, CHAIN_CONFIG.EVENTS.ZONE_EXIT, CHAIN_CONFIG.EVENTS.ENTITY_ENTER, CHAIN_CONFIG.EVENTS.ENTITY_EXIT, CHAIN_CONFIG.EVENTS.TAP, CHAIN_CONFIG.EVENTS.GAZE];
 const ACTION_KINDS = [
   CHAIN_CONFIG.ACTIONS.PLAY,
   CHAIN_CONFIG.ACTIONS.PAUSE,
@@ -184,10 +185,12 @@ export function packScene(scene, { template = null, gridSnap = false } = {}) {
     }
     if (entity.trigger) {
       const t = entity.trigger;
-      w.u8(t.kind === CHAIN_CONFIG.EVENTS.TAP || t.kind === "tap" ? 1 : 0);
+      const triggerKind = t.kind === "tap" ? 1 : t.kind === "gaze" ? 2 : 0;
+      w.u8(triggerKind);
       w.u8(clamp(Math.round((Number(t.radiusMeters) || 1.5) * 20), 1, 255));
       w.u8(Math.round(clamp(Number(t.cooldownMs) || 900, 0, 60000) / 10));
       w.u8(t.once ? 1 : 0);
+      if (triggerKind === 2) w.u8(clamp(Math.round((Number(t.dwellMs) || 1200) / 50), 1, 255));
     }
   }
 
@@ -295,11 +298,13 @@ export function unpackScene(bytes) {
     }
     let trigger = null;
     if (hasTrigger) {
-      const kind = r.u8() === 1 ? "tap" : "proximity";
+      const kindByte = r.u8();
+      const kind = kindByte === 1 ? "tap" : kindByte === 2 ? "gaze" : "proximity";
       const radiusMeters = clamp(r.u8() / 20, 0.4, 5);
       const cooldownMs = clamp(r.u8() * 10, 0, 10000);
       const once = r.u8() === 1;
       trigger = { kind, action: "play", radiusMeters, cooldownMs, once };
+      if (kindByte === 2) trigger.dwellMs = clamp(r.u8() * 50, 300, 5000);
     }
     entities.push({
       id: `e_${i + 1}`,
