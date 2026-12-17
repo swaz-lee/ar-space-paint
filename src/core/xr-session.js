@@ -12,12 +12,14 @@ import {
   GEO_CONFIG,
   SCENE_CONFIG,
   SESSION_CONFIG,
+  SLATE_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
 import { ZoneManager } from "./zone.js";
 import { EntityManager } from "./entity.js";
 import { GeoAnchorManager } from "./geo-anchor.js";
+import { SlateManager, shouldSplitSlateStroke } from "./slate.js";
 import {
   createWaypointPath,
   createWallFollowMotion,
@@ -74,6 +76,9 @@ export class XRSessionController {
       // fix 가 들어오면 다음 프레임에서 보정·HUD 를 갱신한다
       this._geoDirty = true;
     });
+    // 공간 가상 스케치판(0.8.0) — 판 계산·상태는 slate.js 가 맡고 컨트롤러는 호출만 한다
+    this.slateManager = new SlateManager(SLATE_CONFIG);
+    this._slateMissed = false;
     this.strokeManager = new StrokeManager(
       this.sceneManager.strokeGroup,
       this.anchorManager,
@@ -167,6 +172,8 @@ export class XRSessionController {
 
     // 앱을 다시 열면 마지막 자동 저장 장면을 불러온다(없으면 빈 장면으로 시작)
     this._restoreSavedSceneAtBoot();
+    // 스케치판도 마지막 배치를 복원한다(작업대일 뿐이라 장면 JSON과 분리해 둔다)
+    this._restoreSlateHint();
   }
 
   _resolveStorage() {
@@ -222,6 +229,7 @@ export class XRSessionController {
       anchor: this.geoManager.snapshot(),
       placingScene: this._placingScene,
       sceneInfo: this._sceneInfo(),
+      slate: this.slateManager.snapshot(),
     };
   }
 
@@ -263,6 +271,11 @@ export class XRSessionController {
     }
     if (this.drawMode === DRAW_MODES.AIR) {
       return `공중(${this.airDistanceMeters.toFixed(1)}m)`;
+    }
+    if (this.drawMode === DRAW_MODES.SLATE) {
+      const slate = this.slateManager.snapshot();
+      const mode = slate.locked ? "고정" : "따라오기";
+      return `스케치판(${mode} ${slate.distance.toFixed(1)}m)`;
     }
     return "표면";
   }
@@ -333,7 +346,7 @@ export class XRSessionController {
   }
 
   setDrawMode(nextMode) {
-    const validModes = [DRAW_MODES.PHONE_BRUSH, DRAW_MODES.SURFACE, DRAW_MODES.AIR];
+    const validModes = [DRAW_MODES.PHONE_BRUSH, DRAW_MODES.SURFACE, DRAW_MODES.AIR, DRAW_MODES.SLATE];
     if (!validModes.includes(nextMode)) return;
     if (this.drawMode === nextMode) return;
 
@@ -341,6 +354,16 @@ export class XRSessionController {
     this.strokeManager.resetSmoothingState();
     this.drawMode = nextMode;
     this._syncBrushTipIndicatorVisibility();
+
+    if (this.drawMode === DRAW_MODES.SLATE && this.isRunning) {
+      // 판이 없으면 지금 보는 방향에 바로 세워 준다(사용자가 버튼을 한 번 더 누르지 않아도 되게)
+      this._ensureSlatePlaced();
+      this.sceneManager.hideReticle();
+      this._syncSlateMesh();
+      this._saveSlateHint();
+    } else {
+      this._syncSlateMesh();
+    }
 
     if (this.drawMode === DRAW_MODES.PHONE_BRUSH && this.isRunning) {
       const tip = this.getBrushTipWorldPoint();
@@ -352,13 +375,264 @@ export class XRSessionController {
 
     this._emitState();
     this.onStatusChange({
-      message:
-        this.drawMode === DRAW_MODES.PHONE_BRUSH
-          ? `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m) 모드 — 화면 아무 곳이나 누른 채 폰을 붓처럼 움직여 보세요.`
-          : this.drawMode === DRAW_MODES.AIR
-            ? `공중 모드(${this.airDistanceMeters.toFixed(1)}m 고정 거리)로 전환했습니다.`
-            : "표면 모드(터치 시 평면 잠금)로 전환했습니다.",
+      message: this._drawModeMessage(),
       mode: `${this._getModePrefix()} · ${this._getSessionModeLabel()}`,
+    });
+  }
+
+  _drawModeMessage() {
+    if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+      return `폰 붓(${this.phoneBrushDistanceMeters.toFixed(2)}m) 모드 — 화면 아무 곳이나 누른 채 폰을 붓처럼 움직여 보세요.`;
+    }
+    if (this.drawMode === DRAW_MODES.AIR) {
+      return `공중 모드(${this.airDistanceMeters.toFixed(1)}m 고정 거리)로 전환했습니다.`;
+    }
+    if (this.drawMode === DRAW_MODES.SLATE) {
+      const slate = this.slateManager.snapshot();
+      return slate.locked
+        ? `스케치판 모드 — 판을 공간에 고정했습니다(${slate.distance.toFixed(1)}m). 판 안쪽을 드래그해 그리세요.`
+        : `스케치판 모드 — 판이 눈앞 ${slate.distance.toFixed(1)}m에서 카메라를 따라옵니다. 판 안쪽을 드래그해 그리세요.`;
+    }
+    return "표면 모드(터치 시 평면 잠금)로 전환했습니다.";
+  }
+
+  // ===================== 공간 가상 스케치판(0.8.0) =====================
+
+  /** 카메라의 현재 위치·정면 — 판 배치·따라오기의 입력 */
+  _cameraPose() {
+    const camera = this.sceneManager.camera;
+    if (!camera) return null;
+    camera.updateMatrixWorld();
+    const position = new THREE.Vector3();
+    const forward = new THREE.Vector3();
+    camera.getWorldPosition(position);
+    camera.getWorldDirection(forward);
+    if (forward.lengthSq() < 1e-8) forward.set(0, 0, -1);
+    return {
+      position: [position.x, position.y, position.z],
+      forward: [forward.x, forward.y, forward.z],
+    };
+  }
+
+  /** 판이 없으면 지금 카메라 앞에 하나 세운다 */
+  _ensureSlatePlaced() {
+    if (this.slateManager.isPlaced) return false;
+    const pose = this._cameraPose();
+    if (!pose) return false;
+    this.slateManager.place(pose);
+    return true;
+  }
+
+  /** [판 놓기] — 지금 보는 방향·자리로 판을 다시 놓는다 */
+  placeSlate() {
+    const pose = this._cameraPose();
+    if (!pose) {
+      this._status("세션이 시작된 뒤에 판을 놓을 수 있습니다.");
+      return null;
+    }
+    const state = this.slateManager.place(pose, { keepLock: false });
+    if (!state) {
+      this._status("판을 놓지 못했습니다 — 잠시 뒤 다시 시도해 주세요.");
+      return null;
+    }
+    this._syncSlateMesh();
+    this._saveSlateHint();
+    this._emitState();
+    this._status(
+      `스케치판을 ${state.distance.toFixed(1)}m 앞에 놓았습니다 — 카메라를 따라오며, [고정]을 누르면 이 자리에 남습니다.`
+    );
+    return state;
+  }
+
+  /** [고정]/[따라오기] — 판을 공간에 붙일지 카메라 앞에 둘지 */
+  toggleSlateLock() {
+    if (!this.slateManager.isPlaced) {
+      const placed = this.placeSlate();
+      if (!placed) return null;
+    }
+    const locked = this.slateManager.toggleLocked();
+    this._syncSlateMesh();
+    this._saveSlateHint();
+    this._emitState();
+    this._status(
+      locked
+        ? "판을 공간에 고정했습니다 — 폰을 움직여도 판과 그린 선이 제자리에 남습니다."
+        : "판을 카메라 따라오기로 바꿨습니다 — 판이 항상 눈앞에 있습니다."
+    );
+    return locked;
+  }
+
+  /** [판 숨김] — 판 테두리·격자만 감추고 이미 그린 선은 그대로 둔다 */
+  toggleSlateVisibility() {
+    if (!this.slateManager.isPlaced) return false;
+    const visible = this.slateManager.toggleVisible();
+    this._syncSlateMesh();
+    this._saveSlateHint();
+    this._emitState();
+    this._status(visible ? "판을 다시 보입니다." : "판만 숨겼습니다 — 그린 선은 그대로 남아 있습니다.");
+    return visible;
+  }
+
+  /** 판을 가까이(-1)/멀리(+1) */
+  nudgeSlateDistance(direction) {
+    if (!this.slateManager.isPlaced) {
+      const placed = this.placeSlate();
+      if (!placed) return null;
+    }
+    const sign = Number(direction) < 0 ? -1 : 1;
+    const state = this.slateManager.moveDistance(sign * SLATE_CONFIG.distanceStepMeters);
+    if (!state) return null;
+    this._syncSlateMesh();
+    this._saveSlateHint();
+    this._emitState();
+    this._status(`판 거리 ${state.distance.toFixed(1)}m`);
+    return state;
+  }
+
+  /** [되돌리기] — 방금 그은 획 1개를 되돌린다 */
+  undoLastStroke() {
+    this._finishCurrentStrokeAndUnlock();
+    const removed = this.strokeManager.removeLast();
+    this._syncSlateMesh();
+    this._emitState();
+    if (!removed) {
+      this._status(this.slateManager.isPlaced ? "되돌릴 획이 없습니다 — 판 배치는 [판 놓기]로 다시 맞추세요." : "되돌릴 획이 없습니다.");
+      return false;
+    }
+    this._touchScene();
+    this._status(`방금 그은 획을 되돌렸습니다 — 남은 선 ${this.strokeManager.getStrokeCount()}개`);
+    return true;
+  }
+
+  /** 판 위 획 시작 — 그리는 동안에는 판이 따라오지 않게 얼린다 */
+  _beginSlateStroke(pointArr) {
+    if (!pointArr) return false;
+    this.slateManager.freeze();
+    this._waitingForSurfaceLock = false;
+    this._isStrokeActive = true;
+    this._slateMissed = false;
+    this._lastSlatePoint = [...pointArr];
+    this.strokeManager.beginStroke(new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]));
+    return true;
+  }
+
+  /**
+   * 판 위 점 추가.
+   * 판 밖으로 나갔다 다시 들어올 때 벌어진 거리가 크면 획을 끊어 새 선분으로 잇는다(테두리를 따라 그어지는 직선 방지).
+   */
+  _appendSlateStrokePoint(pointArr) {
+    if (!pointArr) return false;
+    if (!this._isStrokeActive) return this._beginSlateStroke(pointArr);
+
+    if (this._slateMissed && shouldSplitSlateStroke(this._lastSlatePoint, pointArr)) {
+      this.strokeManager.endStroke();
+      this.strokeManager.beginStroke(new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]));
+      this._lastSlatePoint = [...pointArr];
+      this._slateMissed = false;
+      return true;
+    }
+
+    this._slateMissed = false;
+    this._lastSlatePoint = [...pointArr];
+    return this.strokeManager.appendPoint(
+      new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2])
+    );
+  }
+
+  /** 포인터 화면 좌표 → 판 교점. 판이 없거나 경계를 벗어나면 inside:false */
+  sampleSlate(pointer = null) {
+    if (!this.slateManager.isPlaced) return null;
+    const camera = this.sceneManager.camera;
+    const ptr = pointer || this._latestPointer || { ndcX: 0, ndcY: 0 };
+    const ray = this.hitTestManager.cameraRay(ptr.ndcX ?? 0, ptr.ndcY ?? 0, camera);
+    if (!ray) return null;
+    return this.slateManager.hit(ray.origin, ray.direction);
+  }
+
+  /** 판 메시를 현재 상태·모드에 맞춰 보이거나 숨긴다 */
+  _syncSlateMesh() {
+    const show =
+      this.isRunning &&
+      this.editMode === EDIT_MODES.PAINT &&
+      this.drawMode === DRAW_MODES.SLATE &&
+      this.slateManager.isPlaced &&
+      this.slateManager.visible;
+    if (!this.slateManager.isPlaced) {
+      this.sceneManager.hideSlate();
+      return;
+    }
+    const state = this.slateManager.state;
+    this.sceneManager.setSlate({
+      visible: show,
+      state: { ...state, locked: this.slateManager.locked },
+    });
+  }
+
+  /** 스케치판 배치를 로컬 좌표 힌트로 남긴다(장면 JSON과 별도 키) */
+  _saveSlateHint() {
+    if (!this.storage || !this.slateManager.isPlaced) return false;
+    const hint = this.slateManager.toHint({
+      toLocalPoint: (vec) => this.anchorManager.worldToLocal(new THREE.Vector3(vec[0], vec[1], vec[2])),
+      toLocalDirection: (vec) => this.anchorManager.directionToLocal(vec),
+    });
+    if (!hint) return false;
+    try {
+      this.storage.setItem(SLATE_CONFIG.storageKey, JSON.stringify(hint));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** 앱을 다시 열었을 때 참배치 복원 */
+  _restoreSlateHint() {
+    if (!this.storage || typeof this.storage.getItem !== "function") return false;
+    let hint = null;
+    try {
+      const text = this.storage.getItem(SLATE_CONFIG.storageKey);
+      if (!text) return false;
+      hint = JSON.parse(text);
+    } catch (_) {
+      return false;
+    }
+    const restored = this.slateManager.restoreHint(hint, {
+      toWorldPoint: (local) => {
+        const v = this.anchorManager.localToWorld(local);
+        return [v.x, v.y, v.z];
+      },
+      toWorldDirection: (local) => this.anchorManager.directionToWorld(local),
+    });
+    if (restored) this._syncSlateMesh();
+    return restored;
+  }
+
+  /** AR·미리보기 프레임에서 판을 따라오게 하고, 그리는 중에는 판을 멈춘다 */
+  _updateSlateFrame(dt) {
+    if (!this.slateManager.isPlaced) {
+      this._ensureSlatePlaced();
+      this._syncSlateMesh();
+      return;
+    }
+    const pose = this._cameraPose();
+    if (pose) {
+      const moving = this.slateManager.follow(pose, dt);
+      if (moving && !this._isStrokeActive) this._syncSlateMesh();
+    }
+    if (this._isStrokeActive && this._latestPointer) {
+      const hit = this.sampleSlate(this._latestPointer);
+      if (hit && hit.inside) {
+        this._appendSlateStrokePoint(hit.point);
+      } else {
+        this._slateMissed = true;
+      }
+    }
+    this.onStatusChange({
+      message: this._isStrokeActive
+        ? "스케치판 위에 그리는 중입니다 — 판 안에서만 선이 그려집니다."
+        : this.slateManager.locked
+          ? `스케치판 고정됨 · ${this.slateManager.state.distance.toFixed(1)}m — 판 안쪽을 드래그해 그리세요.`
+          : `스케치판 · ${this.slateManager.state.distance.toFixed(1)}m — 카메라를 따라옵니다. 판 안쪽을 드래그하세요.`,
+      mode: `${this._getModePrefix()} · ${this._isStrokeActive ? "판 그리기" : this.slateManager.locked ? "판 고정" : "판 따라오기"}`,
     });
   }
 
@@ -386,6 +660,9 @@ export class XRSessionController {
     this._latestPointer = null;
     this.hitTestManager.unlockSurfacePlane();
     this.strokeManager.endStroke();
+    this.slateManager.unfreeze();
+    this._slateMissed = false;
+    this._lastSlatePoint = null;
   }
 
   _handleResize() {
@@ -863,6 +1140,7 @@ export class XRSessionController {
       this.sceneManager.setBrushTipVisible(false);
       this.sceneManager.hideReticle();
     }
+    this._syncSlateMesh();
     this._syncObjects();
     this._emitState();
 
@@ -1898,6 +2176,21 @@ export class XRSessionController {
       return;
     }
 
+    if (this.drawMode === DRAW_MODES.SLATE) {
+      if (!this.slateManager.isPlaced) this.placeSlate();
+      const slateHit = this.sampleSlate(pointer);
+      if (!slateHit || !slateHit.inside) {
+        this.onStatusChange({
+          message: "판 안쪽을 눌러 주세요 — 판 테두리 안에서만 그려집니다.",
+          mode: `${this._getModePrefix()} · 판 밖`,
+        });
+        return;
+      }
+      this._beginSlateStroke(slateHit.point);
+      this._emitState();
+      return;
+    }
+
     const airPoint = this.getBrushTipWorldPoint(pointer);
     if (airPoint) {
       this._waitingForSurfaceLock = false;
@@ -1955,6 +2248,17 @@ export class XRSessionController {
           this.strokeManager.appendPoint(lockedPoint);
           this.sceneManager.setReticleFromPosition(lockedPoint, false);
         }
+      }
+      return;
+    }
+
+    if (this.drawMode === DRAW_MODES.SLATE) {
+      if (!this._isStrokeActive) return;
+      const slateHit = this.sampleSlate(pointer);
+      if (slateHit && slateHit.inside) {
+        this._appendSlateStrokePoint(slateHit.point);
+      } else {
+        this._slateMissed = true;
       }
       return;
     }
@@ -2086,6 +2390,13 @@ export class XRSessionController {
       return;
     }
 
+    if (this.drawMode === DRAW_MODES.SLATE) {
+      this.sceneManager.setBrushTipVisible(false);
+      this._updateSlateFrame(dt);
+      this.sceneManager.render();
+      return;
+    }
+
     this.sceneManager.setBrushTipVisible(false);
 
     const { reticleHit, touchSurfaceHit } = this.hitTestManager.updateARFrame(
@@ -2180,6 +2491,8 @@ export class XRSessionController {
 
     if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
       this._updatePhoneBrushFrame();
+    } else if (this.drawMode === DRAW_MODES.SLATE) {
+      this._updateSlateFrame(dt);
     } else {
       this.sceneManager.setBrushTipVisible(false);
     }
@@ -2219,6 +2532,7 @@ export class XRSessionController {
     this.strokeManager.resetSmoothingState();
     this.hitTestManager.dispose();
     this.pointerManager.reset();
+    this.sceneManager.hideSlate();
     this.sceneManager.teardownPreviewEnvironment();
     this.sceneManager.hideCanvas();
 

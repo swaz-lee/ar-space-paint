@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.7.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.8.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -145,6 +145,10 @@
       .tab-panel.is-hidden {
         display: none;
       }
+      .chip-group[hidden],
+      .chip-group.is-hidden {
+        display: none;
+      }
       .mode-bar {
         display: flex;
         flex-wrap: wrap;
@@ -253,7 +257,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.7.0 · schema 2</span>
+            <span id="version-label" class="badge">v0.8.0 · schema 2</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -281,12 +285,22 @@
                 <button id="btn-mode-phone-brush" class="chip-btn active" type="button">폰 붓</button>
                 <button id="btn-mode-surface" class="chip-btn" type="button">표면</button>
                 <button id="btn-mode-air" class="chip-btn" type="button">공중</button>
+                <button id="btn-mode-slate" class="chip-btn" type="button">스케치판</button>
               </div>
               <div id="air-distance-group" class="chip-group" role="group" aria-label="공중 거리">
                 <button id="btn-dist-10" class="chip-btn" type="button" data-air-dist="1.0">1.0m</button>
                 <button id="btn-dist-15" class="chip-btn active" type="button" data-air-dist="1.5">1.5m</button>
                 <button id="btn-dist-20" class="chip-btn" type="button" data-air-dist="2.0">2.0m</button>
               </div>
+            </div>
+
+            <div id="slate-controls" class="chip-group" role="group" aria-label="스케치판 조작" hidden>
+              <button id="btn-slate-place" class="chip-btn" type="button">판 놓기</button>
+              <button id="btn-slate-lock" class="chip-btn" type="button">고정</button>
+              <button id="btn-slate-hide" class="chip-btn" type="button">판 숨김</button>
+              <button id="btn-undo-stroke" class="chip-btn" type="button">되돌리기</button>
+              <button id="btn-slate-near" class="chip-btn" type="button">가까이</button>
+              <button id="btn-slate-far" class="chip-btn" type="button">멀리</button>
             </div>
           </div>
 
@@ -406,6 +420,21 @@
         },
         onSelectAirDistance: (meters) => {
           if (controller) controller.setAirDistance(meters);
+        },
+        onSlatePlace: () => {
+          if (controller) controller.placeSlate();
+        },
+        onSlateToggleLock: () => {
+          if (controller) controller.toggleSlateLock();
+        },
+        onSlateToggleVisible: () => {
+          if (controller) controller.toggleSlateVisibility();
+        },
+        onSlateDistance: (direction) => {
+          if (controller) controller.nudgeSlateDistance(direction);
+        },
+        onUndoStroke: () => {
+          if (controller) controller.undoLastStroke();
         },
         onClear: () => {
           if (controller) controller.clearStrokes();

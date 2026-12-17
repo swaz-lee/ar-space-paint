@@ -16,6 +16,11 @@ export class HudController {
     onStartPreview,
     onSelectDrawMode,
     onSelectAirDistance,
+    onSlatePlace,
+    onSlateToggleLock,
+    onSlateToggleVisible,
+    onSlateDistance,
+    onUndoStroke,
     onClear,
     onStop,
     onSelectEditMode,
@@ -56,6 +61,14 @@ export class HudController {
     this.btnModePhoneBrush = document.getElementById("btn-mode-phone-brush");
     this.btnModeSurface = document.getElementById("btn-mode-surface");
     this.btnModeAir = document.getElementById("btn-mode-air");
+    this.btnModeSlate = document.getElementById("btn-mode-slate");
+    this.slateControls = document.getElementById("slate-controls");
+    this.btnSlatePlace = document.getElementById("btn-slate-place");
+    this.btnSlateLock = document.getElementById("btn-slate-lock");
+    this.btnSlateHide = document.getElementById("btn-slate-hide");
+    this.btnUndoStroke = document.getElementById("btn-undo-stroke");
+    this.btnSlateNear = document.getElementById("btn-slate-near");
+    this.btnSlateFar = document.getElementById("btn-slate-far");
     this.airDistanceGroup = document.getElementById("air-distance-group");
     this.distButtons =
       typeof document.querySelectorAll === "function"
@@ -146,6 +159,13 @@ export class HudController {
     this._bind(this.btnModePhoneBrush, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.PHONE_BRUSH));
     this._bind(this.btnModeSurface, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.SURFACE));
     this._bind(this.btnModeAir, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.AIR));
+    this._bind(this.btnModeSlate, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.SLATE));
+    this._bind(this.btnSlatePlace, () => onSlatePlace && onSlatePlace());
+    this._bind(this.btnSlateLock, () => onSlateToggleLock && onSlateToggleLock());
+    this._bind(this.btnSlateHide, () => onSlateToggleVisible && onSlateToggleVisible());
+    this._bind(this.btnUndoStroke, () => onUndoStroke && onUndoStroke());
+    this._bind(this.btnSlateNear, () => onSlateDistance && onSlateDistance(-1));
+    this._bind(this.btnSlateFar, () => onSlateDistance && onSlateDistance(1));
 
     for (const btn of this.distButtons) {
       this._bind(btn, () => {
@@ -367,6 +387,7 @@ export class HudController {
     anchor = null,
     placingScene = false,
     sceneInfo = null,
+    slate = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -376,10 +397,29 @@ export class HudController {
     const isPhoneBrush = drawMode === DRAW_MODES.PHONE_BRUSH;
     const isSurface = drawMode === DRAW_MODES.SURFACE;
     const isAir = drawMode === DRAW_MODES.AIR;
+    const isSlate = drawMode === DRAW_MODES.SLATE;
 
     this._setActive(this.btnModePhoneBrush, isPhoneBrush);
     this._setActive(this.btnModeSurface, isSurface);
     this._setActive(this.btnModeAir, isAir);
+    this._setActive(this.btnModeSlate, isSlate);
+    this._setHidden(this.slateControls, !isSlate);
+
+    const slateState = slate || null;
+    this._setDisabled(this.btnSlatePlace, !running);
+    this._setDisabled(this.btnSlateLock, !running);
+    this._setDisabled(this.btnSlateHide, !running || !(slateState && slateState.placed));
+    this._setDisabled(this.btnSlateNear, !running || !(slateState && slateState.placed));
+    this._setDisabled(this.btnSlateFar, !running || !(slateState && slateState.placed));
+    this._setDisabled(this.btnUndoStroke, !running || strokeCount === 0);
+    this._setActive(this.btnSlateLock, Boolean(slateState && slateState.locked));
+    this._setActive(this.btnSlateHide, Boolean(slateState && !slateState.visible));
+    if (this.btnSlateLock) {
+      this.btnSlateLock.textContent = slateState && slateState.locked ? "따라오기" : "고정";
+    }
+    if (this.btnSlateHide) {
+      this.btnSlateHide.textContent = slateState && !slateState.visible ? "판 보이기" : "판 숨김";
+    }
 
     for (const btn of this.distButtons) {
       const btnDist = Number(btn.dataset.airDist);

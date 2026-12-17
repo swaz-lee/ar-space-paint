@@ -66,4 +66,24 @@ export class AnchorManager {
       this._originVec.z + (lx * sin + lz * cos)
     );
   }
+
+  /** 방향 벡터(위치 아님)를 로컬로 — 스케치판 기저 저장용. 이동은 무시하고 회전만 적용한다 */
+  directionToLocal(worldVec) {
+    const x = Array.isArray(worldVec) ? Number(worldVec[0]) || 0 : worldVec.x;
+    const y = Array.isArray(worldVec) ? Number(worldVec[1]) || 0 : worldVec.y;
+    const z = Array.isArray(worldVec) ? Number(worldVec[2]) || 0 : worldVec.z;
+    const cos = Math.cos(-this.origin.rotationY);
+    const sin = Math.sin(-this.origin.rotationY);
+    return [x * cos - z * sin, y, x * sin + z * cos];
+  }
+
+  /** 방향 벡터를 월드로 */
+  directionToWorld(localArr) {
+    const x = Number(localArr?.[0]) || 0;
+    const y = Number(localArr?.[1]) || 0;
+    const z = Number(localArr?.[2]) || 0;
+    const cos = Math.cos(this.origin.rotationY);
+    const sin = Math.sin(this.origin.rotationY);
+    return [x * cos - z * sin, y, x * sin + z * cos];
+  }
 }

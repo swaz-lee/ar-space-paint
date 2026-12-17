@@ -1,12 +1,13 @@
-// [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 범용 모션(경로+레이어) 상수, GPS 기준점·장면 저장 상수 정의
+// [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.7.0";
+export const APP_VERSION = "0.8.0";
 export const SCHEMA_VERSION = 2;
 
 export const DRAW_MODES = {
   PHONE_BRUSH: "phoneBrush",
   SURFACE: "surface",
   AIR: "air",
+  SLATE: "slate",
 };
 
 // 상단 HUD 편집 탭 — 그리기(0.4.0 기능 유지) / 공간 구역 / 개체 제어 / 기준점(0.6.0) / 장면(0.7.0 저장·불러오기)
@@ -30,6 +31,36 @@ export const DRAW_CONFIG = {
   previewYawSpeed: 2.2,
   previewPitchSpeed: 1.8,
   previewMaxPitch: 1.25,
+};
+
+/**
+ * 공간 가상 스케치판(Sketch Slate) — 0.8.0.
+ * 눈앞에 세운 반투명 2D 판 위에서만 그려 2D 화면↔3D 공간 간극을 없앤다.
+ * 판은 '따라오기(follow)'로 카메라 정면을 부드럽게 따라가거나, '고정(lock)'으로 월드 한 자리에 남는다.
+ */
+export const SLATE_CONFIG = {
+  defaultDistanceMeters: 1.2,
+  minDistanceMeters: 0.6,
+  maxDistanceMeters: 2.6,
+  distanceStepMeters: 0.2,
+  defaultWidthMeters: 1.2,
+  defaultHeightMeters: 0.8,
+  followRatePerSecond: 5.5, // 따라오기 모드가 카메라 정면으로 수렴하는 속도(지수 감쇠)
+  followMaxLagMeters: 2.4, // 이보다 멀어지면(시야 밖) 부드럽게가 아니라 바로 재배치
+  minRayDistanceMeters: 0.12,
+  maxRayDistanceMeters: 12.0,
+  parallelEpsilon: 1e-4,
+  strokeSplitGapMeters: 0.05, // 판 밖으로 나갔다 다시 들어올 때 이보다 벌어졌으면 획을 끊는다(인위적 직선 방지)
+  gridDivisions: 8,
+  color: 0x38bdf8,
+  lockedColor: 0x7cf29c,
+  hiddenFillOpacity: 0.0,
+  fillOpacity: 0.12,
+  gridOpacity: 0.28,
+  borderOpacity: 0.9,
+  onChangeCooldownMs: 120,
+  storageKey: "ar_space_paint:v2:slate",
+  maxPlacementHistory: 10,
 };
 
 export const XR_CONFIG = {

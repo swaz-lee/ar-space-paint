@@ -1,7 +1,7 @@
 // [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
 
 import * as THREE from "three";
-import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG } from "../config.js";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG } from "../config.js";
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const UNIT_BOX_EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
@@ -201,6 +201,114 @@ export class SceneManager {
 
   hideReticle() {
     this.reticle.visible = false;
+  }
+
+  // ===================== 공간 가상 스케치판(Sketch Slate) =====================
+
+  /** 판 메시(반투명 면 + 격자 + 테두리) 한 번만 만든다 — 단위 평면을 기저 행렬·스케일로 변형해 쓴다 */
+  ensureSlateGroup(divisions = SLATE_CONFIG.gridDivisions) {
+    if (this.slateGroup) return this.slateGroup;
+
+    const group = new THREE.Group();
+    group.name = "slateGroup";
+
+    const fillGeometry = new THREE.PlaneGeometry(1, 1);
+    const fillMaterial = new THREE.MeshBasicMaterial({
+      color: SLATE_CONFIG.color,
+      transparent: true,
+      opacity: SLATE_CONFIG.fillOpacity,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fillMesh = new THREE.Mesh(fillGeometry, fillMaterial);
+    fillMesh.name = "slateFill";
+    group.add(fillMesh);
+
+    const borderGeometry = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-0.5, -0.5, 0),
+      new THREE.Vector3(0.5, -0.5, 0),
+      new THREE.Vector3(0.5, 0.5, 0),
+      new THREE.Vector3(-0.5, 0.5, 0),
+      new THREE.Vector3(-0.5, -0.5, 0),
+    ]);
+    const borderMaterial = new THREE.LineBasicMaterial({
+      color: SLATE_CONFIG.color,
+      transparent: true,
+      opacity: SLATE_CONFIG.borderOpacity,
+    });
+    const border = new THREE.Line(borderGeometry, borderMaterial);
+    border.name = "slateBorder";
+    group.add(border);
+
+    const gridPoints = [];
+    const count = Math.max(2, Math.floor(divisions));
+    for (let i = 1; i < count; i++) {
+      const t = -0.5 + i / count;
+      gridPoints.push(new THREE.Vector3(t, -0.5, 0), new THREE.Vector3(t, 0.5, 0));
+      gridPoints.push(new THREE.Vector3(-0.5, t, 0), new THREE.Vector3(0.5, t, 0));
+    }
+    const gridGeometry = new THREE.BufferGeometry().setFromPoints(gridPoints);
+    const gridMaterial = new THREE.LineBasicMaterial({
+      color: SLATE_CONFIG.color,
+      transparent: true,
+      opacity: SLATE_CONFIG.gridOpacity,
+    });
+    const grid = new THREE.LineSegments(gridGeometry, gridMaterial);
+    grid.name = "slateGrid";
+    group.add(grid);
+
+    group.visible = false;
+    group.renderOrder = 1;
+    this.scene.add(group);
+    this.slateGroup = group;
+    this._slateMaterials = { fillMaterial, borderMaterial, gridMaterial };
+    return group;
+  }
+
+  /** 판 자세를 기저 행렬로 적용한다. state 가 없으면 숨긴다 */
+  setSlate({ visible = true, state = null } = {}) {
+    const group = this.ensureSlateGroup();
+    if (!state || !state.position || !state.right || !state.up || !state.normal) {
+      group.visible = false;
+      return group;
+    }
+
+    const right = new THREE.Vector3(state.right[0], state.right[1], state.right[2]);
+    const up = new THREE.Vector3(state.up[0], state.up[1], state.up[2]);
+    const normal = new THREE.Vector3(state.normal[0], state.normal[1], state.normal[2]);
+    const position = new THREE.Vector3(state.position[0], state.position[1], state.position[2]);
+
+    const matrix = new THREE.Matrix4().makeBasis(right, up, normal);
+    matrix.scale(new THREE.Vector3(state.width, state.height, 1));
+    matrix.setPosition(position);
+
+    group.matrixAutoUpdate = false;
+    group.matrix.copy(matrix);
+    group.matrixWorldNeedsUpdate = true;
+
+    const materials = this._slateMaterials || {};
+    const color = state.locked ? SLATE_CONFIG.lockedColor : SLATE_CONFIG.color;
+    if (materials.fillMaterial) {
+      materials.fillMaterial.color.setHex(color);
+      materials.fillMaterial.opacity = visible ? SLATE_CONFIG.fillOpacity : SLATE_CONFIG.hiddenFillOpacity;
+    }
+    if (materials.borderMaterial) {
+      materials.borderMaterial.color.setHex(color);
+      materials.borderMaterial.opacity = visible ? SLATE_CONFIG.borderOpacity : SLATE_CONFIG.gridOpacity;
+    }
+    if (materials.gridMaterial) materials.gridMaterial.color.setHex(color);
+
+    group.visible = Boolean(visible);
+    return group;
+  }
+
+  setSlateVisible(visible) {
+    if (!this.slateGroup) return;
+    this.slateGroup.visible = Boolean(visible);
+  }
+
+  hideSlate() {
+    if (this.slateGroup) this.slateGroup.visible = false;
   }
 
   resize(isAR) {

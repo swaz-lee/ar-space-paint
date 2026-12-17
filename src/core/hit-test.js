@@ -127,6 +127,22 @@ export class HitTestManager {
       .addScaledVector(this.raycaster.ray.direction, dist);
   }
 
+  /**
+   * 화면 좌표(NDC) → 카메라 광선. 스케치판처럼 평면 교점을 직접 계산하는 쪽에 넘겨 쓴다.
+   * 반환: { origin:[x,y,z], direction:[x,y,z] } | null
+   */
+  cameraRay(ndcX, ndcY, camera) {
+    if (!camera) return null;
+    camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+    const { origin, direction } = this.raycaster.ray;
+    if (!origin || !direction) return null;
+    return {
+      origin: [origin.x, origin.y, origin.z],
+      direction: [direction.x, direction.y, direction.z],
+    };
+  }
+
   intersectLockedPlane(ndcX, ndcY, camera) {
     if (!this.lockedPlane || !camera) return null;
     camera.updateMatrixWorld();

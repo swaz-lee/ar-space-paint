@@ -227,6 +227,19 @@ export class StrokeManager {
     return this.strokes.length + (this.activeStroke ? 1 : 0);
   }
 
+  /** [되돌리기] — 마지막으로 완성된 획 1개를 지운다(그리는 중인 획은 먼저 끊는다) */
+  removeLast() {
+    this.resetSmoothingState();
+    if (this.activeStroke) {
+      this._disposeStrokeObject(this.activeStroke);
+      this.activeStroke = null;
+    }
+    const last = this.strokes.pop();
+    if (!last) return null;
+    this._disposeStrokeObject(last);
+    return last;
+  }
+
   /** 저장용 — 완료된 선들의 로컬 좌표(localPoints)와 브러시만 돌려준다(Three 객체 제외) */
   exportStrokes() {
     return this.strokes.map((s) => ({
