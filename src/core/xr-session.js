@@ -1225,7 +1225,7 @@ export class XRSessionController {
     const cam = this.sceneManager.camera;
     // 세로 화면(390×844)은 가로 화각이 좁아 기본 거리(3.1m)에서 장면이 잘린다 — 비율에 맞춰 조금 물러난다 (0.22.0)
     const aspect = Number(cam.aspect) || 1.6;
-    const portraitScale = aspect < 0.8 ? Math.min(2.0, 0.8 / Math.max(aspect, 0.35)) : 1;
+    const portraitScale = aspect < 0.9 ? Math.min(2.1, 0.95 / Math.max(aspect, 0.35)) : 1;
     const radius = this._previewRadius * portraitScale;
     const cosPitch = Math.cos(this._previewPitch);
     const x = this._previewTarget.x + radius * cosPitch * Math.sin(this._previewYaw);
