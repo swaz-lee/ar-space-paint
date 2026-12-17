@@ -77,6 +77,19 @@
         overflow: hidden;
         text-overflow: ellipsis;
       }
+      /* 치명적 오류 배지 — 실행 중 예외가 나면 화면에 남겨 조용히 멈추지 않게 한다 */
+      .error-badge {
+        align-self: flex-start;
+        background: rgba(190, 52, 68, 0.9);
+        border-color: rgba(255, 210, 210, 0.5);
+        color: #fff5f5;
+        max-width: 96vw;
+        white-space: normal;
+        display: none;
+      }
+      .error-badge[hidden] {
+        display: none;
+      }
       .hud-center-wrap {
         display: flex;
         flex-direction: column;
@@ -515,6 +528,7 @@
           </div>
 
           <div id="anchor-status" class="hud-note">기준점 · 꺼짐</div>
+          <div id="error-badge" class="hud-note error-badge" hidden>오류 · </div>
 
           <div class="hud-center-wrap">
             <div id="status-message" class="hud-center">
@@ -991,6 +1005,21 @@
 
       hud.setSessionState(controller.getStateSnapshot());
       hud.showHub();
+
+      // 실행 중 예외를 화면에 남긴다(조용히 멈추는 일 방지 + QC 용)
+      const errorBadge = document.getElementById("error-badge");
+      const showError = (text) => {
+        if (!errorBadge) return;
+        errorBadge.hidden = false;
+        errorBadge.textContent = `오류 · ${text}`;
+      };
+      window.addEventListener("error", (event) => {
+        showError((event && event.message) || "스크립트 오류");
+      });
+      window.addEventListener("unhandledrejection", (event) => {
+        const reason = event && event.reason;
+        showError((reason && (reason.message || String(reason))) || "처리되지 않은 비동기 오류");
+      });
 
       controller.checkSupport().then(({ arSupported }) => {
         if (arSupported) {
