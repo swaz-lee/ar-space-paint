@@ -1188,6 +1188,12 @@ export class XRSessionController {
         : "";
     const url = buildShareUrl(base, encoded.code);
     this._lastShareUrl = url;
+    // 주소창에도 링크를 반영해 두면 사용자가 주소를 그대로 복사할 수 있다
+    try {
+      if (typeof history !== "undefined" && typeof history.replaceState === "function") {
+        history.replaceState(null, "", url);
+      }
+    } catch (_) {}
     this._shareState = "created";
     this._shareMessage = encoded.tooLong
       ? `링크가 ${encoded.length}자로 깁니다 — 메신저에서 잘릴 수 있으니 복사해 붙여 주세요.`
