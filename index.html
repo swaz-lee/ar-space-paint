@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.8.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.9.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -170,6 +170,24 @@
         pointer-events: auto;
         max-width: 100%;
       }
+      .color-chip {
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        opacity: 0.65;
+      }
+      .color-chip.active {
+        opacity: 1;
+        outline: 2px solid #f5f7fa;
+        outline-offset: 1px;
+      }
+      .collapse-btn {
+        margin-left: 4px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #9fb0c8;
+      }
       .chip-btn {
         pointer-events: auto;
         border: 1px solid transparent;
@@ -257,7 +275,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.8.0 · schema 2</span>
+            <span id="version-label" class="badge">v0.9.0 · schema 2</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -277,6 +295,7 @@
             <button id="btn-edit-entity" class="tab-btn" type="button">개체</button>
             <button id="btn-edit-anchor" class="tab-btn" type="button">기준점</button>
             <button id="btn-edit-scene" class="tab-btn" type="button">장면</button>
+            <button id="btn-ui-collapse" class="tab-btn collapse-btn" type="button" title="칩 줄 접기">접기</button>
           </div>
 
           <div id="group-paint" class="tab-panel">
@@ -294,11 +313,28 @@
               </div>
             </div>
 
+            <div class="mode-bar" data-ui-control="true">
+              <div class="chip-group" role="group" aria-label="붓 색">
+                <button class="chip-btn color-chip active" type="button" data-brush-color="#ff5a5f" style="background:#ff5a5f" title="빨강"></button>
+                <button class="chip-btn color-chip" type="button" data-brush-color="#ffb703" style="background:#ffb703" title="주황"></button>
+                <button class="chip-btn color-chip" type="button" data-brush-color="#4ade80" style="background:#4ade80" title="초록"></button>
+                <button class="chip-btn color-chip" type="button" data-brush-color="#38bdf8" style="background:#38bdf8" title="파랑"></button>
+                <button class="chip-btn color-chip" type="button" data-brush-color="#c084fc" style="background:#c084fc" title="보라"></button>
+              </div>
+              <div class="chip-group" role="group" aria-label="붓 굵기">
+                <button id="btn-width-thin" class="chip-btn" type="button" data-brush-width="0.008">얇게</button>
+                <button id="btn-width-mid" class="chip-btn" type="button" data-brush-width="0.02">보통</button>
+                <button id="btn-width-thick" class="chip-btn" type="button" data-brush-width="0.035">굵게</button>
+              </div>
+              <div class="chip-group" role="group" aria-label="지우개">
+                <button id="btn-eraser" class="chip-btn" type="button">지우개</button>
+              </div>
+            </div>
+
             <div id="slate-controls" class="chip-group" role="group" aria-label="스케치판 조작" hidden>
               <button id="btn-slate-place" class="chip-btn" type="button">판 놓기</button>
               <button id="btn-slate-lock" class="chip-btn" type="button">고정</button>
               <button id="btn-slate-hide" class="chip-btn" type="button">판 숨김</button>
-              <button id="btn-undo-stroke" class="chip-btn" type="button">되돌리기</button>
               <button id="btn-slate-near" class="chip-btn" type="button">가까이</button>
               <button id="btn-slate-far" class="chip-btn" type="button">멀리</button>
             </div>
@@ -392,6 +428,8 @@
           <div class="hud-bottom" data-ui-control="true">
             <button id="btn-start-ar" class="action-btn" type="button">AR 시작</button>
             <button id="btn-preview" class="action-btn secondary" type="button">미리보기</button>
+            <button id="btn-undo-stroke" class="action-btn secondary" type="button" disabled>되돌리기</button>
+            <button id="btn-redo-stroke" class="action-btn secondary" type="button" disabled>다시 실행</button>
             <button id="btn-clear" class="action-btn danger" type="button" disabled>전체 지우기</button>
             <button id="btn-stop" class="action-btn secondary" type="button" disabled>종료</button>
           </div>
@@ -434,7 +472,19 @@
           if (controller) controller.nudgeSlateDistance(direction);
         },
         onUndoStroke: () => {
-          if (controller) controller.undoLastStroke();
+          if (controller) controller.undoHistory();
+        },
+        onRedoStroke: () => {
+          if (controller) controller.redoHistory();
+        },
+        onToggleEraser: () => {
+          if (controller) controller.toggleEraser();
+        },
+        onSelectBrushColor: (color) => {
+          if (controller) controller.setBrushColor(color);
+        },
+        onSelectBrushWidth: (meters) => {
+          if (controller) controller.setBrushWidth(meters);
         },
         onClear: () => {
           if (controller) controller.clearStrokes();
@@ -549,7 +599,7 @@
           );
         } else {
           hud.setStatus(
-            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 구역·개체·모션·기준점·장면 저장을 먼저 테스트해 보세요.",
+            "이 환경에서는 immersive-ar가 지원되지 않습니다. [미리보기]에서 그리기·지우개·되돌리기와 구역·개체·기준점·장면 저장을 먼저 테스트해 보세요.",
             "미리보기 가능"
           );
         }

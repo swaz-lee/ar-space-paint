@@ -376,6 +376,49 @@ export class SlateManager {
     return true;
   }
 
+  /** 이력용 상태 복제(얕은 복사 + 배열 복사) */
+  captureState() {
+    if (!this.state) return { state: null, locked: this.locked, visible: this.visible };
+    return {
+      state: {
+        position: [...this.state.position],
+        right: [...this.state.right],
+        up: [...this.state.up],
+        normal: [...this.state.normal],
+        width: this.state.width,
+        height: this.state.height,
+        distance: this.state.distance,
+      },
+      locked: this.locked,
+      visible: this.visible,
+    };
+  }
+
+  /** 이력 되돌리기 — 판 배치/고정/보임을 그대로 되살린다 */
+  applyCapturedState(captured) {
+    if (!captured) return false;
+    if (!captured.state) {
+      this.state = null;
+      this.locked = Boolean(captured.locked);
+      this.visible = captured.visible !== false;
+      return true;
+    }
+    const s = captured.state;
+    if (!isVec3(s.position) || !isVec3(s.right) || !isVec3(s.up) || !isVec3(s.normal)) return false;
+    this.state = {
+      position: [...s.position],
+      right: normalize3(s.right) || [...s.right],
+      up: normalize3(s.up) || [...s.up],
+      normal: normalize3(s.normal) || [...s.normal],
+      width: Number.isFinite(s.width) ? s.width : this.config.defaultWidthMeters,
+      height: Number.isFinite(s.height) ? s.height : this.config.defaultHeightMeters,
+      distance: Number.isFinite(s.distance) ? s.distance : this.config.defaultDistanceMeters,
+    };
+    this.locked = Boolean(captured.locked);
+    this.visible = captured.visible !== false;
+    return true;
+  }
+
   /** HUD·테스트가 읽는 요약 */
   snapshot() {
     if (!this.state) {

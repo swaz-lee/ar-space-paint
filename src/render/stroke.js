@@ -64,6 +64,8 @@ export class StrokeManager {
     this.activeStroke = null;
     this._lastSmoothedPoint = null;
     this._lastAcceptedPoint = null;
+    // 되돌리기 이력용 레코드 캐시 — 같은 획 객체는 같은 레코드를 재사용해 점 배열 복사를 막는다
+    this._recordCache = new WeakMap();
   }
 
   resetSmoothingState() {
@@ -144,6 +146,7 @@ export class StrokeManager {
 
     this._lastSmoothedPoint = firstSmoothed.clone();
     this._lastAcceptedPoint = firstSmoothed.clone();
+    this.activeStroke.strokeGroup.userData.strokeId = this.activeStroke.id;
     this._syncGeometry(this.activeStroke);
 
     return firstSmoothed.clone();
@@ -240,6 +243,47 @@ export class StrokeManager {
     return last;
   }
 
+  /** 지우개 — id 로 획 하나를 지운다 */
+  removeById(id) {
+    const index = this.strokes.findIndex((stroke) => stroke.id === id);
+    if (index < 0) return null;
+    const [removed] = this.strokes.splice(index, 1);
+    this._disposeStrokeObject(removed);
+    return removed;
+  }
+
+  /** raycast 결과(교차 객체)에서 획 id 찾기 */
+  findStrokeGroup(object) {
+    let node = object;
+    let guard = 0;
+    while (node && guard < 12) {
+      if (node.userData && node.userData.strokeId) return { id: node.userData.strokeId, group: node };
+      node = node.parent;
+      guard += 1;
+    }
+    return null;
+  }
+
+  /**
+   * 이력용 레코드 — 같은 획 객체는 한 번만 만들어 재사용한다(구조 공유).
+   * 반환한 배열과 레코드 객체는 읽기 전용으로 다룬다.
+   */
+  exportStrokesCached() {
+    return this.strokes.map((stroke) => {
+      const cached = this._recordCache.get(stroke);
+      if (cached) return cached;
+      const record = {
+        id: stroke.id,
+        brush: { ...stroke.brush },
+        points: stroke.localPoints.map((pt) =>
+          Array.isArray(pt) ? [pt[0], pt[1], pt[2]] : [pt.x, pt.y, pt.z]
+        ),
+      };
+      this._recordCache.set(stroke, record);
+      return record;
+    });
+  }
+
   /** 저장용 — 완료된 선들의 로컬 좌표(localPoints)와 브러시만 돌려준다(Three 객체 제외) */
   exportStrokes() {
     return this.strokes.map((s) => ({
@@ -285,6 +329,7 @@ export class StrokeManager {
         worldPoints,
         ...objects,
       };
+      objects.strokeGroup.userData.strokeId = stroke.id;
       this._syncGeometry(stroke);
       this.strokes.push(stroke);
       restored += 1;

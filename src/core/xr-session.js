@@ -13,6 +13,9 @@ import {
   SCENE_CONFIG,
   SESSION_CONFIG,
   SLATE_CONFIG,
+  HISTORY_CONFIG,
+  BRUSH_CONFIG,
+  ERASER_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -20,6 +23,7 @@ import { ZoneManager } from "./zone.js";
 import { EntityManager } from "./entity.js";
 import { GeoAnchorManager } from "./geo-anchor.js";
 import { SlateManager, shouldSplitSlateStroke } from "./slate.js";
+import { HistoryManager, createSceneSnapshot } from "./history.js";
 import {
   createWaypointPath,
   createWallFollowMotion,
@@ -79,6 +83,11 @@ export class XRSessionController {
     // 공간 가상 스케치판(0.8.0) — 판 계산·상태는 slate.js 가 맡고 컨트롤러는 호출만 한다
     this.slateManager = new SlateManager(SLATE_CONFIG);
     this._slateMissed = false;
+
+    // 되돌리기/다시 실행(0.9.0) — 장면 데이터 스냅샷 이력
+    this.history = new HistoryManager(HISTORY_CONFIG);
+    this.brush = { color: BRUSH_CONFIG.defaultColor, widthMeters: null };
+    this.eraser = false;
     this.strokeManager = new StrokeManager(
       this.sceneManager.strokeGroup,
       this.anchorManager,
@@ -174,6 +183,8 @@ export class XRSessionController {
     this._restoreSavedSceneAtBoot();
     // 스케치판도 마지막 배치를 복원한다(작업대일 뿐이라 장면 JSON과 분리해 둔다)
     this._restoreSlateHint();
+    // 이력의 기준점은 앱을 열었을 때의 장면 — 첫 되돌리기가 빈 장면으로 가지 않게 한다
+    this.history.reset(this._captureHistoryState(), HISTORY_CONFIG.initialLabel);
   }
 
   _resolveStorage() {
@@ -230,6 +241,9 @@ export class XRSessionController {
       placingScene: this._placingScene,
       sceneInfo: this._sceneInfo(),
       slate: this.slateManager.snapshot(),
+      history: this.history.summary(),
+      brush: { ...this.brush },
+      eraser: this.eraser,
     };
   }
 
@@ -358,6 +372,8 @@ export class XRSessionController {
     if (this.drawMode === DRAW_MODES.SLATE && this.isRunning) {
       // 판이 없으면 지금 보는 방향에 바로 세워 준다(사용자가 버튼을 한 번 더 누르지 않아도 되게)
       this._ensureSlatePlaced();
+      // 모드를 다시 고르면 판을 항상 보이게 — 숨긴 채로 들어오면 그릴 곳이 없어 보인다
+      this.slateManager.setVisible(true);
       this.sceneManager.hideReticle();
       this._syncSlateMesh();
       this._saveSlateHint();
@@ -396,7 +412,132 @@ export class XRSessionController {
     return "표면 모드(터치 시 평면 잠금)로 전환했습니다.";
   }
 
-  // ===================== 공간 가상 스케치판(0.8.0) =====================
+  // ===================== 되돌리기 · 색/굵기 · 지우개 (0.9.0) =====================
+
+  /** 이력에 쌓을 장면 데이터 — 획 레코드는 구조 공유, 구역·개체는 복제 */
+  _captureHistoryState() {
+    return createSceneSnapshot({
+      strokes: this.strokeManager.exportStrokesCached(),
+      zones: this.zoneManager.list(),
+      entities: this.entityManager.list(),
+      slate: this.slateManager.captureState(),
+    });
+  }
+
+  /** 동작 뒤 상태를 이력에 쌓는다 */
+  _recordHistory(label) {
+    this._historyDirty = false;
+    this.history.push(this._captureHistoryState(), label);
+    this._emitState();
+    return this.history.summary();
+  }
+
+  /** 이력 상태를 장면에 붙인다(획은 다시 만들어 붙이고, 구역·개체는 그대로 교체) */
+  _applyHistoryState(state) {
+    if (!state) return false;
+    this._finishCurrentStrokeAndUnlock();
+    this.zoneManager.removeAll();
+    this.entityManager.removeAll();
+    if (Array.isArray(state.zones) && state.zones.length > 0) this.zoneManager.restore(state.zones);
+    if (Array.isArray(state.entities) && state.entities.length > 0) this.entityManager.restore(state.entities);
+    this.strokeManager.restoreStrokes(state.strokes || []);
+    if (state.slate) this.slateManager.applyCapturedState(state.slate);
+    this._syncObjects();
+    this._syncSlateMesh();
+    this._touchScene();
+    this._emitState();
+    return true;
+  }
+
+  undoHistory() {
+    const result = this.history.undo();
+    if (!result) {
+      this._status("되돌릴 작업이 없습니다.");
+      return false;
+    }
+    this._applyHistoryState(result.state);
+    this._status(`되돌렸습니다 — ${result.label} 취소 (남은 이력 ${this.history.index}단계)`);
+    return true;
+  }
+
+  redoHistory() {
+    const result = this.history.redo();
+    if (!result) {
+      this._status("다시 실행할 작업이 없습니다.");
+      return false;
+    }
+    this._applyHistoryState(result.state);
+    this._status(`다시 실행했습니다 — ${result.label}`);
+    return true;
+  }
+
+  /** [되돌리기] — 0.8.0 의 획 되돌리기를 전체 이력 되돌리기로 일반화했다 */
+  undoLastStroke() {
+    return this.undoHistory();
+  }
+
+  /** 새 획에 실을 붓 설정 */
+  _brushOverride(defaultWidth = null) {
+    const override = { color: this.brush.color };
+    const width = Number.isFinite(this.brush.widthMeters) && this.brush.widthMeters > 0
+      ? this.brush.widthMeters
+      : defaultWidth;
+    if (Number.isFinite(width) && width > 0) override.width = width;
+    return override;
+  }
+
+  setBrushColor(hex) {
+    const color = typeof hex === "string" && /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : null;
+    if (!color) return null;
+    this.brush.color = color;
+    this._emitState();
+    this._status(`붓 색을 ${color} 로 바꿨습니다 — 새로 그리는 획부터 적용됩니다.`);
+    return color;
+  }
+
+  setBrushWidth(meters) {
+    const width = Number(meters);
+    if (!Number.isFinite(width) || width <= 0 || width > 0.2) return null;
+    this.brush.widthMeters = width;
+    this._emitState();
+    this._status(`붓 굵기를 ${(width * 100).toFixed(1)}cm 로 바꿨습니다 — 새 획부터 적용됩니다.`);
+    return width;
+  }
+
+  /** [지우개] — 켜져 있으면 탭한 자리의 획을 지운다(그리기는 멈춘다) */
+  setEraser(on) {
+    this.eraser = Boolean(on);
+    this._emitState();
+    this._status(
+      this.eraser
+        ? "지우개 — 지우려는 선을 탭하세요. 한 번에 한 획씩 지워집니다."
+        : "지우개를 껐습니다 — 다시 그릴 수 있습니다."
+    );
+    return this.eraser;
+  }
+
+  toggleEraser() {
+    return this.setEraser(!this.eraser);
+  }
+
+  /** 탭 지점에서 가장 가까운 획을 지운다 */
+  eraseStrokeAt(ndc = this._pointerNdc) {
+    const hit = this.sceneManager.pickStroke(ndc.ndcX, ndc.ndcY, this.sceneManager.camera, {
+      thresholdMeters: ERASER_CONFIG.hitThresholdMeters,
+      maxDistanceMeters: ERASER_CONFIG.maxHitDistanceMeters,
+    });
+    if (!hit) {
+      this._status("그 자리에서 선을 찾지 못했습니다 — 선을 조금 더 정확히 탭해 보세요.");
+      return false;
+    }
+    const removed = this.strokeManager.removeById(hit.id);
+    if (!removed) return false;
+    this._syncSlateMesh();
+    this._recordHistory("획 지우기");
+    this._touchScene();
+    this._status(`선 하나를 지웠습니다 — 남은 선 ${this.strokeManager.getStrokeCount()}개 ([되돌리기] 가능)`);
+    return true;
+  }
 
   /** 카메라의 현재 위치·정면 — 판 배치·따라오기의 입력 */
   _cameraPose() {
@@ -437,6 +578,7 @@ export class XRSessionController {
     }
     this._syncSlateMesh();
     this._saveSlateHint();
+    this._recordHistory("판 배치");
     this._emitState();
     this._status(
       `스케치판을 ${state.distance.toFixed(1)}m 앞에 놓았습니다 — 카메라를 따라오며, [고정]을 누르면 이 자리에 남습니다.`
@@ -453,6 +595,7 @@ export class XRSessionController {
     const locked = this.slateManager.toggleLocked();
     this._syncSlateMesh();
     this._saveSlateHint();
+    this._recordHistory(locked ? "판 고정" : "판 따라오기");
     this._emitState();
     this._status(
       locked
@@ -468,6 +611,7 @@ export class XRSessionController {
     const visible = this.slateManager.toggleVisible();
     this._syncSlateMesh();
     this._saveSlateHint();
+    this._recordHistory(visible ? "판 보이기" : "판 숨김");
     this._emitState();
     this._status(visible ? "판을 다시 보입니다." : "판만 숨겼습니다 — 그린 선은 그대로 남아 있습니다.");
     return visible;
@@ -512,7 +656,10 @@ export class XRSessionController {
     this._isStrokeActive = true;
     this._slateMissed = false;
     this._lastSlatePoint = [...pointArr];
-    this.strokeManager.beginStroke(new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]));
+    this.strokeManager.beginStroke(
+      new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]),
+      this._brushOverride()
+    );
     return true;
   }
 
@@ -526,7 +673,10 @@ export class XRSessionController {
 
     if (this._slateMissed && shouldSplitSlateStroke(this._lastSlatePoint, pointArr)) {
       this.strokeManager.endStroke();
-      this.strokeManager.beginStroke(new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]));
+      this.strokeManager.beginStroke(
+      new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]),
+      this._brushOverride()
+    );
       this._lastSlatePoint = [...pointArr];
       this._slateMissed = false;
       return true;
@@ -602,7 +752,11 @@ export class XRSessionController {
       },
       toWorldDirection: (local) => this.anchorManager.directionToWorld(local),
     });
-    if (restored) this._syncSlateMesh();
+    if (restored) {
+      // 다시 열었을 때 판이 보이지 않으면 그릴 곳을 찾지 못한다 — 자세만 복원하고 보임은 켠다
+      this.slateManager.setVisible(true);
+      this._syncSlateMesh();
+    }
     return restored;
   }
 
@@ -659,10 +813,11 @@ export class XRSessionController {
     this._isStrokeActive = false;
     this._latestPointer = null;
     this.hitTestManager.unlockSurfacePlane();
-    this.strokeManager.endStroke();
+    const finished = this.strokeManager.endStroke();
     this.slateManager.unfreeze();
     this._slateMissed = false;
     this._lastSlatePoint = null;
+    return finished;
   }
 
   _handleResize() {
@@ -818,6 +973,7 @@ export class XRSessionController {
   clearStrokes() {
     this._finishCurrentStrokeAndUnlock();
     this.strokeManager.clearAll();
+    this._recordHistory("전체 지우기");
     this._touchScene();
     this._emitState();
     this.onStatusChange({
@@ -1058,6 +1214,8 @@ export class XRSessionController {
       this._revision = Number.isFinite(scene.revision) ? scene.revision : 0;
       this._lastSavedAt = scene.savedAt || this._lastSavedAt;
       this._syncObjects();
+      // 장면을 통째로 바꿨으니 이력도 여기서부터 새로 시작한다(엉뚱한 상태로 되돌리지 않게)
+      this.history.reset(this._captureHistoryState(), "장면 불러옴");
       return materialized;
     } finally {
       this._applyingScene = false;
@@ -1269,6 +1427,7 @@ export class XRSessionController {
       return result;
     }
 
+    this._recordHistory("구역 추가");
     this._syncObjects();
     this._touchScene();
     this._status(
@@ -1299,6 +1458,7 @@ export class XRSessionController {
       return result;
     }
 
+    this._recordHistory("구역 크기");
     this._syncObjects();
     this._touchScene();
     const zone = this.zoneManager.get(selectedId);
@@ -1321,6 +1481,7 @@ export class XRSessionController {
     for (const entity of this.entityManager.entities) {
       if (entity.zoneId === selectedId) entity.zoneId = null;
     }
+    if (removed) this._recordHistory("구역 삭제");
     this._syncObjects();
     if (removed) this._touchScene();
     this._status(removed ? `${zone ? zone.label : "구역"}을(를) 삭제했습니다.` : "삭제할 구역이 없습니다.");
@@ -1335,6 +1496,7 @@ export class XRSessionController {
     this._warningEntityIds = [];
     this._pendingPick = null;
     this._pickState = null;
+    this._recordHistory("구역·개체 전체 삭제");
     this._syncObjects();
     this._touchScene();
     this._status("구역과 개체를 모두 지웠습니다.");
@@ -1380,6 +1542,7 @@ export class XRSessionController {
       return result;
     }
 
+    this._recordHistory("개체 배치");
     this._syncObjects();
     this._touchScene();
     this._status(
@@ -1412,6 +1575,7 @@ export class XRSessionController {
       return result;
     }
 
+    this._recordHistory("개체 크기");
     this._syncObjects();
     this._touchScene();
     this._status(
@@ -1428,6 +1592,7 @@ export class XRSessionController {
       return false;
     }
     const removed = this.entityManager.remove(entity.id);
+    if (removed) this._recordHistory("개체 삭제");
     this._syncObjects();
     if (removed) this._touchScene();
     this._status("개체를 삭제했습니다.");
@@ -1599,6 +1764,7 @@ export class XRSessionController {
     const next = before ? removeLayerFromRig(rig, kind) : addLayerToRig(rig, kind);
     if (!next || (!next.path && next.layers.length === 0)) {
       this.entityManager.clearMotion(entity.id);
+      this._recordHistory("동작 초기화");
       this._touchScene();
       this._status("동작을 모두 빼서 이동이 없는 상태로 돌아왔습니다.");
       this._syncObjects();
@@ -1609,6 +1775,7 @@ export class XRSessionController {
     this.entityManager.setMotion(entity.id, next);
     entity.motionTime = previousTime;
     this.entityManager.setMotionPlaying(entity.id, true);
+    this._recordHistory("동작 레이어");
     this._touchScene();
     const label = MOTION_CONFIG.layerLabels[kind] || kind;
     this._status(`${label} ${before ? "끔" : "켬"} — ${describeMotion(next)}`);
@@ -1638,6 +1805,7 @@ export class XRSessionController {
     const entity = this.entityManager.get(this.entityManager.selectedId);
     if (!entity) return false;
     this.entityManager.clearMotion(entity.id);
+    this._recordHistory("이동 초기화");
     this._syncObjects();
     this._touchScene();
     this._status("선택한 개체의 이동·동작을 모두 뺐습니다.");
@@ -1650,6 +1818,7 @@ export class XRSessionController {
     const rig = build(entity.motion || null);
     this.entityManager.setMotion(entity.id, rig);
     this.entityManager.setMotionPlaying(entity.id, true);
+    this._recordHistory("이동 규칙");
     this._touchScene();
     this._syncObjects();
     if (message) this._status(message);
@@ -2112,6 +2281,9 @@ export class XRSessionController {
     // 장면 놓기 대기 중에는 그리기·선택을 시작하지 않고, 손을 뗐을 때 탭이면 그 자리에 놓는다
     if (this._placingScene) return;
 
+    // 지우개가 켜져 있으면 그리지 않는다 — 탭한 자리의 획을 지운다(0.9.0)
+    if (this.editMode === EDIT_MODES.PAINT && this.eraser) return;
+
     if (this.editMode !== EDIT_MODES.PAINT) {
       if (this.editMode === EDIT_MODES.ENTITY && !this._pendingPick) {
         const hit = this.sceneManager.pick(
@@ -2139,7 +2311,7 @@ export class XRSessionController {
       const tip = this.getBrushTipWorldPoint(pointer);
       if (tip) {
         this.sceneManager.setBrushTipPosition(tip);
-        this.strokeManager.beginStroke(tip, { width: this.phoneBrushStrokeWidth });
+        this.strokeManager.beginStroke(tip, this._brushOverride(this.phoneBrushStrokeWidth));
         this._emitState();
       }
       return;
@@ -2169,7 +2341,7 @@ export class XRSessionController {
         this.hitTestManager.lockSurfacePlane(hit.position, hit.normal);
         this._waitingForSurfaceLock = false;
         this._isStrokeActive = true;
-        this.strokeManager.beginStroke(hit.position);
+        this.strokeManager.beginStroke(hit.position, this._brushOverride());
         this.sceneManager.setReticleFromPosition(hit.position, false);
         this._emitState();
       }
@@ -2195,7 +2367,7 @@ export class XRSessionController {
     if (airPoint) {
       this._waitingForSurfaceLock = false;
       this._isStrokeActive = true;
-      this.strokeManager.beginStroke(airPoint);
+      this.strokeManager.beginStroke(airPoint, this._brushOverride());
       this.sceneManager.setReticleFromPosition(airPoint, true);
       this._emitState();
     }
@@ -2309,9 +2481,17 @@ export class XRSessionController {
     }
 
     this._pointerStartNdc = null;
+    if (this.eraser) {
+      this._finishCurrentStrokeAndUnlock();
+      if (wasTap) this.eraseStrokeAt(this._pointerNdc);
+      this._emitState();
+      return;
+    }
+
     const hadActiveOrWaiting = this._isStrokeActive || this._waitingForSurfaceLock;
-    this._finishCurrentStrokeAndUnlock();
+    const finished = this._finishCurrentStrokeAndUnlock();
     if (hadActiveOrWaiting) {
+      if (finished) this._recordHistory("획 추가");
       this._touchScene();
       this._emitState();
     }
@@ -2337,7 +2517,7 @@ export class XRSessionController {
 
     if (this._isStrokeActive) {
       if (!this.strokeManager.activeStroke) {
-        this.strokeManager.beginStroke(tip, { width: this.phoneBrushStrokeWidth });
+        this.strokeManager.beginStroke(tip, this._brushOverride(this.phoneBrushStrokeWidth));
         this._emitState();
       } else {
         const appended = this.strokeManager.appendPoint(tip);
@@ -2424,7 +2604,7 @@ export class XRSessionController {
         this.hitTestManager.lockSurfacePlane(touchSurfaceHit.position, touchSurfaceHit.normal);
         this._waitingForSurfaceLock = false;
         this._isStrokeActive = true;
-        this.strokeManager.beginStroke(touchSurfaceHit.position);
+        this.strokeManager.beginStroke(touchSurfaceHit.position, this._brushOverride());
         this.sceneManager.setReticleFromPosition(touchSurfaceHit.position, false);
         this._emitState();
       } else if (this._isStrokeActive && this._latestPointer) {

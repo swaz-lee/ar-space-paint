@@ -21,6 +21,10 @@ export class HudController {
     onSlateToggleVisible,
     onSlateDistance,
     onUndoStroke,
+    onRedoStroke,
+    onToggleEraser,
+    onSelectBrushColor,
+    onSelectBrushWidth,
     onClear,
     onStop,
     onSelectEditMode,
@@ -67,8 +71,19 @@ export class HudController {
     this.btnSlateLock = document.getElementById("btn-slate-lock");
     this.btnSlateHide = document.getElementById("btn-slate-hide");
     this.btnUndoStroke = document.getElementById("btn-undo-stroke");
+    this.btnRedoStroke = document.getElementById("btn-redo-stroke");
     this.btnSlateNear = document.getElementById("btn-slate-near");
     this.btnSlateFar = document.getElementById("btn-slate-far");
+    this.btnEraser = document.getElementById("btn-eraser");
+    this.btnUiCollapse = document.getElementById("btn-ui-collapse");
+    this.colorButtons =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll("[data-brush-color]"))
+        : [];
+    this.widthButtons =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll("[data-brush-width]"))
+        : [];
     this.airDistanceGroup = document.getElementById("air-distance-group");
     this.distButtons =
       typeof document.querySelectorAll === "function"
@@ -146,6 +161,8 @@ export class HudController {
       "z+": document.getElementById("btn-geo-z-plus"),
     };
 
+    this._collapsed = false;
+    this._editMode = EDIT_MODES.PAINT;
     this._lastMessage = "";
     this._lastMode = "";
     this._lastAnchorText = "";
@@ -164,6 +181,18 @@ export class HudController {
     this._bind(this.btnSlateLock, () => onSlateToggleLock && onSlateToggleLock());
     this._bind(this.btnSlateHide, () => onSlateToggleVisible && onSlateToggleVisible());
     this._bind(this.btnUndoStroke, () => onUndoStroke && onUndoStroke());
+    this._bind(this.btnRedoStroke, () => onRedoStroke && onRedoStroke());
+    this._bind(this.btnEraser, () => onToggleEraser && onToggleEraser());
+    for (const btn of this.colorButtons) {
+      this._bind(btn, () => onSelectBrushColor && onSelectBrushColor(btn.dataset.brushColor));
+    }
+    for (const btn of this.widthButtons) {
+      this._bind(btn, () => {
+        const meters = Number(btn.dataset.brushWidth);
+        if (onSelectBrushWidth) onSelectBrushWidth(meters);
+      });
+    }
+    this._bind(this.btnUiCollapse, () => this.togglePanelCollapsed());
     this._bind(this.btnSlateNear, () => onSlateDistance && onSlateDistance(-1));
     this._bind(this.btnSlateFar, () => onSlateDistance && onSlateDistance(1));
 
@@ -312,6 +341,35 @@ export class HudController {
     }
   }
 
+  /** 한 손 UI — 칩 줄만 접어 화면을 비운다(탭 줄·실행 버튼은 남긴다) */
+  togglePanelCollapsed(force = undefined) {
+    this._collapsed = force === undefined ? !this._collapsed : Boolean(force);
+    this._applyPanelVisibility();
+    if (this.btnUiCollapse) {
+      this.btnUiCollapse.textContent = this._collapsed ? "펼치기" : "접기";
+      if (this.btnUiCollapse.classList) this.btnUiCollapse.classList.toggle("active", this._collapsed);
+    }
+    return this._collapsed;
+  }
+
+  get isPanelCollapsed() {
+    return this._collapsed;
+  }
+
+  _applyPanelVisibility() {
+    const mode = this._editMode || EDIT_MODES.PAINT;
+    const panels = {
+      [EDIT_MODES.PAINT]: this.groupPaint,
+      [EDIT_MODES.ZONE]: this.groupZone,
+      [EDIT_MODES.ENTITY]: this.groupEntity,
+      [EDIT_MODES.ANCHOR]: this.groupAnchor,
+      [EDIT_MODES.SCENE]: this.groupScene,
+    };
+    for (const [key, panel] of Object.entries(panels)) {
+      this._setHidden(panel, this._collapsed || key !== mode);
+    }
+  }
+
   setEditMode(editMode) {
     const isPaint = editMode === EDIT_MODES.PAINT;
     const isZone = editMode === EDIT_MODES.ZONE;
@@ -325,11 +383,8 @@ export class HudController {
     this._setActive(this.tabAnchor, isAnchor);
     this._setActive(this.tabScene, isScene);
 
-    this._setHidden(this.groupPaint, !isPaint);
-    this._setHidden(this.groupZone, !isZone);
-    this._setHidden(this.groupEntity, !isEntity);
-    this._setHidden(this.groupAnchor, !isAnchor);
-    this._setHidden(this.groupScene, !isScene);
+    this._editMode = editMode;
+    this._applyPanelVisibility();
   }
 
   /** 장면 탭 상태줄 — 저장 시각·개수·경고(용량 초과 등)를 한 줄로 */
@@ -388,6 +443,9 @@ export class HudController {
     placingScene = false,
     sceneInfo = null,
     slate = null,
+    history = null,
+    brush = null,
+    eraser = false,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -411,7 +469,27 @@ export class HudController {
     this._setDisabled(this.btnSlateHide, !running || !(slateState && slateState.placed));
     this._setDisabled(this.btnSlateNear, !running || !(slateState && slateState.placed));
     this._setDisabled(this.btnSlateFar, !running || !(slateState && slateState.placed));
-    this._setDisabled(this.btnUndoStroke, !running || strokeCount === 0);
+    this._setDisabled(this.btnUndoStroke, !(history && history.canUndo));
+    this._setDisabled(this.btnRedoStroke, !(history && history.canRedo));
+    if (this.btnUndoStroke) {
+      this.btnUndoStroke.title = history && history.undoLabel ? `되돌리기: ${history.undoLabel}` : "되돌리기";
+    }
+    if (this.btnRedoStroke) {
+      this.btnRedoStroke.title = history && history.redoLabel ? `다시 실행: ${history.redoLabel}` : "다시 실행";
+    }
+
+    // 지우개·색·굵기 — 새 획부터 적용된다는 것을 칩 강조로 보여 준다
+    this._setActive(this.btnEraser, Boolean(eraser));
+    const activeColor = brush && brush.color ? String(brush.color).toLowerCase() : null;
+    for (const btn of this.colorButtons) {
+      const color = String(btn.dataset.brushColor || "").toLowerCase();
+      this._setActive(btn, Boolean(activeColor) && color === activeColor);
+    }
+    const activeWidth = brush && Number.isFinite(brush.widthMeters) ? brush.widthMeters : null;
+    for (const btn of this.widthButtons) {
+      const meters = Number(btn.dataset.brushWidth);
+      this._setActive(btn, activeWidth !== null && Math.abs(meters - activeWidth) < 1e-6);
+    }
     this._setActive(this.btnSlateLock, Boolean(slateState && slateState.locked));
     this._setActive(this.btnSlateHide, Boolean(slateState && !slateState.visible));
     if (this.btnSlateLock) {

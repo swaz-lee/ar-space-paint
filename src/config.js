@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.8.0";
+export const APP_VERSION = "0.9.0";
 export const SCHEMA_VERSION = 2;
 
 export const DRAW_MODES = {
@@ -61,6 +61,43 @@ export const SLATE_CONFIG = {
   onChangeCooldownMs: 120,
   storageKey: "ar_space_paint:v2:slate",
   maxPlacementHistory: 10,
+};
+
+/**
+ * 되돌리기 이력(0.9.0) — 장면 데이터 스냅샷을 쌓는다. 획 레코드는 구조 공유되어 점 배열이 복제되지 않는다.
+ */
+export const HISTORY_CONFIG = {
+  maxSteps: 20,
+  maxTotalPoints: 200000, // 20만 점을 넘으면 오래된 단계부터 버린다(메모리 안전)
+  initialLabel: "시작",
+};
+
+/**
+ * 붓 색·굵기(0.9.0) — 획마다 brush 로 저장되므로 스키마 변화 없음. 새 획부터 적용된다.
+ */
+export const BRUSH_CONFIG = {
+  palette: [
+    { id: "red", color: "#ff5a5f", label: "빨강" },
+    { id: "amber", color: "#ffb703", label: "주황" },
+    { id: "green", color: "#4ade80", label: "초록" },
+    { id: "blue", color: "#38bdf8", label: "파랑" },
+    { id: "violet", color: "#c084fc", label: "보라" },
+  ],
+  widths: [
+    { id: "thin", meters: 0.008, label: "앀게" },
+    { id: "mid", meters: 0.02, label: "보통" },
+    { id: "thick", meters: 0.035, label: "굻게" },
+  ],
+  defaultColor: "#ff5a5f",
+  defaultWidthMeters: 0.02,
+  phoneBrushWidthMeters: 0.01, // 폰 붓 기본굵기(모드별 기본값)
+};
+
+/** 지우개(0.9.0) — 탭한 지점에서 가장 가까운 획을 지운다 */
+export const ERASER_CONFIG = {
+  hitThresholdMeters: 0.045, // Line 기준 레이케스트 허용 거리(1px 선을 손가락 탭으로 맞히기 위한 여유)
+  pointsThresholdFactor: 1.1, // Points(점 군집)는 조금 더 넓게
+  maxHitDistanceMeters: 6.0,
 };
 
 export const XR_CONFIG = {

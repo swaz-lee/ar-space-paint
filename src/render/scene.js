@@ -601,6 +601,41 @@ export class SceneManager {
    * 화면 좌표(NDC) 아래에 있는 개체를 먼저, 없으면 구역을 돌려준다.
    * (구역은 부피라서 먼저 잡히면 안쪽 개체를 가리므로 개체 우선)
    */
+  /**
+   * 지우개·선택용 획 레이케스트 — 얇은 Line 은 화면에서 맞히기 어려우므로
+   * Raycaster 의 Line threshold 를 넓히고, 같은 geometry 의 Points 도 함께 검사한다.
+   * 반환: { id, distance } | null
+   */
+  pickStroke(ndcX, ndcY, camera, { thresholdMeters = 0.045, maxDistanceMeters = 6 } = {}) {
+    const cam = camera || this.camera;
+    if (!cam) return null;
+    this.scene.updateMatrixWorld(true);
+    cam.updateMatrixWorld();
+    this._pickRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), cam);
+    this._pickRaycaster.params.Line = { threshold: thresholdMeters };
+    this._pickRaycaster.params.Points = { threshold: thresholdMeters * 1.1 };
+
+    const hits = this._pickRaycaster.intersectObjects(this.strokeGroup.children, true);
+    let best = null;
+    for (const hit of hits) {
+      if (hit.distance > maxDistanceMeters) continue;
+      let node = hit.object;
+      let id = null;
+      let guard = 0;
+      while (node && guard < 12) {
+        if (node.userData && node.userData.strokeId) {
+          id = node.userData.strokeId;
+          break;
+        }
+        node = node.parent;
+        guard += 1;
+      }
+      if (!id) continue;
+      if (!best || hit.distance < best.distance) best = { id, distance: hit.distance };
+    }
+    return best;
+  }
+
   pick(ndcX, ndcY, camera) {
     const cam = camera || this.camera;
     if (!cam) return null;
