@@ -121,6 +121,10 @@ export class HudController {
     onPenSimulation,
     onPenPalm,
     onPenBarrelCycle,
+    onToggleFavorite,
+    onMoveFavorite,
+    onResetFavorites,
+    onFavoriteAction,
   } = {}) {
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
@@ -410,6 +414,17 @@ export class HudController {
     this._bind(this.btnPenSim, () => onPenSimulation && onPenSimulation());
     this._bind(this.btnPenPalm, () => onPenPalm && onPenPalm());
     this._bind(this.btnPenBarrel, () => onPenBarrelCycle && onPenBarrelCycle());
+
+    // 0.26.0 — 도크 즐겨찾기(툴바 사용자화)
+    this.dockFavorites = document.getElementById("dock-favorites");
+    this.favPicker = document.getElementById("fav-picker");
+    this.favSummaryEl = document.getElementById("fav-summary");
+    this.btnFavReset = document.getElementById("btn-fav-reset");
+    this._onToggleFavorite = onToggleFavorite || null;
+    this._onMoveFavorite = onMoveFavorite || null;
+    this._onFavoriteAction = onFavoriteAction || null;
+    this._lastFavSig = "";
+    this._bind(this.btnFavReset, () => onResetFavorites && onResetFavorites());
 
     this.btnEntityModel = document.getElementById("btn-entity-model");
     this.btnModelUpload = document.getElementById("btn-model-upload");
@@ -1257,6 +1272,7 @@ export class HudController {
     pilotMode = false,
     themeLabel = null,
     pen = null,
+    favorites = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -1683,5 +1699,88 @@ export class HudController {
     }
 
     this.setAnchorStatus(anchor);
+    // 0.26.0 — 도크 즐겨찾기 그리기
+    this.renderFavorites(favorites);
+  }
+
+  /** 도크 즐겨찾기 — 도크 슬롯(누르면 도구 실행)과 설정 탭 피커(고정·순서)를 그린다 */
+  renderFavorites(info) {
+    const items = info && Array.isArray(info.items) ? info.items : [];
+    const catalog = info && Array.isArray(info.catalog) ? info.catalog : [];
+    if (this.favSummaryEl && info) {
+      const summary = info.summary || "";
+      if (this.favSummaryEl.textContent !== summary) this.favSummaryEl.textContent = summary;
+    }
+    if (this.dockFavorites) this._setHidden(this.dockFavorites, items.length === 0);
+    const signature = JSON.stringify(items.map((item) => item.id)) + `|${catalog.map((c) => (c.pinned ? c.id : "")).join(",")}`;
+    if (signature === this._lastFavSig) return;
+    this._lastFavSig = signature;
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return;
+    const clear = (container) => {
+      if (!container) return;
+      while (container.firstChild && typeof container.removeChild === "function") container.removeChild(container.firstChild);
+      if (Array.isArray(container.children) && typeof container.removeChild === "function") {
+        for (const child of [...container.children]) container.removeChild(child);
+      }
+    };
+    if (this.dockFavorites) {
+      clear(this.dockFavorites);
+      for (const item of items) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "dock-fav-btn";
+        btn.dataset.favId = item.id;
+        btn.textContent = `${item.icon || "•"} ${item.label || item.id}`;
+        btn.title = `${item.label || item.id} — 도크 고정 도구`;
+        if (typeof btn.addEventListener === "function") {
+          btn.addEventListener("click", () => this._onFavoriteAction && this._onFavoriteAction(item.id));
+        }
+        this.dockFavorites.appendChild(btn);
+      }
+      if (items.length === 0) {
+        const empty = document.createElement("span");
+        empty.className = "dock-fav-empty";
+        empty.textContent = "설정 탭에서 도구를 도크에 고정해 보세요";
+        this.dockFavorites.appendChild(empty);
+      }
+    }
+    if (this.favPicker) {
+      clear(this.favPicker);
+      const pinnedCount = catalog.filter((item) => item.pinned).length;
+      for (const item of catalog) {
+        const row = document.createElement("div");
+        row.className = "fav-pick-row";
+        const pin = document.createElement("button");
+        pin.type = "button";
+        pin.className = `chip-btn fav-pick-btn${item.pinned ? " active" : ""}`;
+        pin.dataset.favPick = item.id;
+        pin.textContent = `${item.pinned ? "★" : "☆"} ${item.icon || "•"} ${item.label || item.id}`;
+        if (typeof pin.addEventListener === "function") {
+          pin.addEventListener("click", () => this._onToggleFavorite && this._onToggleFavorite(item.id));
+        }
+        row.appendChild(pin);
+        if (item.pinned) {
+          const prev = document.createElement("button");
+          prev.type = "button";
+          prev.className = "fav-order-btn";
+          prev.textContent = "◀";
+          prev.disabled = item.order <= 0;
+          if (typeof prev.addEventListener === "function") {
+            prev.addEventListener("click", () => this._onMoveFavorite && this._onMoveFavorite(item.id, -1));
+          }
+          row.appendChild(prev);
+          const next = document.createElement("button");
+          next.type = "button";
+          next.className = "fav-order-btn";
+          next.textContent = "▶";
+          next.disabled = item.order >= pinnedCount - 1;
+          if (typeof next.addEventListener === "function") {
+            next.addEventListener("click", () => this._onMoveFavorite && this._onMoveFavorite(item.id, 1));
+          }
+          row.appendChild(next);
+        }
+        this.favPicker.appendChild(row);
+      }
+    }
   }
 }

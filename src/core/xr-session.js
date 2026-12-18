@@ -39,6 +39,7 @@ import {
   SELECTION_CONFIG,
   MODEL_EDIT_CONFIG,
   PEN_CONFIG,
+  DOCK_FAVORITE_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -79,6 +80,16 @@ import {
 } from "./pilot.js";
 import { LongPressTracker } from "./long-press.js";
 import { PenTracker, pressureWidthScale, tiltDegrees } from "./pen.js";
+import {
+  loadFavorites,
+  saveFavorites,
+  toggleFavorite,
+  moveFavorite,
+  resetFavorites,
+  describeFavorites,
+  describeFavoriteItems,
+  favoriteLabel,
+} from "./dock-favorites.js";
 import { getPresetParts } from "./model-presets.js";
 import {
   normalizeModelStyle,
@@ -299,6 +310,8 @@ export class XRSessionController {
     this.penTracker = new PenTracker(PEN_CONFIG, { storage: this.storage });
     this._penHover = null;
     this._penEmitAt = 0;
+    // 도크 즐겨찾기 (0.26.0) — 자주 쓰는 도구 고정·순서, localStorage 에 따로 저장
+    this.favorites = loadFavorites(this.storage);
     // 다중 제작자 질서·현실 공간 레이어 (0.21.0)
     this.places = [];
     this.activePlaceId = null;
@@ -501,6 +514,7 @@ export class XRSessionController {
       pilot: pilotSnapshot(this.pilotState),
       pilotMode: this.drawMode === DRAW_MODES.PILOT,
       pen: this.penTracker.snapshot(),
+      favorites: this._favoritesInfo(),
       creator: { name: this.creatorName },
       places: {
         count: this.places.length,
@@ -1468,6 +1482,90 @@ export class XRSessionController {
     this.entityManager.setClip(entity.id, normalizeClip(null));
     this._commitModelEdit(entity, "컷 초기화", "클리핑 컷을 고혼습니다.");
     return null;
+  }
+
+  // ===================== 도크 즐겨찾기 — 툴바 사용자화 (0.26.0) =====================
+
+  _favoritesInfo() {
+    const items = describeFavoriteItems(this.favorites).filter((item) => item.pinned);
+    return {
+      list: [...this.favorites],
+      items: items.map((item) => ({ ...item })),
+      catalog: describeFavoriteItems(this.favorites),
+      summary: describeFavorites(this.favorites),
+      max: DOCK_FAVORITE_CONFIG.maxFavorites,
+    };
+  }
+
+  /** 도구 고정/해제 */
+  toggleDockFavorite(id) {
+    const result = toggleFavorite(this.favorites, id);
+    if (!result.changed) {
+      this._status(result.message || "즐겨찾기를 바꿀 수 없습니다.");
+      this._emitState();
+      return this.favorites;
+    }
+    this.favorites = result.list;
+    saveFavorites(this.storage, this.favorites);
+    const label = favoriteLabel(id) || id;
+    this._status(result.added ? `“${label}” 도구를 도크에 고정했습니다.` : `“${label}” 도크 고정을 해제했습니다.`);
+    this._emitState();
+    return this.favorites;
+  }
+
+  /** 즐겨찾기 순서를 한 칸 앞/뒤로 */
+  moveDockFavorite(id, direction = 1) {
+    const result = moveFavorite(this.favorites, id, direction);
+    if (!result.changed) return this.favorites;
+    this.favorites = result.list;
+    saveFavorites(this.storage, this.favorites);
+    this._emitState();
+    return this.favorites;
+  }
+
+  resetDockFavorites() {
+    this.favorites = resetFavorites();
+    saveFavorites(this.storage, this.favorites);
+    this._status("도크 즐겨찾기를 기본값으로 되돌렸습니다.");
+    this._emitState();
+    return this.favorites;
+  }
+
+  /** 도크 즐겨찾기 버튼을 눌렀을 때 — 각 도구의 기존 동작으로 그대로 이어 보낸다 */
+  runFavoriteAction(id) {
+    switch (id) {
+      case "undo":
+        return this.undoHistory();
+      case "redo":
+        return this.redoHistory();
+      case "eraser":
+        return this.toggleEraser();
+      case "neon":
+        return this.setBrushStyle(this.brush.style === "neon" ? "solid" : "neon");
+      case "mode-slate":
+        this.setDrawMode(DRAW_MODES.SLATE);
+        return DRAW_MODES.SLATE;
+      case "mode-pilot":
+        this.setDrawMode(DRAW_MODES.PILOT);
+        return DRAW_MODES.PILOT;
+      case "entity-cube":
+        return this.placeEntity(ENTITY_CONFIG.KINDS.CUBE);
+      case "entity-model":
+        return this.placeEntity(ENTITY_CONFIG.KINDS.MODEL);
+      case "zone-add":
+        return this.addZone();
+      case "trigger-gaze":
+        return this.setSelectedEntityTrigger(TRIGGER_CONFIG.KINDS.GAZE);
+      case "scene-save":
+        return this.saveScene();
+      case "scene-share":
+        return this.buildShareLink();
+      case "stage-theme":
+        return this.cycleStageTheme();
+      default:
+        this._status("알 수 없는 즐겨찾기 도구입니다.");
+        return null;
+    }
   }
 
   // ===================== 파일럿(조종사) 그리기 모드 (0.23.0) =====================

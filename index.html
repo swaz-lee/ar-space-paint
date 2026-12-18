@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.25.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.26.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -911,6 +911,47 @@
         gap: 3px;
         flex-wrap: nowrap;
       }
+      /* 0.26.0 — 도크 즐겨찾기 편집 피커 */
+      .fav-picker {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        width: 100%;
+        max-height: 150px;
+        overflow-y: auto;
+        pointer-events: auto;
+      }
+      .fav-pick-row {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        width: 100%;
+      }
+      .fav-pick-btn {
+        flex: 1 1 auto;
+        text-align: left;
+      }
+      .fav-pick-btn.active {
+        color: #091017;
+        background: #5ce1e6;
+        border-color: #9ff3f6;
+      }
+      .fav-order-btn {
+        pointer-events: auto;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 8px;
+        padding: 5px 7px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #cbd5e1;
+        background: rgba(255, 255, 255, 0.06);
+        cursor: pointer;
+      }
+      .fav-order-btn:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
       /* 0.28.0 — 공간 실측 입력 */
       .room-inputs {
         display: flex;
@@ -988,7 +1029,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.25.0 · schema 7</span>
+            <span id="version-label" class="badge">v0.26.0 · schema 7</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -1300,6 +1341,13 @@
               <button id="btn-pen-barrel" class="chip-btn" type="button">사이드 버튼: 객체 선택·지우개</button>
             </div>
             <div id="pen-summary" class="hud-note">S펜 대기 · 필압 0% · 기울기 0° · 사이드 버튼 객체 선택·지우개 · 팜 리젝션 켜짐</div>
+            <!-- 0.26.0 — 도크 즐겨찾기(툴바 사용자화) -->
+            <div class="drawer-section-title">도크 즐겨찾기 — 자주 쓰는 도구 고정·순서</div>
+            <div class="chip-group" role="group" aria-label="도크 즐겨찾기 초기화">
+              <button id="btn-fav-reset" class="chip-btn" type="button">즐겨찾기 초기화</button>
+            </div>
+            <div id="fav-picker" class="fav-picker"></div>
+            <div id="fav-summary" class="hud-note">도크 고정 4개 · 지우개, 네온 붓, 되돌리기, 큐브</div>
           </div>
 
           <div id="group-scene" class="tab-panel" hidden>
@@ -1356,6 +1404,8 @@
             <button id="btn-walk-right" class="chip-btn" type="button">우 ▶</button>
             <button id="btn-walk-back" class="chip-btn" type="button">▼ 뒤</button>
           </div>
+
+          <div id="dock-favorites" class="dock-favorites" role="toolbar" aria-label="도크 즐겨찾기" data-ui-control="true" hidden></div>
 
           <div class="dock-bar" role="tablist" aria-label="도구함" data-ui-control="true">
             <button id="btn-edit-paint" class="dock-btn active" type="button"><span class="dock-icon">✏️</span><span class="dock-label">그리기</span></button>
@@ -1698,6 +1748,18 @@
         },
         onPenBarrelCycle: () => {
           if (controller) controller.cyclePenSideButton();
+        },
+        onToggleFavorite: (id) => {
+          if (controller) controller.toggleDockFavorite(id);
+        },
+        onMoveFavorite: (id, direction) => {
+          if (controller) controller.moveDockFavorite(id, direction);
+        },
+        onResetFavorites: () => {
+          if (controller) controller.resetDockFavorites();
+        },
+        onFavoriteAction: (id) => {
+          if (controller) controller.runFavoriteAction(id);
         },
         onPilotSteer: (x, y) => {
           if (controller) controller.setPilotSteer(x, y);
