@@ -1516,6 +1516,9 @@ export class HudController {
     // ===== 0.23.0 — 파일럿 · 3D 모델 · 기즈모 · 선택 패널 =====
     this._setActive(this.btnModePilot, drawMode === DRAW_MODES.PILOT);
     const pilotActive = Boolean(pilotMode && running);
+    // 파일럿에 들어가면 도구함을 접어 조종판과 캔버스를 넓게 쓴다(처음 들어갈 때 한 번)
+    if (pilotActive && !this._pilotWasOn && this._drawerEnabled && !this._collapsed) this.closeDrawer();
+    this._pilotWasOn = pilotActive;
     this._setHidden(this.pilotPad, !pilotActive);
     if (this.pilotHud) {
       const text = pilot && pilot.active ? pilot.label || "파일럿" : "파일럿 · 대기";
