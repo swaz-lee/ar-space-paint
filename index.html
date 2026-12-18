@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.23.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.24.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -792,6 +792,161 @@
           height: 76px;
         }
       }
+      /* 0.24.0 — 모델 편집 컨텍스트 그룹(재질·색·파츠·컷) */
+      .context-model-edit {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+      }
+      .context-model-edit[hidden] {
+        display: none;
+      }
+      .chip-btn.color-mini {
+        width: 22px;
+        height: 22px;
+        min-height: 22px;
+        padding: 0;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+      }
+      /* 0.25.0 — S펜 인식 배지·테스트 시뮬레이션 */
+      .pen-badge {
+        align-self: flex-start;
+        max-width: 100%;
+        background: rgba(20, 24, 33, 0.78);
+        border: 1px solid rgba(92, 225, 230, 0.28);
+        border-radius: 10px;
+        padding: 4px 9px;
+        font-size: 10px;
+        font-weight: 700;
+        color: #9fb4c9;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .pen-badge.detected {
+        color: #091017;
+        background: #5ce1e6;
+        border-color: #9ff3f6;
+      }
+      .pen-badge.sim {
+        color: #1b1204;
+        background: #ffd166;
+        border-color: #ffe3a3;
+      }
+      .pen-badge[hidden] {
+        display: none;
+      }
+      /* 0.26.0 — 도크 즐겨찾기 (모바일 세로에서 넘침 없이 가로 스크롤) */
+      .dock-favorites {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        width: 100%;
+        max-width: 620px;
+        align-self: center;
+        padding: 3px 4px;
+        border-radius: 12px;
+        background: rgba(20, 24, 33, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        pointer-events: auto;
+      }
+      .dock-favorites::-webkit-scrollbar {
+        display: none;
+      }
+      .dock-favorites[hidden] {
+        display: none;
+      }
+      .dock-fav-btn {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        pointer-events: auto;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 9px;
+        padding: 5px 8px;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #cbd5e1;
+        background: rgba(255, 255, 255, 0.06);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .dock-fav-btn.active {
+        color: #091017;
+        background: #5ce1e6;
+        border-color: #9ff3f6;
+      }
+      .dock-fav-empty {
+        font-size: 10px;
+        font-weight: 700;
+        color: #6f8296;
+        padding: 3px 6px;
+        white-space: nowrap;
+      }
+      .fav-row {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        width: 100%;
+      }
+      .fav-row .chip-btn.active {
+        color: #091017;
+        background: #5ce1e6;
+        border-color: #9ff3f6;
+      }
+      .fav-edit-row {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        flex-wrap: nowrap;
+      }
+      /* 0.28.0 — 공간 실측 입력 */
+      .room-inputs {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        flex-wrap: wrap;
+      }
+      .room-inputs label {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #9fb4c9;
+      }
+      .room-inputs input {
+        width: 62px;
+        pointer-events: auto;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 8px;
+        background: rgba(20, 24, 33, 0.9);
+        color: #e8eef6;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 6px 7px;
+        text-align: center;
+        user-select: text;
+        touch-action: auto;
+      }
+      @media (max-width: 420px) {
+        .dock-fav-btn {
+          padding: 4px 6px;
+          font-size: 10px;
+        }
+      }
     </style>
     <script type="importmap">
       {
@@ -833,7 +988,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.23.0 · schema 6</span>
+            <span id="version-label" class="badge">v0.24.0 · schema 7</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -899,6 +1054,33 @@
               <button id="btn-delete-stroke" class="chip-btn" type="button" hidden>선 지우기</button>
               <button id="btn-context-duplicate" class="chip-btn" type="button">복제</button>
               <button id="btn-context-delete" class="chip-btn danger-chip" type="button">삭제</button>
+            </div>
+            <!-- 0.24.0 — 모델 편집 심화: 재질·색 틴트·파츠 분리/숨김·클리핑 컷 -->
+            <div id="context-model-edit" class="context-model-edit" hidden>
+              <div class="chip-group" role="group" aria-label="모델 재질">
+                <button id="btn-model-style" class="chip-btn" type="button">재질: 원본</button>
+                <button class="chip-btn" type="button" data-model-tint="#ffffff" style="background:#ffffff;color:#0b1220" title="원색">원색</button>
+                <button class="chip-btn color-mini" type="button" data-model-tint="#ff5a5f" style="background:#ff5a5f" title="빨강"></button>
+                <button class="chip-btn color-mini" type="button" data-model-tint="#ffb703" style="background:#ffb703" title="주황"></button>
+                <button class="chip-btn color-mini" type="button" data-model-tint="#4ade80" style="background:#4ade80" title="초록"></button>
+                <button class="chip-btn color-mini" type="button" data-model-tint="#38bdf8" style="background:#38bdf8" title="파랑"></button>
+                <button class="chip-btn color-mini" type="button" data-model-tint="#c084fc" style="background:#c084fc" title="보라"></button>
+              </div>
+              <div class="chip-group" role="group" aria-label="모델 파츠">
+                <button id="btn-part-prev" class="chip-btn" type="button">◀ 파츠</button>
+                <span id="context-part-label" class="hud-note">파츠 1/1</span>
+                <button id="btn-part-next" class="chip-btn" type="button">파츠 ▶</button>
+                <button id="btn-part-hide" class="chip-btn" type="button">파츠 숨김</button>
+                <button id="btn-part-detach" class="chip-btn" type="button">파츠 분리</button>
+                <button id="btn-part-reset" class="chip-btn" type="button">파츠 되돌리기</button>
+              </div>
+              <div class="chip-group" role="group" aria-label="모델 컷">
+                <button id="btn-model-clip" class="chip-btn" type="button">컷 켜기</button>
+                <button id="btn-clip-axis" class="chip-btn" type="button">축 Y</button>
+                <button id="btn-clip-minus" class="chip-btn" type="button">컷 −</button>
+                <button id="btn-clip-plus" class="chip-btn" type="button">컷 +</button>
+                <button id="btn-clip-flip" class="chip-btn" type="button">반대쪽</button>
+              </div>
             </div>
           </div>
 
@@ -1468,6 +1650,36 @@
         },
         onModelFile: (file) => {
           if (controller) controller.importModelFile(file);
+        },
+        onModelStyle: () => {
+          if (controller) controller.cycleSelectedModelStyle();
+        },
+        onModelTint: (hex) => {
+          if (controller) controller.setSelectedModelTint(hex);
+        },
+        onPartStep: (direction) => {
+          if (controller) controller.stepSelectedModelPart(direction);
+        },
+        onPartHide: () => {
+          if (controller) controller.toggleSelectedModelPartHidden();
+        },
+        onPartDetach: () => {
+          if (controller) controller.detachSelectedModelPart();
+        },
+        onPartReset: () => {
+          if (controller) controller.resetSelectedModelParts();
+        },
+        onClipToggle: () => {
+          if (controller) controller.toggleSelectedClip();
+        },
+        onClipAxis: () => {
+          if (controller) controller.cycleSelectedClipAxis();
+        },
+        onClipNudge: (direction) => {
+          if (controller) controller.nudgeSelectedClipOffset(direction);
+        },
+        onClipFlip: () => {
+          if (controller) controller.flipSelectedClip();
         },
         onPilotSteer: (x, y) => {
           if (controller) controller.setPilotSteer(x, y);

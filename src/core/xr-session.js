@@ -37,6 +37,7 @@ import {
   PILOT_CONFIG,
   LONG_PRESS_CONFIG,
   SELECTION_CONFIG,
+  MODEL_EDIT_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -76,6 +77,31 @@ import {
   headingDegrees,
 } from "./pilot.js";
 import { LongPressTracker } from "./long-press.js";
+import { getPresetParts } from "./model-presets.js";
+import {
+  normalizeModelStyle,
+  resolveModelStyle,
+  setModelStylePreset,
+  cycleModelStylePreset,
+  setModelTint,
+  cycleModelTint,
+  clampModelParts,
+  selectModelPart,
+  stepModelPart,
+  toggleModelPartHidden,
+  detachModelPart,
+  resetModelPartOffsets,
+  resetModelParts,
+  normalizeClip,
+  toggleClip,
+  cycleClipAxis,
+  nudgeClipOffset,
+  flipClip,
+  describeModelStyle,
+  describeModelParts,
+  describeClip,
+  describeModelEdit,
+} from "./model-edit.js";
 import { normalizePlaces, upsertPlace, removePlace, findMatchingPlace, offsetLatLon, nextPlaceId, describePlaces } from "./places.js";
 import { encodeShareCode, decodeShareCode, buildShareUrl, parseShareHash } from "./share.js";
 import {
@@ -607,6 +633,23 @@ export class XRSessionController {
         modelName: model ? model.name : null,
         editable: true,
         zoneLocked: false,
+        // 0.24.0 — 모델 재질·파츠·컷 컨텍스트 패널 정보
+        isModel: entity.kind === ENTITY_CONFIG.KINDS.MODEL,
+        modelStyle: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? resolveModelStyle(entity.modelStyle).label : null,
+        modelEditSummary: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? describeModelEdit(entity) : "",
+        modelPartsSummary:
+          entity.kind === ENTITY_CONFIG.KINDS.MODEL ? describeModelParts(entity.modelParts, this._modelPartCount(entity)) : "",
+        partCount: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? this._modelPartCount(entity) : 0,
+        partIndex: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? clampModelParts(entity.modelParts, this._modelPartCount(entity)).selected : 0,
+        partHidden:
+          entity.kind === ENTITY_CONFIG.KINDS.MODEL
+            ? clampModelParts(entity.modelParts, this._modelPartCount(entity)).hidden.includes(clampModelParts(entity.modelParts, this._modelPartCount(entity)).selected)
+            : false,
+        tint: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? resolveModelStyle(entity.modelStyle).tint : null,
+        clipSummary: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? describeClip(entity.clip) : "",
+        clipEnabled: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? Boolean(normalizeClip(entity.clip).enabled) : false,
+        clipAxis: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? normalizeClip(entity.clip).axis : "y",
+        clipFlip: entity.kind === ENTITY_CONFIG.KINDS.MODEL ? Boolean(normalizeClip(entity.clip).flip) : false,
       };
     }
     const zone = this.zoneManager.get(this.zoneManager.selectedId);
@@ -932,6 +975,9 @@ export class XRSessionController {
     const selected = this.entityManager.get(this.entityManager.selectedId);
     if (replaceSelected && selected && selected.kind === ENTITY_CONFIG.KINDS.MODEL) {
       this.entityManager.setModel(selected.id, stored.id);
+      // 모델이 바뀌면 파츠 구성이 달라지므로 파츠·컷 편집은 초기화한다(재질·색은 유지)
+      this.entityManager.setModelParts(selected.id, resetModelParts());
+      this.entityManager.setClip(selected.id, normalizeClip(null));
       this._recordHistory("모델 변경");
       this._syncObjects();
       this._touchScene();
@@ -1033,6 +1079,213 @@ export class XRSessionController {
       this._modelImportBusy = false;
       this._emitState();
     }
+  }
+
+  // ===================== 모델 편집 심화 (0.24.0) — 재질·색·파츠·컷 =====================
+
+  /** 선택한 개체가 3D 모델일 때만 — 편집 대상 */
+  _selectedModelEntity() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity || entity.kind !== ENTITY_CONFIG.KINDS.MODEL) return null;
+    return entity;
+  }
+
+  _modelPartCount(entity) {
+    try {
+      const info = this.sceneManager.getModelPartInfo ? this.sceneManager.getModelPartInfo(entity.id) : null;
+      const count = info && info.count ? info.count : 0;
+      if (count > 0) return count;
+    } catch (_) {}
+    const model = findModel(this.models, entity.modelId);
+    if (model && model.format === "preset") {
+      const parts = getPresetParts(model.presetId);
+      if (parts.length > 0) return parts.length;
+    }
+    return 1;
+  }
+
+  _commitModelEdit(entity, label, message = "") {
+    this._recordHistory(label);
+    this._syncObjects();
+    this._touchScene();
+    if (message) this._status(message);
+    this._emitState();
+  }
+
+  /** 재질 프리셋 순환 — 원본 → 메탈 → 매트 → 플라스틱 → 발광 */
+  cycleSelectedModelStyle(direction = 1) {
+    const entity = this._selectedModelEntity();
+    if (!entity) {
+      this._status("재질을 바꾸려면 3D 모델을 먼저 선택하세요(모델을 탭하거나 꾹 누르기).");
+      return null;
+    }
+    const next = cycleModelStylePreset(entity.modelStyle, direction);
+    this.entityManager.setModelStyle(entity.id, setModelStylePreset(next, next.preset));
+    const resolved = resolveModelStyle(next);
+    this._commitModelEdit(entity, "모델 재질", `모델 재질을 “${resolved.label}”(으)로 바꿨습니다 — ${describeModelStyle(next)}.`);
+    return resolved;
+  }
+
+  /** 색 틴트 지정 — hex 문자열 또는 null(원색) */
+  setSelectedModelTint(hex) {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const next = setModelTint(entity.modelStyle, hex);
+    this.entityManager.setModelStyle(entity.id, next);
+    this._commitModelEdit(entity, "모델 색", `모델 색을 바꿨습니다 — ${describeModelStyle(next)}.`);
+    return next;
+  }
+
+  /** 색 틴트 순환 */
+  cycleSelectedModelTint(direction = 1) {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const next = cycleModelTint(entity.modelStyle, direction);
+    this.entityManager.setModelStyle(entity.id, next);
+    this._commitModelEdit(entity, "모델 색", `모델 색을 바꿨습니다 — ${describeModelStyle(next)}.`);
+    return next;
+  }
+
+  /** 파츠 선택 — 인덱스로 */
+  setSelectedModelPart(index) {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const count = this._modelPartCount(entity);
+    const next = clampModelParts(selectModelPart(entity.modelParts, index, count), count);
+    this.entityManager.setModelParts(entity.id, next);
+    this._commitModelEdit(entity, "파츠 선택", `${describeModelParts(next, count)} — 선택한 파츠만 숨기거나 분리할 수 있습니다.`);
+    return next;
+  }
+
+  /** 파츠 선택 이동(◀ ▶) */
+  stepSelectedModelPart(direction = 1) {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const count = this._modelPartCount(entity);
+    if (count <= 1) {
+      this._status("이 모델은 파츠가 1개입니다 — 여러 메시로 된 모델(로켓·의자 등)에서 파츠를 나룰 수 있습니다.");
+      return null;
+    }
+    const next = clampModelParts(stepModelPart(entity.modelParts, direction, count), count);
+    this.entityManager.setModelParts(entity.id, next);
+    this._commitModelEdit(entity, "파츠 선택", `${describeModelParts(next, count)} — 선택한 파츠입니다.`);
+    return next;
+  }
+
+  /** 선택 파츠 숨기기/보이기 */
+  toggleSelectedModelPartHidden() {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const count = this._modelPartCount(entity);
+    const current = clampModelParts(entity.modelParts, count);
+    const index = current.selected;
+    const next = toggleModelPartHidden(current, index);
+    this.entityManager.setModelParts(entity.id, next);
+    const nowHidden = next.hidden.includes(index);
+    this._commitModelEdit(
+      entity,
+      nowHidden ? "파츠 숨김" : "파츠 보이기",
+      `파츠 ${index + 1}${nowHidden ? "을 숨겼습니다" : "를 다시 보입니다"} — ${describeModelParts(next, count)}.`
+    );
+    return next;
+  }
+
+  /** 선택 파츠를 모델 중심에서 바깥쪽으로 밀어 분리 */
+  detachSelectedModelPart() {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const count = this._modelPartCount(entity);
+    if (count <= 1) {
+      this._status("이 모델은 파츠가 1개라 분리할 하위 메시가 없습니다 — 로켓·의자 같은 다파츠 모델을 쓰세요.");
+      return null;
+    }
+    const current = clampModelParts(entity.modelParts, count);
+    const index = current.selected;
+    let center = null;
+    try {
+      const info = this.sceneManager.getModelPartInfo ? this.sceneManager.getModelPartInfo(entity.id) : null;
+      if (info && info.centers && info.centers[index]) center = info.centers[index];
+    } catch (_) {}
+    const result = detachModelPart(current, index, center);
+    this.entityManager.setModelParts(entity.id, result.parts);
+    this._commitModelEdit(
+      entity,
+      "파츠 분리",
+      `파츠 ${index + 1}을 바깥으로 ${MODEL_EDIT_CONFIG.explodeStep.toFixed(2)}m 분리했습니다 — ${describeModelParts(result.parts, count)}.`
+    );
+    return result.parts;
+  }
+
+  /** 파츠 이동·숨김 되돌리기 (오프셋 초기화) */
+  resetSelectedModelParts() {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const count = this._modelPartCount(entity);
+    const next = resetModelParts();
+    this.entityManager.setModelParts(entity.id, clampModelParts(next, count));
+    this._commitModelEdit(entity, "파츠 되돌리기", "파츠를 원래 자리로 되돌렸습니다.");
+    return next;
+  }
+
+  /** 클리핑 컷 켜기/끄기 */
+  toggleSelectedClip() {
+    const entity = this._selectedModelEntity();
+    if (!entity) {
+      this._status("컷을 적용하려면 3D 모델을 먼저 선택하세요.");
+      return null;
+    }
+    const next = toggleClip(entity.clip);
+    this.entityManager.setClip(entity.id, next);
+    this._commitModelEdit(
+      entity,
+      "모델 컷",
+      next.enabled
+        ? `클리핑 컷을 켰습니다 — ${describeClip(next)}. [축]·[이동]으로 자를 면을 옮겨 보세요.`
+        : "클리핑 컷을 꺼서 모델 전체를 보여 줍니다."
+    );
+    return next;
+  }
+
+  /** 컷 축 순환 X → Y → Z */
+  cycleSelectedClipAxis(direction = 1) {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const base = { ...normalizeClip(entity.clip), enabled: true };
+    const next = cycleClipAxis(base, direction);
+    this.entityManager.setClip(entity.id, next);
+    this._commitModelEdit(entity, "컷 축", `${describeClip(next)}.`);
+    return next;
+  }
+
+  /** 컷 평면 이동 */
+  nudgeSelectedClipOffset(direction = 1) {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const base = { ...normalizeClip(entity.clip), enabled: true };
+    const next = nudgeClipOffset(base, direction);
+    this.entityManager.setClip(entity.id, next);
+    this._commitModelEdit(entity, "컷 이동", `${describeClip(next)}.`);
+    return next;
+  }
+
+  /** 컷 반대쪽 남기기 */
+  flipSelectedClip() {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    const base = { ...normalizeClip(entity.clip), enabled: true };
+    const next = flipClip(base);
+    this.entityManager.setClip(entity.id, next);
+    this._commitModelEdit(entity, "컷 반전", `${describeClip(next)}.`);
+    return next;
+  }
+
+  /** 컷 초기화(끄기) */
+  resetSelectedClip() {
+    const entity = this._selectedModelEntity();
+    if (!entity) return null;
+    this.entityManager.setClip(entity.id, normalizeClip(null));
+    this._commitModelEdit(entity, "컷 초기화", "클리핑 컷을 고혼습니다.");
+    return null;
   }
 
   // ===================== 파일럿(조종사) 그리기 모드 (0.23.0) =====================

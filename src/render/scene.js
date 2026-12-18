@@ -6,6 +6,7 @@ import { createLabelTexture, labelTextureKey } from "./text-texture.js";
 import { getImageTexture, imageTextureKey } from "./image-texture.js";
 import { GizmoView } from "./gizmo-view.js";
 import { getModelObject } from "./model-loader.js";
+import { resolveModelStyle, normalizeModelParts, normalizeClip } from "../core/model-edit.js";
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const UNIT_BOX_EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
@@ -33,6 +34,8 @@ export class SceneManager {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    // 0.24.0 — 모델 클리핑 컷(THREE.Plane)을 쓰려면 로컬 클리핑을 켬다
+    this.renderer.localClippingEnabled = true;
     this.renderer.xr.enabled = true;
     this.renderer.xr.setReferenceSpaceType(XR_CONFIG.referenceSpaceType);
 
@@ -904,6 +907,129 @@ export class SceneManager {
     if (!object) return; // 실패하면 자리표시를 그대로 둔다
     while (entry.modelHolder.children.length > 0) entry.modelHolder.remove(entry.modelHolder.children[0]);
     entry.modelHolder.add(object);
+    const entity = this._lastEntities ? this._lastEntities.get(entityId) : null;
+    if (entity) this._applyModelEdit(entity, entry);
+  }
+
+  /** 모델 메시 목록을 순서대로 — 파츠 인덱스는 이 순서로 고정한다 */
+  _modelMeshes(entry) {
+    const meshes = [];
+    if (!entry || !entry.modelHolder) return meshes;
+    entry.modelHolder.traverse((node) => {
+      if (node && node.isMesh && node.name !== "modelPlaceholder") meshes.push(node);
+    });
+    return meshes;
+  }
+
+  /**
+   * 3D 모델 편집 적용 (0.24.0) — 재질·색 틴트·파츠 숨김/이동·클리핑 컷.
+   * clone 된 재질을 개체별로 따로 들고 있어 다른 개체의 모델에 영향을 주지 않는다.
+   */
+  _applyModelEdit(entity, entry = null) {
+    if (!entity || entity.kind !== ENTITY_CONFIG.KINDS.MODEL) return;
+    const target = entry || this._entityMeshes.get(entity.id);
+    if (!target || !target.modelHolder) return;
+    const holder = target.modelHolder;
+    const meshes = this._modelMeshes(target);
+    const parts = normalizeModelParts(entity.modelParts);
+    const style = resolveModelStyle(entity.modelStyle);
+    const clip = normalizeClip(entity.clip);
+
+    // 1) 개체별 재질 복제 + 원래 색 기억(모델 캐시의 재질을 건드리지 않게)
+    for (const mesh of meshes) {
+      if (!mesh.userData._editPrepared) {
+        const cloneMat = (mat) => {
+          if (!mat) return mat;
+          const copy = mat.clone();
+          copy.userData = { ...(mat.userData || {}) };
+          if (copy.color) copy.userData._origColor = copy.color.getHex();
+          if (copy.emissive) copy.userData._origEmissive = copy.emissive.getHex();
+          return copy;
+        };
+        if (Array.isArray(mesh.material)) mesh.material = mesh.material.map(cloneMat);
+        else if (mesh.material) mesh.material = cloneMat(mesh.material);
+        mesh.userData._basePos = [mesh.position.x, mesh.position.y, mesh.position.z];
+        mesh.userData._editPrepared = true;
+      }
+    }
+
+    // 2) 클리핑 평면 — 개체의 실제 월드 회전(빌보드 포함)을 반영한다
+    let clipPlane = null;
+    if (clip.enabled) {
+      target.group.updateMatrixWorld(true);
+      const axisIndex = clip.axis === "x" ? 0 : clip.axis === "y" ? 1 : 2;
+      const sign = clip.flip ? -1 : 1;
+      const normal = new THREE.Vector3(axisIndex === 0 ? sign : 0, axisIndex === 1 ? sign : 0, axisIndex === 2 ? sign : 0);
+      normal.applyQuaternion(target.group.quaternion).normalize();
+      const offset = clip.offset * (Number(entity.size[axisIndex]) || 0);
+      const point = new THREE.Vector3(axisIndex === 0 ? offset : 0, axisIndex === 1 ? offset : 0, axisIndex === 2 ? offset : 0);
+      point.applyQuaternion(target.group.quaternion).add(target.group.position);
+      clipPlane = new THREE.Plane(normal, -normal.dot(point));
+    }
+
+    // 3) 파츠별 숨김·이동 + 재질 값
+    holder.updateMatrixWorld(true);
+    const holderScale = new THREE.Vector3().setFromMatrixScale(holder.matrixWorld);
+    const tint = style.tint ? new THREE.Color(style.tint) : null;
+    meshes.forEach((mesh, index) => {
+      const base = mesh.userData._basePos || [mesh.position.x, mesh.position.y, mesh.position.z];
+      const offsetVec = parts.offsets[String(index)] || [0, 0, 0];
+      // 파츠 이동량은 단위 상자 기준 — 메시 부모의 배율만큼 나눠 메시 로컬 좌표로 바꾼다
+      const parentScale = new THREE.Vector3().setFromMatrixScale(mesh.parent ? mesh.parent.matrixWorld : holder.matrixWorld);
+      const ratio = [
+        holderScale.x ? holderScale.x / (parentScale.x || 1) : 1,
+        holderScale.y ? holderScale.y / (parentScale.y || 1) : 1,
+        holderScale.z ? holderScale.z / (parentScale.z || 1) : 1,
+      ];
+      mesh.position.set(
+        base[0] + offsetVec[0] * ratio[0],
+        base[1] + offsetVec[1] * ratio[1],
+        base[2] + offsetVec[2] * ratio[2]
+      );
+      mesh.visible = !parts.hidden.includes(index);
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of materials) {
+        if (!mat) continue;
+        if (mat.color) {
+          if (mat.userData._origColor !== undefined) mat.color.setHex(mat.userData._origColor);
+          if (tint) mat.color.multiply(tint);
+        }
+        if (style.roughness !== null && style.roughness !== undefined && "roughness" in mat) mat.roughness = style.roughness;
+        if (style.metalness !== null && style.metalness !== undefined && "metalness" in mat) mat.metalness = style.metalness;
+        if (mat.emissive) {
+          if (mat.userData._origEmissive !== undefined) mat.emissive.setHex(mat.userData._origEmissive);
+          if (style.emissive > 0 && mat.color) {
+            const glow = mat.color.clone().multiplyScalar(style.emissive);
+            mat.emissive.add(glow);
+          }
+        }
+        mat.clippingPlanes = clipPlane ? [clipPlane] : null;
+        mat.clipShadows = false;
+        mat.needsUpdate = true;
+      }
+    });
+    target.modelPartCount = meshes.length;
+  }
+
+  /** 파츠 수·중심(개체 중심 기준 단위 상자 좌표) — 파츠 분리 방향 계산에 쓴다 */
+  getModelPartInfo(entityId) {
+    const entry = this._entityMeshes.get(entityId);
+    if (!entry || !entry.modelHolder) return { count: 0, centers: [] };
+    const meshes = this._modelMeshes(entry);
+    entry.group.updateMatrixWorld(true);
+    const origin = new THREE.Vector3();
+    entry.group.getWorldPosition(origin);
+    const centers = meshes.map((mesh) => {
+      const p = new THREE.Vector3();
+      mesh.getWorldPosition(p);
+      const size = entry.group.scale;
+      return [
+        size.x ? (p.x - origin.x) / size.x : 0,
+        size.y ? (p.y - origin.y) / size.y : 0,
+        size.z ? (p.z - origin.z) / size.z : 0,
+      ].map((v) => (Number.isFinite(v) ? v : 0));
+    });
+    return { count: meshes.length, centers };
   }
 
   /** 선택 개체 위에 기즈모를 세운다 (0.23.0) */
@@ -988,6 +1114,11 @@ export class SceneManager {
     for (const model of models || []) {
       if (model && model.id) modelById.set(model.id, model);
     }
+    // 0.24.0 — 비동기 모델 로드가 끝났을 때도 최신 편집값을 적용할 수 있게 보관한다
+    this._lastEntities = new Map();
+    for (const entity of entities) {
+      if (entity && entity.id) this._lastEntities.set(entity.id, entity);
+    }
 
     for (const entity of entities) {
       const model = entity.kind === ENTITY_CONFIG.KINDS.MODEL && entity.modelId ? modelById.get(entity.modelId) || null : null;
@@ -1002,10 +1133,16 @@ export class SceneManager {
         this.updateImageMaterial(entry, entity, entity.imageId ? assetById.get(entity.imageId) || null : null);
       }
       this.setEntityTransform(entity.id, entity.center, entity.size, {
+        rotationX: entity.rotationX,
         rotationY: entity.rotationY,
+        rotationZ: entity.rotationZ,
         scaleMul: entity.scaleMul,
         billboard: entity.billboard,
       });
+      // 0.24.0 — 3D 모델 재질·파츠·클리핑 컷
+      if (entity.kind === ENTITY_CONFIG.KINDS.MODEL) {
+        this._applyModelEdit(entity, entry);
+      }
       // 숨김(show/hide 연쇄)은 메시를 아예 감춘다(삭제하지 않고 상태만 바꿈)
       entry.group.visible = !entity.hidden;
       const warning = warningIds.includes(entity.id);

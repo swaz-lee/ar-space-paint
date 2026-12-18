@@ -108,6 +108,16 @@ export class HudController {
     onPilotAltitude,
     onPilotDraw,
     onPilotReset,
+    onModelStyle,
+    onModelTint,
+    onPartStep,
+    onPartHide,
+    onPartDetach,
+    onPartReset,
+    onClipToggle,
+    onClipAxis,
+    onClipNudge,
+    onClipFlip,
   } = {}) {
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
@@ -355,6 +365,38 @@ export class HudController {
     this.btnContextDelete = document.getElementById("btn-context-delete");
     this.btnContextClose = document.getElementById("btn-context-close");
 
+    // 0.24.0 — 모델 편집 심화(재질·색 틴트·파츠·컷) 컨텍스트 패널 그룹
+    this.contextModelEdit = document.getElementById("context-model-edit");
+    this.btnModelStyle = document.getElementById("btn-model-style");
+    this.modelTintButtons =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll("[data-model-tint]"))
+        : [];
+    this.btnPartPrev = document.getElementById("btn-part-prev");
+    this.btnPartNext = document.getElementById("btn-part-next");
+    this.btnPartHide = document.getElementById("btn-part-hide");
+    this.btnPartDetach = document.getElementById("btn-part-detach");
+    this.btnPartReset = document.getElementById("btn-part-reset");
+    this.contextPartLabel = document.getElementById("context-part-label");
+    this.btnModelClip = document.getElementById("btn-model-clip");
+    this.btnClipAxis = document.getElementById("btn-clip-axis");
+    this.btnClipMinus = document.getElementById("btn-clip-minus");
+    this.btnClipPlus = document.getElementById("btn-clip-plus");
+    this.btnClipFlip = document.getElementById("btn-clip-flip");
+    this._bind(this.btnModelStyle, () => onModelStyle && onModelStyle());
+    for (const btn of this.modelTintButtons) {
+      this._bind(btn, () => onModelTint && onModelTint(btn.dataset.modelTint));
+    }
+    this._bind(this.btnPartPrev, () => onPartStep && onPartStep(-1));
+    this._bind(this.btnPartNext, () => onPartStep && onPartStep(1));
+    this._bind(this.btnPartHide, () => onPartHide && onPartHide());
+    this._bind(this.btnPartDetach, () => onPartDetach && onPartDetach());
+    this._bind(this.btnPartReset, () => onPartReset && onPartReset());
+    this._bind(this.btnModelClip, () => onClipToggle && onClipToggle());
+    this._bind(this.btnClipAxis, () => onClipAxis && onClipAxis());
+    this._bind(this.btnClipMinus, () => onClipNudge && onClipNudge(-1));
+    this._bind(this.btnClipPlus, () => onClipNudge && onClipNudge(1));
+    this._bind(this.btnClipFlip, () => onClipFlip && onClipFlip());
     this.btnEntityModel = document.getElementById("btn-entity-model");
     this.btnModelUpload = document.getElementById("btn-model-upload");
     this.modelFile = document.getElementById("model-file");
@@ -881,6 +923,7 @@ export class HudController {
         if (selection.trigger) parts.push(selection.trigger);
         if (selection.hidden) parts.push("숨김");
         if (selection.modelName) parts.push(`모델 ${selection.modelName}`);
+        if (selection.modelEditSummary) parts.push(selection.modelEditSummary);
       }
       if (isZone) parts.push(selection.zoneLocked ? "잠김/읽기 전용" : "편집 가능");
       if (isStroke) parts.push("선택한 선 — 지우기만 가능합니다");
@@ -917,6 +960,23 @@ export class HudController {
     this._setHidden(this.btnContextDuplicate, !isEntity);
     this._setHidden(this.btnContextDelete, !isEntity && !isZone);
     this._setHidden(this.btnDeleteStroke, !isStroke);
+    // 0.24.0 — 선택한 대상이 3D 모델일 때만 재질·파츠·컷 그룹을 보인다
+    const modelSelected = Boolean(isEntity && selection.isModel);
+    this._setHidden(this.contextModelEdit, !modelSelected);
+    if (modelSelected) {
+      if (this.btnModelStyle) this.btnModelStyle.textContent = `재질: ${selection.modelStyle || "원본"}`;
+      for (const btn of this.modelTintButtons) {
+        if (btn.classList) btn.classList.toggle("active", Boolean(selection.tint && btn.dataset.modelTint === selection.tint));
+      }
+      if (this.contextPartLabel) this.contextPartLabel.textContent = selection.modelPartsSummary || "파츠 1/1";
+      if (this.btnPartHide) this.btnPartHide.textContent = selection.partHidden ? "파츠 보이기" : "파츠 숨김";
+      if (this.btnPartHide) this.btnPartHide.disabled = !selection.partCount || selection.partCount <= 1;
+      if (this.btnPartDetach) this.btnPartDetach.disabled = !selection.partCount || selection.partCount <= 1;
+      if (this.btnModelClip) this.btnModelClip.textContent = selection.clipEnabled ? "컷 끄기" : "컷 켜기";
+      if (this.btnModelClip && this.btnModelClip.classList) this.btnModelClip.classList.toggle("active", Boolean(selection.clipEnabled));
+      if (this.btnClipAxis) this.btnClipAxis.textContent = `축 ${(selection.clipAxis || "y").toUpperCase()}`;
+      if (this.btnClipFlip && this.btnClipFlip.classList) this.btnClipFlip.classList.toggle("active", Boolean(selection.clipFlip));
+    }
   }
 
   /** 파일럿 조종 UI — 스틱(방향)·스로틀(속도) 미세 드래그 */

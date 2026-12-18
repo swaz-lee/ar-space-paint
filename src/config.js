@@ -1,7 +1,7 @@
-// [MODULE] src/config.js — 앱/스키마 버전, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, GPS 기준점·장면 저장 상수 정의
+// [MODULE] src/config.js — 앱/스키마 버전, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.23.0";
-export const SCHEMA_VERSION = 6;
+export const APP_VERSION = "0.24.0";
+export const SCHEMA_VERSION = 7;
 
 export const DRAW_MODES = {
   PHONE_BRUSH: "phoneBrush",
@@ -656,7 +656,7 @@ export const GEO_CONFIG = {
  * 모든 좌표는 로컬 앵커 원점 기준 미터(m) 좌표로 저장하고, 기기 절대좌표·Three.js 객체는 섞지 않는다.
  */
 export const SCENE_CONFIG = {
-  schemaVersion: 6,
+  schemaVersion: 7,
   storageKey: "ar_space_paint:v2:autosave",
   metaKey: "ar_space_paint:v2:meta",
   corruptKeyPrefix: "ar_space_paint:corrupt:",
@@ -687,6 +687,7 @@ export const SESSION_CONFIG = {
 export const MODEL_CONFIG = {
   MAX_COUNT: 8,
   maxFileBytes: 1500000, // 원본 기준 1.5MB — localStorage 자동 저장·공유 링크 크기를 지키는 현실적 상한
+  maxSourceBytes: 8000000, // 0.27.0 — 경량화 파이프라인으로 통과시킬 원본 상한
   maxDataUrlLength: 2200000,
   nameMaxLength: 24,
   formats: [
@@ -725,6 +726,145 @@ export const GIZMO_CONFIG = {
   maxRotationRad: Math.PI * 2,
   scaleSensitivity: 1.0,
   minAxisScale: 0.05,
+};
+
+/**
+ * 모델 편집 심화 (0.24.0) — 배치한 3D 모델의 재질·색 틴트, 파츠 분리/숨김, 클리핑 컷.
+ * 편집값은 개체(entity)에 붙어 장면과 함께 저장된다(스키마 v7).
+ */
+export const MODEL_EDIT_CONFIG = {
+  stylePresets: [
+    { id: "original", label: "원본", roughness: null, metalness: null, emissive: 0 },
+    { id: "metal", label: "메탈", roughness: 0.25, metalness: 0.9, emissive: 0 },
+    { id: "matte", label: "매트", roughness: 0.95, metalness: 0.02, emissive: 0 },
+    { id: "plastic", label: "플라스틱", roughness: 0.4, metalness: 0.05, emissive: 0 },
+    { id: "glow", label: "발광", roughness: 0.5, metalness: 0.1, emissive: 0.55 },
+  ],
+  tints: [
+    { id: "white", hex: "#ffffff", label: "원색" },
+    { id: "red", hex: "#ff5a5f", label: "빨강" },
+    { id: "amber", hex: "#ffb703", label: "주황" },
+    { id: "green", hex: "#4ade80", label: "초록" },
+    { id: "blue", hex: "#38bdf8", label: "파랑" },
+    { id: "violet", hex: "#c084fc", label: "보라" },
+  ],
+  maxParts: 64,
+  explodeStep: 0.22,
+  maxPartOffset: 1.2,
+  clipAxes: ["x", "y", "z"],
+  clipMin: -0.5,
+  clipMax: 0.5,
+  clipStep: 0.08,
+  defaultStyle: { preset: "original", tint: null, roughness: null, metalness: null, emissive: 0 },
+  defaultParts: { selected: 0, hidden: [], offsets: {} },
+  defaultClip: { enabled: false, axis: "y", offset: 0, flip: false },
+};
+
+/**
+ * 삼성 S펜·스타일러스 인식 연동 (0.25.0) — 브라우저 Pointer Events 의 pointerType "pen" 을 쓴다.
+ * 필압(pressure)·기울기(tiltX/tiltY)·호버·사이드 버튼(buttons & 32 / button 5)·팜 리젝션을 다룬다.
+ * 설정은 장면과 분리해 localStorage 에 둔다.
+ */
+export const PEN_CONFIG = {
+  storageKey: "ar_space_paint:v2:pen",
+  pressureMinScale: 0.35,
+  pressureMaxScale: 1.9,
+  pressureCurve: 0.75,
+  minWidthScale: 0.3,
+  maxWidthScale: 2.2,
+  neonOpacityBoost: 0.45,
+  tiltMaxDegrees: 60,
+  tiltPositionFactor: 0.025,
+  hoverRadiusMeters: 0.055,
+  hoverColor: 0x5ce1e6,
+  hoverBarrelColor: 0xffd166,
+  hoverRingThickness: 0.012,
+  hoverSegments: 40,
+  palmRejectionWindowMs: 1500,
+  barrelButtons: 32,
+  barrelButtonIndex: 5,
+  barrelActions: [
+    { id: "pick", label: "객체 선택·지우개" },
+    { id: "eraser", label: "지우개" },
+    { id: "snap", label: "스냅 전환" },
+  ],
+  defaultBarrelAction: "pick",
+  defaultPalmRejection: true,
+  simPressure: 0.72,
+  simTilt: { tiltX: 14, tiltY: -10 },
+  hoverTimeoutMs: 1500,
+  badgeIdle: "펜 대기",
+};
+
+/**
+ * 도구함 즐겨찾기 — 도크에 자주 쓰는 도구를 고정 (0.26.0).
+ * 즐겨찾기 목록은 localStorage 에 따로 저장한다(장면 JSON 을 무겁게 하지 않는다).
+ */
+export const DOCK_FAVORITE_CONFIG = {
+  storageKey: "ar_space_paint:v2:dockFavorites",
+  maxFavorites: 6,
+  mobileVisibleSlots: 4,
+  defaults: ["eraser", "neon", "undo", "entity-cube"],
+  catalog: [
+    { id: "undo", label: "되돌리기", icon: "↩" },
+    { id: "redo", label: "다시 실행", icon: "↪" },
+    { id: "eraser", label: "지우개", icon: "🧽" },
+    { id: "neon", label: "네온 붓", icon: "✨" },
+    { id: "mode-slate", label: "스케치판", icon: "▦" },
+    { id: "mode-pilot", label: "파일럿", icon: "🛩" },
+    { id: "entity-cube", label: "큐브", icon: "🧊" },
+    { id: "entity-model", label: "3D 모델", icon: "🗿" },
+    { id: "zone-add", label: "구역 추가", icon: "▭" },
+    { id: "trigger-gaze", label: "시선 반응", icon: "👁" },
+    { id: "scene-save", label: "지금 저장", icon: "💾" },
+    { id: "scene-share", label: "공유 링크", icon: "🔗" },
+    { id: "stage-theme", label: "무대 테마", icon: "🎭" },
+  ],
+};
+
+/**
+ * 모델 경량화 파이프라인 (0.27.0) — 큰 .glb/.gltf/.obj 를 받아 감면(버텍스 클러스터링)·
+ * 내장 텍스처 리사이즈·압축을 거쳐 기존 1.5MB 상한 안으로 넣는다. 원본 vs 경량화 수치를 안내한다.
+ */
+export const MODEL_OPTIMIZE_CONFIG = {
+  maxSourceBytes: 8000000, // 원본 파일 상한(이 아래는 경량화 시도)
+  targetBytes: 1500000, // 경량화 후 목표(장면·공유 크기 보호)
+  targetTriangles: 12000,
+  minTriangles: 400,
+  decimationRatio: 0.5,
+  maxTextureDimension: 1024,
+  textureJpegQuality: 0.82,
+  clusterCellsPerAxis: 48,
+  maxReportLength: 22,
+};
+
+/**
+ * 공간 실측 (0.28.0) — 파일럿 주행 경계와 미리보기 무대를 실제 방 크기에 맞춘다.
+ * WebXR plane-detection 평면에서 자동 추정하거나, 수동으로 방 크기를 입력·프리셋으로 고른다.
+ * 방 크기는 장면 settings.room 에 저장된다(스키마 v7).
+ */
+export const ROOM_CONFIG = {
+  defaultPreset: "default",
+  defaultWidth: 12.0,
+  defaultDepth: 12.0,
+  defaultHeight: 2.6,
+  minSize: 2.0,
+  maxSize: 20.0,
+  step: 0.5,
+  presets: [
+    { id: "default", label: "기본 12×12m(반경 6m)", width: 12, depth: 12 },
+    { id: "small", label: "작은방 3×3", width: 3, depth: 3 },
+    { id: "studio", label: "원룸·오피스 5×4", width: 5, depth: 4 },
+    { id: "living", label: "거실 6×5", width: 6, depth: 5 },
+    { id: "meeting", label: "회의실 8×6", width: 8, depth: 6 },
+    { id: "hall", label: "강당 12×9", width: 12, depth: 9 },
+    { id: "custom", label: "직접 입력", width: 6, depth: 6 },
+  ],
+  sourceLabels: { preset: "프리셋", manual: "직접 입력", xr: "WebXR 평면 감지" },
+  xrPlaneFeature: "plane-detection",
+  pilotBoundaryPaddingMeters: 0.15,
+  previewGridMarginMeters: 4.0,
+  minPreviewGridSizeMeters: 10.0,
 };
 
 /**

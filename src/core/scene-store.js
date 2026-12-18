@@ -32,6 +32,8 @@ import { normalizeChains } from "./chain.js";
 import { normalizeAngle } from "./obb.js";
 import { normalizeAssets } from "./assets.js";
 import { normalizeModels } from "./models.js";
+import { normalizeModelEdit } from "./model-edit.js";
+import { normalizeRoom } from "./room.js";
 
 const COORDINATE_SPACE = {
   basis: "local-anchor",
@@ -322,6 +324,7 @@ export function exportSceneData({
     motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
     imageId: e.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
     modelId: e.kind === ENTITY_CONFIG.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
+    ...normalizeModelEdit(e),
   }));
 
   const localStrokes = (strokes || []).map((s) => ({
@@ -385,6 +388,7 @@ export function exportSceneData({
         settings && typeof settings.creatorName === "string" && settings.creatorName.trim()
           ? settings.creatorName.trim().slice(0, PLACE_CONFIG.creatorNameMaxLength)
           : null,
+      room: normalizeRoom(settings && settings.room),
     },
   };
 }
@@ -656,6 +660,39 @@ export function migrateToV6(scene) {
 
 // ===================== 검증·복구 (가져오기) =====================
 
+/**
+ * v7(0.24.0~0.28.0) 승격 — 모델 편집(modelStyle·modelParts·clip)과 공간 실측(settings.room)을 더한다.
+ * v1~v6 저장본에는 없으므로 기본값을 채워 무손실로 연다.
+ */
+export function migrateToV7(scene) {
+  if (!scene || typeof scene !== "object") {
+    return { ok: false, error: "장면 데이터가 JSON 객체가 아닙니다." };
+  }
+  const entities = Array.isArray(scene.entities)
+    ? scene.entities.map((entity) => (entity && typeof entity === "object" ? { ...entity, ...normalizeModelEdit(entity) } : entity))
+    : scene.entities;
+  const baseSettings = scene.settings && typeof scene.settings === "object" ? scene.settings : {};
+  return {
+    ok: true,
+    migratedFrom: scene.schemaVersion,
+    scene: {
+      ...scene,
+      schemaVersion: SCENE_CONFIG.schemaVersion,
+      entities,
+      settings: {
+        gridSnap: Boolean(baseSettings.gridSnap),
+        template: typeof baseSettings.template === "string" ? baseSettings.template : null,
+        theme: STAGE_CONFIG.themes.some((t) => t.id === baseSettings.theme) ? baseSettings.theme : STAGE_CONFIG.defaultTheme,
+        creatorName:
+          typeof baseSettings.creatorName === "string" && baseSettings.creatorName.trim()
+            ? baseSettings.creatorName.trim().slice(0, PLACE_CONFIG.creatorNameMaxLength)
+            : null,
+        room: normalizeRoom(baseSettings.room),
+      },
+    },
+  };
+}
+
 function sanitizeZones(rawZones, warnings) {
   const zones = [];
   const ids = new Set();
@@ -825,6 +862,7 @@ function sanitizeEntities(rawEntities, zoneIds, warnings, assetIds = null, model
       motionPolicy: motionPolicyRaw,
       imageId,
       modelId,
+      ...normalizeModelEdit(raw),
     });
   });
   return entities;
@@ -841,6 +879,18 @@ function sanitizeBrush(raw) {
     width: isFiniteNumber(raw.width) ? clamp(raw.width, 0.001, 0.5) : base.width,
     opacity: isFiniteNumber(raw.opacity) ? clamp(raw.opacity, 0, 1) : base.opacity,
     style: raw.style === "neon" ? "neon" : "solid",
+    // 0.25.0 — S펜 필압 프로필(점마다 0~1)과 기울기. 획 점 수만큼만 보관한다
+    ...(Array.isArray(raw.pressureProfile) && raw.pressureProfile.length > 0
+      ? {
+          pressureProfile: raw.pressureProfile
+            .slice(0, SCENE_CONFIG.maxPointsPerStroke)
+            .map((value) => (isFiniteNumber(Number(value)) ? clamp(Number(value), 0, 1) : 0.5)),
+        }
+      : {}),
+    ...(raw.pen === true || raw.pen === false ? { pen: Boolean(raw.pen) } : {}),
+    ...(isFiniteNumber(raw.tiltX) || isFiniteNumber(raw.tiltY)
+      ? { tiltX: isFiniteNumber(raw.tiltX) ? clamp(raw.tiltX, -90, 90) : 0, tiltY: isFiniteNumber(raw.tiltY) ? clamp(raw.tiltY, -90, 90) : 0 }
+      : {}),
   };
 }
 
@@ -922,7 +972,9 @@ export function importSceneData(raw) {
   if (!upgradedV5.ok) return { ok: false, error: upgradedV5.error, warnings: [] };
   const upgradedV6 = migrateToV6(upgradedV5.scene);
   if (!upgradedV6.ok) return { ok: false, error: upgradedV6.error, warnings: [] };
-  const candidate = upgradedV6.scene;
+  const upgradedV7 = migrateToV7(upgradedV6.scene);
+  if (!upgradedV7.ok) return { ok: false, error: upgradedV7.error, warnings: [] };
+  const candidate = upgradedV7.scene;
   const warnings = [];
 
   const assets = normalizeAssets(candidate.assets, warnings);
@@ -967,6 +1019,7 @@ export function importSceneData(raw) {
         candidate.settings && typeof candidate.settings.creatorName === "string" && candidate.settings.creatorName.trim()
           ? candidate.settings.creatorName.trim().slice(0, PLACE_CONFIG.creatorNameMaxLength)
           : null,
+      room: normalizeRoom(candidate.settings && candidate.settings.room),
     },
   };
 
@@ -1004,6 +1057,7 @@ export function materializeScene(scene, origin = null, warnings = []) {
     motionPolicy: e.motionPolicy || null,
     imageId: e.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
     modelId: e.kind === ENTITY_CONFIG.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
+    ...normalizeModelEdit(e),
   }));
 
   const strokes = (scene?.strokes || []).map((s) => ({
@@ -1039,8 +1093,8 @@ export function materializeScene(scene, origin = null, warnings = []) {
       actions: (rule.actions || []).map((action) => ({ ...action })),
     })),
     settings: scene?.settings
-      ? { gridSnap: false, template: null, theme: STAGE_CONFIG.defaultTheme, creatorName: null, ...scene.settings }
-      : { gridSnap: false, template: null, theme: STAGE_CONFIG.defaultTheme, creatorName: null },
+      ? { gridSnap: false, template: null, theme: STAGE_CONFIG.defaultTheme, creatorName: null, room: normalizeRoom(scene.settings.room), ...scene.settings }
+      : { gridSnap: false, template: null, theme: STAGE_CONFIG.defaultTheme, creatorName: null, room: normalizeRoom(null) },
     geo: {
       enabled: Boolean(geoHint.enabled),
       simulated: Boolean(geoHint.simulated),

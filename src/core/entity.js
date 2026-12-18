@@ -23,6 +23,7 @@ import {
 } from "./motion.js";
 import { solveMotionStep } from "./spatial-solver.js";
 import { normalizeTextSpec } from "./text-spec.js";
+import { normalizeModelStyle, normalizeModelParts, normalizeClip, normalizeModelEdit } from "./model-edit.js";
 
 const DEFAULT_POSE = { rotationX: 0, rotationY: 0, rotationZ: 0, scaleMul: 1, billboard: false };
 
@@ -88,6 +89,9 @@ export class EntityManager {
       motionPolicy: e.motionPolicy || null,
       imageId: e.imageId || null,
       modelId: e.modelId || null,
+      modelStyle: normalizeModelStyle(e.modelStyle),
+      modelParts: normalizeModelParts(e.modelParts),
+      clip: normalizeClip(e.clip),
     }));
   }
 
@@ -178,6 +182,9 @@ export class EntityManager {
       motionPolicy: null,
       imageId: kind === this.config.KINDS.IMAGE && typeof imageId === "string" && imageId ? imageId : null,
       modelId: kind === this.config.KINDS.MODEL && typeof modelId === "string" && modelId ? modelId : null,
+      modelStyle: normalizeModelStyle(null),
+      modelParts: normalizeModelParts(null),
+      clip: normalizeClip(null),
     };
     this.entities.push(entity);
     this.selectedId = entity.id;
@@ -198,6 +205,30 @@ export class EntityManager {
     if (!entity) return null;
     entity.modelId = typeof modelId === "string" && modelId ? modelId : null;
     return entity.modelId;
+  }
+
+  /** 모델 재질·색 틴트 (0.24.0) — 프리셋/틴트 값은 model-edit.js 가 정규화한다 */
+  setModelStyle(id, style) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.modelStyle = normalizeModelStyle(style);
+    return entity.modelStyle;
+  }
+
+  /** 모델 하위 파츠 선택·숨김·분리 (0.24.0) */
+  setModelParts(id, parts) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.modelParts = normalizeModelParts(parts);
+    return entity.modelParts;
+  }
+
+  /** 모델 클리핑 컷 (0.24.0) */
+  setClip(id, clip) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.clip = normalizeClip(clip);
+    return entity.clip;
   }
 
   /** 자세(회전·배율·빌보드) 직접 설정 — 기즈모·원점 리셋이 쓴다 */
@@ -408,6 +439,7 @@ export class EntityManager {
         motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
         imageId: e.kind === this.config.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
         modelId: e.kind === this.config.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
+        ...normalizeModelEdit(e),
       };
     });
     this.selectedId = null;
