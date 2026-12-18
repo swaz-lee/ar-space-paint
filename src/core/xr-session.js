@@ -40,6 +40,7 @@ import {
   MODEL_EDIT_CONFIG,
   PEN_CONFIG,
   DOCK_FAVORITE_CONFIG,
+  MODEL_OPTIMIZE_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -54,6 +55,13 @@ import { normalizeAsset, normalizeAssets, upsertAsset, findAsset, nextAssetId, d
 import { presetAsset } from "./asset-presets.js";
 import { normalizeModel, normalizeModels, upsertModel, findModel, nextModelId, describeModels } from "./models.js";
 import { validateModelFileMeta, inspectModelBytes, bytesToDataUrl, dataUrlToBytes, dataUrlToText } from "./model-import.js";
+import {
+  analyzeModel,
+  shouldOptimizeModel,
+  optimizeModel,
+  describeOptimizeReport,
+} from "./model-optimize.js";
+import { resizeImageDataUrl } from "../render/image-resize.js";
 import {
   pickGizmoHandle,
   applyGizmoDrag,
@@ -199,6 +207,7 @@ export class XRSessionController {
     this.models = [];
     this.selectedModelPreset = MODEL_CONFIG.presets[0].id;
     this._modelImportBusy = false;
+    this._lastModelOptimize = null; // 0.27.0 — 마지막 모델 경량화 보고(원본 vs 경량화)
     // 기즈모·선택 상태(0.23.0)
     this.gizmoMode = GIZMO_CONFIG.MODES.MOVE;
     this.gizmoSnap = true;
@@ -502,8 +511,11 @@ export class XRSessionController {
         summary: describeModels(this.models),
         selectedPreset: this.selectedModelPreset,
         selectedModelId: selectedEntity ? selectedEntity.modelId || null : null,
-        list: this.models.map((model) => ({ id: model.id, name: model.name, format: model.format })),
+        list: this.models.map((model) => ({ id: model.id, name: model.name, format: model.format, optimization: model.optimization || null })),
       },
+      modelOptimize: this._lastModelOptimize
+        ? { summary: this._lastModelOptimize.message || describeOptimizeReport(this._lastModelOptimize), report: { ...this._lastModelOptimize } }
+        : null,
       gizmo: {
         mode: this.gizmoMode,
         snap: Boolean(this.gizmoSnap),
@@ -1076,20 +1088,74 @@ export class XRSessionController {
         this._status(inspected.message || "모델을 읽지 못했습니다.");
         return { ok: false, reason: inspected.reason, message: inspected.message };
       }
+
+      // 0.27.0 — 모델 경량화 파이프라인: 큰 모델은 감면·텍스처 압축 후 1.5MB 상한 안으로 넣는다
+      let finalBytes = bytes;
+      let finalText = text;
+      let optimization = null;
+      const analysis = analyzeModel({ format: meta.format, bytes, text });
+      if (shouldOptimizeModel(analysis, MODEL_OPTIMIZE_CONFIG, MODEL_CONFIG.maxFileBytes)) {
+        this._status(`${file.name || "모델"} 을 경량화하는 중입니다 — 삼각형 감면·텍스처 압축…`);
+        const optimized = await optimizeModel({
+          format: meta.format,
+          bytes,
+          text,
+          options: {
+            targetTriangles: MODEL_OPTIMIZE_CONFIG.targetTriangles,
+            minTriangles: MODEL_OPTIMIZE_CONFIG.minTriangles,
+            clusterCellsPerAxis: MODEL_OPTIMIZE_CONFIG.clusterCellsPerAxis,
+            maxTextureDimension: MODEL_OPTIMIZE_CONFIG.maxTextureDimension,
+            textureJpegQuality: MODEL_OPTIMIZE_CONFIG.textureJpegQuality,
+            transcodeImage: (dataUrl, info) => resizeImageDataUrl(dataUrl, info),
+          },
+        });
+        if (optimized.ok) {
+          if (optimized.format === "obj") {
+            finalText = optimized.text;
+            finalBytes = new TextEncoder().encode(finalText);
+          } else if (optimized.format === "glb") {
+            finalBytes = optimized.bytes;
+          } else {
+            finalText = optimized.text;
+            finalBytes = new TextEncoder().encode(finalText);
+          }
+          optimization = { ...optimized.report };
+          delete optimization.message;
+          this._lastModelOptimize = { ...optimization, message: optimized.report.message };
+        } else {
+          this._status(optimized.message || "모델을 경량화하지 못했습니다.");
+        }
+      } else {
+        this._lastModelOptimize = null;
+      }
+
+      if (finalBytes.length > MODEL_CONFIG.maxFileBytes) {
+        const message = `모델이 너무 큽니다 — 경량화 후에도 ${Math.round(finalBytes.length / 1000)}KB 로 ${Math.round(
+          MODEL_CONFIG.maxFileBytes / 1000
+        )}KB 상한을 넘습니다. 더 단순한 모델을 올려 주세요.`;
+        this._status(message);
+        return { ok: false, reason: "tooLarge", message, report: this._lastModelOptimize };
+      }
+
       const mime =
         meta.format === "glb"
           ? "model/gltf-binary"
           : meta.format === "gltf"
             ? "model/gltf+json"
             : "text/plain";
-      const dataUrl = bytesToDataUrl(mime, bytes);
+      const dataUrl = bytesToDataUrl(mime, finalBytes);
+      if (dataUrl.length > MODEL_CONFIG.maxDataUrlLength) {
+        this._status("모델이 장면에 담기 너무 큽니다 — 더 작은 모델이나 단순한 형식(.obj/.glb)을 올려 주세요.");
+        return { ok: false, reason: "invalid" };
+      }
       const model = normalizeModel(
         {
           id: nextModelId(this.models, "m"),
           name: String(file.name || "모델").replace(/\.[^.]+$/, "").slice(0, MODEL_CONFIG.nameMaxLength),
           format: meta.format,
           dataUrl,
-          byteLength: bytes.length,
+          byteLength: finalBytes.length,
+          optimization: optimization ? { ...optimization } : null,
         },
         { index: this.models.length }
       );
@@ -1097,7 +1163,11 @@ export class XRSessionController {
         this._status("모델을 장면에 담지 못했습니다 — 크기가 너무 크거나 형식이 맞지 않습니다.");
         return { ok: false, reason: "invalid" };
       }
-      return this._registerModel(model);
+      const registered = this._registerModel(model);
+      if (optimization && this._lastModelOptimize && registered && registered.ok) {
+        this._status(`${this._lastModelOptimize.message}${registered.placed || registered.replaced ? "" : " — 미리보기에서 놓으면 적용됩니다"}`);
+      }
+      return { ...registered, report: this._lastModelOptimize };
     } catch (err) {
       this._status(`모델을 읽지 못했습니다 — ${err?.message || "알 수 없는 오류"}`);
       return { ok: false, reason: "error" };
@@ -3918,6 +3988,7 @@ export class XRSessionController {
       this.chains = materialized.chains || [];
       this.assets = Array.isArray(materialized.assets) ? materialized.assets : [];
       this.models = Array.isArray(materialized.models) ? materialized.models : [];
+      this._lastModelOptimize = null;
       this._strokeSelection = null;
       this.chainEngine.reset();
       this.chainEngine.pruneTo(this.chains);

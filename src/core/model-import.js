@@ -22,7 +22,7 @@ export function detectModelFormat(name = "", mime = "") {
   return null;
 }
 
-/** 파일 이름·크기·MIME 만으로 하는 1차 검증 (읽기 전) */
+/** 파일 이름·크기·MIME 만으로 하는 1차 검증 (읽기 전) — 0.27.0 부터는 큰 파일도 경량화를 위해 받아 본다 */
 export function validateModelFileMeta({ name = "", size = 0, type = "" } = {}) {
   const format = detectModelFormat(name, type);
   if (!format) {
@@ -37,17 +37,18 @@ export function validateModelFileMeta({ name = "", size = 0, type = "" } = {}) {
   if (bytes <= 0) {
     return { ok: false, format, reason: "empty", message: "빈 파일입니다 — 다른 파일을 골라 주세요." };
   }
-  if (bytes > MODEL_CONFIG.maxFileBytes) {
+  if (bytes > MODEL_CONFIG.maxSourceBytes) {
     return {
       ok: false,
       format,
       reason: "tooLarge",
       message: `모델이 너무 큽니다(${Math.round(bytes / 1024)}KB) — ${Math.round(
-        MODEL_CONFIG.maxFileBytes / 1000
-      )}KB 이하로 줄여 주세요(Blender: [내보내기]에서 Decimate·텍스처 축소).`,
+        MODEL_CONFIG.maxSourceBytes / 1000000
+      )}MB 이하로 줄여 주세요(비슷한 크기라면 자동 경량화를 거칩니다).`,
+      bytes,
     };
   }
-  return { ok: true, format, reason: "", message: "", bytes };
+  return { ok: true, format, reason: "", message: "", bytes, needsOptimize: bytes > MODEL_CONFIG.maxFileBytes };
 }
 
 /** ArrayBuffer/Uint8Array → data URL (btoa 없는 환경도 처리) */

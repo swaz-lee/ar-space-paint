@@ -25,9 +25,21 @@ export function isModelPresetId(presetId) {
   return MODEL_CONFIG.presets.some((preset) => preset.id === presetId);
 }
 
+function normalizeOptimization(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
+  return {
+    originalBytes: num(raw.originalBytes),
+    optimizedBytes: num(raw.optimizedBytes),
+    originalTriangles: num(raw.originalTriangles),
+    optimizedTriangles: num(raw.optimizedTriangles),
+    texturesResized: num(raw.texturesResized),
+  };
+}
+
 /**
  * 모델 하나 검증 — 잘못된 값은 null(버린다).
- * 반환: { id, name, format, source, dataUrl, byteLength, presetId }
+ * 반환: { id, name, format, source, dataUrl, byteLength, presetId, optimization }
  */
 export function normalizeModel(raw, { index = 0 } = {}) {
   if (!raw || typeof raw !== "object") return null;
@@ -54,6 +66,7 @@ export function normalizeModel(raw, { index = 0 } = {}) {
       dataUrl: "",
       byteLength: 0,
       presetId,
+      optimization: null,
     };
   }
 
@@ -72,6 +85,7 @@ export function normalizeModel(raw, { index = 0 } = {}) {
     byteLength,
     presetId: null,
     mime,
+    optimization: normalizeOptimization(raw.optimization),
   };
 }
 

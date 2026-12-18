@@ -430,6 +430,8 @@ export class HudController {
     this.btnModelUpload = document.getElementById("btn-model-upload");
     this.modelFile = document.getElementById("model-file");
     this.modelSummaryEl = document.getElementById("model-summary");
+    this.modelOptimizeReportEl = document.getElementById("model-optimize-report");
+    this._lastModelOptimizeText = "";
     this.modelPresetButtons =
       typeof document.querySelectorAll === "function"
         ? Array.from(document.querySelectorAll("[data-model-preset]"))
@@ -1273,6 +1275,7 @@ export class HudController {
     themeLabel = null,
     pen = null,
     favorites = null,
+    modelOptimize = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -1643,6 +1646,16 @@ export class HudController {
       if (text !== this._lastModelSummary) {
         this.modelSummaryEl.textContent = text;
         this._lastModelSummary = text;
+      }
+    }
+    // 0.27.0 — 마지막 모델 경량화 보고 (원본 vs 경량화 용량·삼각형 수)
+    if (this.modelOptimizeReportEl) {
+      const text = modelOptimize && modelOptimize.summary
+        ? modelOptimize.summary
+        : "모델 경량화 — 큰 모델은 감면·텍스처 압축을 거쳐 1.5MB 안으로 넣습니다";
+      if (text !== this._lastModelOptimizeText) {
+        this.modelOptimizeReportEl.textContent = text;
+        this._lastModelOptimizeText = text;
       }
     }
 

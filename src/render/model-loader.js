@@ -66,6 +66,15 @@ export function normalizeObjectToUnitBox(object, THREE) {
   if (!object || !THREE) return null;
   const wrapper = new THREE.Group();
   const inner = object.clone ? object.clone(true) : object;
+  // 0.27.0 — 감면(decimation) 과정에서 노멀을 잃은 메시는 노멀을 다시 계산해 음영이 깨지지 않게 한다
+  try {
+    inner.traverse((node) => {
+      if (node && node.isMesh && node.geometry && typeof node.geometry.computeVertexNormals === "function") {
+        const attributes = node.geometry.attributes;
+        if (attributes && attributes.position && !attributes.normal) node.geometry.computeVertexNormals();
+      }
+    });
+  } catch (_) {}
   wrapper.add(inner);
   let box = null;
   try {

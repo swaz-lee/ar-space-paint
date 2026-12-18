@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.26.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.27.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1029,7 +1029,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.26.0 · schema 7</span>
+            <span id="version-label" class="badge">v0.27.0 · schema 7</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -1257,6 +1257,7 @@
             </div>
             <input id="model-file" type="file" accept=".glb,.gltf,.obj" hidden />
             <div id="model-summary" class="hud-note">3D 모델 0개 — [모델 올리기] 또는 샘플 프리셋으로 시작하세요</div>
+            <div id="model-optimize-report" class="hud-note">모델 경량화 — 큰 모델은 감면·텍스처 압축을 거쳐 1.5MB 안으로 넣습니다</div>
             <div class="drawer-section-title">기본 도형</div>
             <div class="chip-group" role="group" aria-label="개체 배치">
               <button id="btn-entity-cube" class="chip-btn" type="button">큐브</button>
