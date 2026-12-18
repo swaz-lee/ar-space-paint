@@ -29,6 +29,7 @@ export function createPilotState(start = [0, 0, 0], { yaw = 0 } = {}) {
     brake: false,
     drawing: false,
     distanceTravelled: 0,
+    atBoundary: false,
   };
 }
 
@@ -170,12 +171,14 @@ export function stepPilot(state, dtSeconds, config = PILOT_CONFIG) {
   ];
   next[1] = clamp(next[1], config.minAltitudeMeters, config.maxAltitudeMeters);
   const radius = Math.hypot(next[0] - state.home[0], next[2] - state.home[2]);
+  state.atBoundary = false;
   if (radius > config.boundsRadiusMeters) {
     // 경계를 넘으면 수평 이동을 멈춘다(장면 밖으로 날아가 길을 잃지 않게)
     const k = config.boundsRadiusMeters / radius;
     next[0] = state.home[0] + (next[0] - state.home[0]) * k;
     next[2] = state.home[2] + (next[2] - state.home[2]) * k;
     state.speed = 0;
+    state.atBoundary = true;
   }
   state.distanceTravelled += Math.hypot(
     next[0] - state.position[0],
@@ -207,6 +210,7 @@ export function pilotSnapshot(state) {
     active: true,
     drawing: Boolean(state.drawing),
     speed: Math.round(Math.abs(state.speed) * 100) / 100,
+    atBoundary: Boolean(state.atBoundary),
     heading: Math.round(headingDegrees(state)),
     altitude: Math.round(state.position[1] * 100) / 100,
     throttle: Math.round(state.throttle * 100) / 100,

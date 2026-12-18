@@ -340,6 +340,36 @@ export class SceneManager {
     this.scene.fog = null;
   }
 
+  /** 파일럿 주행용 넓은 바닥 격자·경계 링 (0.23.0) — 미리보기에서 이동이 눈에 보이게 */
+  setPilotFlightGrid(visible, { radius = 6, size = 30, divisions = 120 } = {}) {
+    if (visible) {
+      if (!this.flightGrid) {
+        const floorY = HIT_TEST_CONFIG.fallbackFloorHeightMeters + 0.001;
+        const grid = new THREE.GridHelper(size, divisions, 0x2b3a52, 0x1b2534);
+        grid.name = "pilotFlightGrid";
+        grid.position.y = floorY;
+        this.scene.add(grid);
+        this.flightGrid = grid;
+
+        const ringGeo = new THREE.RingGeometry(Math.max(0.5, radius - 0.02), Math.max(0.52, radius), 96);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ring = new THREE.Mesh(
+          ringGeo,
+          new THREE.MeshBasicMaterial({ color: 0x5ce1e6, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+        );
+        ring.name = "pilotBoundaryRing";
+        ring.position.y = floorY + 0.004;
+        this.scene.add(ring);
+        this.flightRing = ring;
+      }
+      this.flightGrid.visible = true;
+      this.flightRing.visible = true;
+      return;
+    }
+    if (this.flightGrid) this.flightGrid.visible = false;
+    if (this.flightRing) this.flightRing.visible = false;
+  }
+
   setReticleFromMatrix(matrixArray, isAirMode = false) {
     this.reticle.visible = true;
     this.reticle.matrix.fromArray(matrixArray);

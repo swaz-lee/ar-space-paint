@@ -1044,6 +1044,7 @@ export class XRSessionController {
     this._finishCurrentStrokeAndUnlock();
     this.pilotState = null;
     this.sceneManager.setBrushTipVisible(false);
+    this.sceneManager.setPilotFlightGrid(false);
     return true;
   }
 
@@ -1106,6 +1107,7 @@ export class XRSessionController {
 
     // 미리보기는 시점 자체가 공간을 주행한다(AR 에서는 사용자가 직접 걷기 때문에 리그만 주행)
     if (this.mode === "preview") {
+      this.sceneManager.setPilotFlightGrid(true, { radius: PILOT_CONFIG.boundsRadiusMeters });
       const pose = pilotCameraPose(state);
       if (pose) {
         const camera = this.sceneManager.camera;
@@ -1146,6 +1148,9 @@ export class XRSessionController {
     if (!state) return "파일럿 준비 중입니다 — 잠시 뒤 다시 눌러 주세요.";
     const speed = Math.abs(state.speed).toFixed(2);
     const heading = headingDegrees(state).toFixed(0);
+    if (state.atBoundary) {
+      return `경계(${PILOT_CONFIG.boundsRadiusMeters}m)에 닿았습니다 — 핸들로 방향을 돌리거나 [리셋]으로 돌아오세요. ${speed}m/s · 방위 ${heading}°`;
+    }
     return state.drawing
       ? `파일럿 주행 중 — ${speed}m/s · 방위 ${heading}° · 붓끝이 선을 남깁니다. [브레이크]로 세우세요.`
       : `파일럿 대기 — 핸들로 방향을 잡고 [스로틀]로 전진하세요. ${speed}m/s · 방위 ${heading}°.`;
@@ -5694,6 +5699,7 @@ export class XRSessionController {
     this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
     this._strokeSelection = null;
     this.pilotState = null;
+    this.sceneManager.setPilotFlightGrid(false);
     this.hitTestManager.dispose();
     this.pointerManager.reset();
     this.sceneManager.hideSlate();

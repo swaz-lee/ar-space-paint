@@ -732,7 +732,7 @@ export const GIZMO_CONFIG = {
  * 미리보기에서는 시점 자체가 공간을 주행한다. AR 에서는 사용자가 직접 걷기 때문에 '그리는 붓대'(리그)가 주행한다.
  */
 export const PILOT_CONFIG = {
-  defaultMaxSpeedMPS: 1.4,
+  defaultMaxSpeedMPS: 1.1,
   minSpeedMPS: 0.1,
   maxSpeedMPS: 4.0,
   reverseRatio: 0.6, // 후진 최고 속도 = 전진의 60%
@@ -750,7 +750,11 @@ export const PILOT_CONFIG = {
   maxAltitudeMeters: 6.0,
   brushTipDistanceMeters: 1.0,
   eyeLiftMeters: 0.12,
-  boundsRadiusMeters: 14.0,
+  boundsRadiusMeters: 6.0,
+  previewGridSizeMeters: 30.0, // 파일럿 주행 중 미리보기에서 움직임이 보이도록 까는 넓은 바닥 격자
+  previewGridDivisions: 120,
+  previewGridColor: 0x2b3a52,
+  boundaryRingColor: 0x5ce1e6,
   maxFrameStepSeconds: 0.05,
   hudUpdateIntervalSeconds: 0.1,
   resetMessage: "파일럿 리그를 제자리로 되돌렸습니다",

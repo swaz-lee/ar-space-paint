@@ -847,8 +847,17 @@ export class HudController {
     const panel = this.contextPanel;
     if (!panel) return;
     const has = Boolean(selection && selection.kind);
-    panel.hidden = !has;
-    if (!has) return;
+    // 그리기(도구함) 모드에서는 캔버스를 넓게 쓰도록 선택 패널을 감춘다 — 단, 인식한 '선'은 예외
+    const showInPaint = Boolean(selection && selection.kind === "stroke");
+    const visible = has && (this._editMode !== EDIT_MODES.PAINT || showInPaint);
+    const key = visible ? `${selection.kind}:${selection.id}` : null;
+    // 꾹 눌러 새로 인식했을 때는 도구함을 접어 캔버스와 수정 패널만 남긴다
+    if (key && this._lastSelectionKey !== key && this._drawerEnabled && !this._collapsed) {
+      this.closeDrawer();
+    }
+    this._lastSelectionKey = key;
+    panel.hidden = !visible;
+    if (!visible) return;
     const isEntity = selection.kind === "entity";
     const isZone = selection.kind === "zone";
     const isStroke = selection.kind === "stroke";
