@@ -314,6 +314,8 @@ export class HudController {
     this.drawerTitle = document.getElementById("drawer-title");
     this.btnDrawerClose = document.getElementById("btn-drawer-close");
     this._drawerEnabled = Boolean(this.toolDrawer);
+    // 도구함 UI는 접힌 채로 시작한다 — 처음엔 도크 5개만 보이고, 눌러서 연다 (0.23.0)
+    if (this._drawerEnabled) this._collapsed = true;
     const dockOrder = [
       { el: this.tabPaint, label: "그리기" },
       { el: this.tabEntity, label: "3D모델" },
@@ -428,6 +430,8 @@ export class HudController {
     }
 
     this._bindPilotControls({ onPilotSteer, onPilotThrottle, onPilotBrake, onPilotAltitude, onPilotDraw, onPilotReset });
+
+    this._applyPanelVisibility();
 
     // 도구함 자동 접기 — [data-collapse="true"] 인 버튼을 누르면 캔버스를 넓게 보이게 접는다
     if (this.toolDrawer && typeof this.toolDrawer.addEventListener === "function") {
