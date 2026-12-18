@@ -935,7 +935,7 @@ export class XRSessionController {
       this._recordHistory("모델 변경");
       this._syncObjects();
       this._touchScene();
-      this._status(`모델을 “${stored.name}”(으)로 바꿲습니다.`);
+      this._status(`모델을 “${stored.name}”(으)로 바꿨습니다.`);
       this._emitState();
       return { ok: true, model: stored, replaced: true };
     }
@@ -1222,7 +1222,7 @@ export class XRSessionController {
   _fireLongPress() {
     const ndc = this.longPress.origin || this._pointerNdc;
     this._longPressActive = false;
-    this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+    this.onLongPress({ visible: false, progress: 0, x: 0, y: 0, recognized: true });
     this._finishCurrentStrokeAndUnlock();
     // 이 손짓은 꾹 누르기로 소비한다 — 손을 떼도 탭으로 처리되지 않게
     this._pointerStartNdc = null;

@@ -828,7 +828,12 @@ export class HudController {
   }
 
   /** 꾹 누르기 진행 링 — 누르는 지점에 원형으로 채워진다 */
-  showLongPressRing({ visible = false, progress = 0, x = 0, y = 0 } = {}) {
+  showLongPressRing({ visible = false, progress = 0, x = 0, y = 0, recognized = false } = {}) {
+    if (recognized) {
+      // 꾹 눌러 인식했으면 도구함을 접어 캔버스와 수정 패널만 남긴다
+      if (this._drawerEnabled) this.closeDrawer();
+      return;
+    }
     if (!this.longPressRing) return;
     this.longPressRing.hidden = !visible;
     if (!visible) return;
@@ -850,12 +855,6 @@ export class HudController {
     // 그리기(도구함) 모드에서는 캔버스를 넓게 쓰도록 선택 패널을 감춘다 — 단, 인식한 '선'은 예외
     const showInPaint = Boolean(selection && selection.kind === "stroke");
     const visible = has && (this._editMode !== EDIT_MODES.PAINT || showInPaint);
-    const key = visible ? `${selection.kind}:${selection.id}` : null;
-    // 꾹 눌러 새로 인식했을 때는 도구함을 접어 캔버스와 수정 패널만 남긴다
-    if (key && this._lastSelectionKey !== key && this._drawerEnabled && !this._collapsed) {
-      this.closeDrawer();
-    }
-    this._lastSelectionKey = key;
     panel.hidden = !visible;
     if (!visible) return;
     const isEntity = selection.kind === "entity";
