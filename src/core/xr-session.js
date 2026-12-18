@@ -214,9 +214,18 @@ export class XRSessionController {
       if (!event || typeof event.code !== "string") return;
       this._walkKeys.delete(event.code);
     };
+    // 데스크톱·글래스 보조: L 키 = 화면 가운데 대상을 꾹 누른 것으로 인식 (0.23.0)
+    this._onPickKey = (event) => {
+      if (!event || event.code !== "KeyL" || event.repeat) return;
+      const tag = event.target && event.target.tagName ? String(event.target.tagName).toUpperCase() : "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      this.longPressAtCenter();
+    };
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       window.addEventListener("keydown", this._onWalkKeyDown);
       window.addEventListener("keyup", this._onWalkKeyUp);
+      window.addEventListener("keydown", this._onPickKey);
     }
     this._snapHit = null;
     this._snapStroke = null;
@@ -1168,6 +1177,19 @@ export class XRSessionController {
       x: ((origin.ndcX + 1) / 2) * width,
       y: ((1 - origin.ndcY) / 2) * height,
     };
+  }
+
+  /** 데스크톱 보조 — 화면 가운데를 꾹 누른 것으로 처리한다(L 키) */
+  longPressAtCenter() {
+    if (!this.isRunning) {
+      this._status("미리보기나 AR을 시작한 뒤 화면 가운데 대상을 인식할 수 있습니다.");
+      return null;
+    }
+    this._pointerNdc = { ndcX: 0, ndcY: 0 };
+    this.longPress.start(Date.now() - LONG_PRESS_CONFIG.holdMs, { ndcX: 0, ndcY: 0 });
+    this._longPressActive = true;
+    this._updateLongPressFrame(Date.now());
+    return this._selection;
   }
 
   _beginLongPress() {
