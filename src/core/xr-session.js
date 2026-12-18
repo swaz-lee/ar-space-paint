@@ -1785,13 +1785,18 @@ export class XRSessionController {
       case "redo":
         return this.redoHistory();
       case "eraser":
+        if (this.editMode !== EDIT_MODES.PAINT) this.setEditMode(EDIT_MODES.PAINT);
         return this.toggleEraser();
       case "neon":
+        if (this.editMode !== EDIT_MODES.PAINT) this.setEditMode(EDIT_MODES.PAINT);
         return this.setBrushStyle(this.brush.style === "neon" ? "solid" : "neon");
       case "mode-slate":
+        // 0.26.0 보완 — 도크 즐겨찾기에서 그리기 모드로 갈 때는 그리기 탭으로 함께 전환한다
+        if (this.editMode !== EDIT_MODES.PAINT) this.setEditMode(EDIT_MODES.PAINT);
         this.setDrawMode(DRAW_MODES.SLATE);
         return DRAW_MODES.SLATE;
       case "mode-pilot":
+        if (this.editMode !== EDIT_MODES.PAINT) this.setEditMode(EDIT_MODES.PAINT);
         this.setDrawMode(DRAW_MODES.PILOT);
         return DRAW_MODES.PILOT;
       case "entity-cube":

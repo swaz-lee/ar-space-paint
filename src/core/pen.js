@@ -83,7 +83,8 @@ export function tiltPointingOffset(sample, config = PEN_CONFIG) {
 
 export function describePen(snapshot) {
   if (!snapshot || !snapshot.active) return PEN_CONFIG.badgeIdle;
-  const bits = [snapshot.simulated ? "펜 시뮬" : "S펜 인식"];
+  // 실제 S펜 입력이 한 번이라도 들어왔으면 시뮬레이션 설정보다 "S펜 인식"을 먼저 보여 준다
+  const bits = [snapshot.detected ? "S펜 인식" : snapshot.simulated ? "펜 시뮬" : "펜 대기"];
   if (snapshot.hovering) bits.push("호버");
   bits.push(`필압 ${Math.round((snapshot.pressure || 0) * 100)}%`);
   bits.push(`기울기 ${Math.round(snapshot.tiltDeg || 0)}°`);
