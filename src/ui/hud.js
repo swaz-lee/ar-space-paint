@@ -118,6 +118,9 @@ export class HudController {
     onClipAxis,
     onClipNudge,
     onClipFlip,
+    onPenSimulation,
+    onPenPalm,
+    onPenBarrelCycle,
   } = {}) {
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
@@ -397,6 +400,17 @@ export class HudController {
     this._bind(this.btnClipMinus, () => onClipNudge && onClipNudge(-1));
     this._bind(this.btnClipPlus, () => onClipNudge && onClipNudge(1));
     this._bind(this.btnClipFlip, () => onClipFlip && onClipFlip());
+    this.penBadge = document.getElementById("pen-badge");
+    this.penSummaryEl = document.getElementById("pen-summary");
+    this.btnPenSim = document.getElementById("btn-pen-sim");
+    this.btnPenPalm = document.getElementById("btn-pen-palm");
+    this.btnPenBarrel = document.getElementById("btn-pen-barrel");
+    this._lastPenLabel = "";
+    this._lastPenSummary = "";
+    this._bind(this.btnPenSim, () => onPenSimulation && onPenSimulation());
+    this._bind(this.btnPenPalm, () => onPenPalm && onPenPalm());
+    this._bind(this.btnPenBarrel, () => onPenBarrelCycle && onPenBarrelCycle());
+
     this.btnEntityModel = document.getElementById("btn-entity-model");
     this.btnModelUpload = document.getElementById("btn-model-upload");
     this.modelFile = document.getElementById("model-file");
@@ -1242,6 +1256,7 @@ export class HudController {
     pilot = null,
     pilotMode = false,
     themeLabel = null,
+    pen = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -1632,6 +1647,40 @@ export class HudController {
     this._setDisabled(this.btnDropFloor, !gizmoVisible);
     this._setDisabled(this.btnResetPivot, !gizmoVisible);
     this.renderSelection(selection);
+
+    // 0.25.0 — S펜·스타일러스 배지 및 설정 요약
+    if (pen) {
+      const label = pen.label || "펜 대기";
+      if (this.penBadge) {
+        if (label !== this._lastPenLabel) {
+          this.penBadge.textContent = label;
+          this._lastPenLabel = label;
+        }
+        if (this.penBadge.classList) {
+          this.penBadge.classList.toggle("detected", Boolean(pen.detected && !pen.simulated));
+          this.penBadge.classList.toggle("sim", Boolean(pen.simulated));
+        }
+      }
+      if (this.btnPenSim) {
+        this.btnPenSim.textContent = pen.simulated ? "펜 시뮬 끄기" : "펜 시뮬 켜기";
+        this._setActive(this.btnPenSim, Boolean(pen.simulated));
+      }
+      if (this.btnPenPalm) {
+        this.btnPenPalm.textContent = pen.palmRejection ? "팜 리젝션 켜짐" : "팜 리젝션 꺼짐";
+        this._setActive(this.btnPenPalm, Boolean(pen.palmRejection));
+      }
+      if (this.btnPenBarrel) {
+        const text = `사이드 버튼: ${pen.sideButtonLabel || "객체 선택·지우개"}`;
+        if (this.btnPenBarrel.textContent !== text) this.btnPenBarrel.textContent = text;
+      }
+      if (this.penSummaryEl) {
+        const summary = `S펜 ${pen.detected ? "인식됨" : pen.simulated ? "시뮬" : "대기"} · 필압 ${Math.round((pen.pressure || 0) * 100)}% · 기울기 ${Math.round(pen.tiltDeg || 0)}° · 사이드 버튼 ${pen.sideButtonLabel || ""} · 팜 리젝션 ${pen.palmRejection ? "켜짐" : "꺼짐"}`;
+        if (summary !== this._lastPenSummary) {
+          this.penSummaryEl.textContent = summary;
+          this._lastPenSummary = summary;
+        }
+      }
+    }
 
     this.setAnchorStatus(anchor);
   }

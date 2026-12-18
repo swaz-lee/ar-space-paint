@@ -38,6 +38,7 @@ import {
   LONG_PRESS_CONFIG,
   SELECTION_CONFIG,
   MODEL_EDIT_CONFIG,
+  PEN_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -77,6 +78,7 @@ import {
   headingDegrees,
 } from "./pilot.js";
 import { LongPressTracker } from "./long-press.js";
+import { PenTracker, pressureWidthScale, tiltDegrees } from "./pen.js";
 import { getPresetParts } from "./model-presets.js";
 import {
   normalizeModelStyle,
@@ -293,6 +295,10 @@ export class XRSessionController {
 
     // 장면(Scene) 저장·불러오기 상태 (0.7.0)
     this.storage = this._resolveStorage();
+    // S펜·스타일러스 인식 (0.25.0) — 설정은 장면과 분리해 localStorage 에 둔다
+    this.penTracker = new PenTracker(PEN_CONFIG, { storage: this.storage });
+    this._penHover = null;
+    this._penEmitAt = 0;
     // 다중 제작자 질서·현실 공간 레이어 (0.21.0)
     this.places = [];
     this.activePlaceId = null;
@@ -330,6 +336,11 @@ export class XRSessionController {
       onDrawStart: (pointer) => this._handleDrawStart(pointer),
       onDrawMove: (pointer) => this._handleDrawMove(pointer),
       onDrawEnd: () => this._handleDrawEnd(),
+      onPenSample: (sample) => this._onPenSample(sample),
+      onPenHover: (pointer) => this._onPenHover(pointer),
+      onPenHoverEnd: () => this._onPenHoverEnd(),
+      onPenBarrel: (pointer) => this._handlePenBarrel(pointer),
+      shouldIgnorePointer: (event) => this.penTracker.shouldIgnoreTouch(event, Date.now()),
     });
     this.pointerManager.attach();
 
@@ -489,6 +500,7 @@ export class XRSessionController {
       selection: this._selectionInfo(),
       pilot: pilotSnapshot(this.pilotState),
       pilotMode: this.drawMode === DRAW_MODES.PILOT,
+      pen: this.penTracker.snapshot(),
       creator: { name: this.creatorName },
       places: {
         count: this.places.length,
@@ -1081,6 +1093,176 @@ export class XRSessionController {
     }
   }
 
+  // ===================== S펜·스타일러스 인식 연동 (0.25.0) =====================
+
+  /** 펜 샘플 수신 — 처음 진짜 펜이 나타나면 안내한다(배지·필압·기울기) */
+  _onPenSample(sample) {
+    if (!sample) return;
+    const wasDetected = this.penTracker.detected;
+    this.penTracker.registerSample(sample, Date.now());
+    if (!wasDetected && this.penTracker.detected) {
+      this._status("S펜/스타일러스를 인식했습니다 — 필압으로 선 굵기·네온 밝기가 바뀌고, 펜을 띄우면 붓끝 미리보기 링이 보입니다.");
+    }
+    const now = Date.now();
+    if (now - this._penEmitAt > 90) {
+      this._penEmitAt = now;
+      this._emitStateOnly();
+    }
+  }
+
+  /** 펜 호버(접촉 없이 이동) — 붓끝·표면 타겟 미리보기 링을 띄운다 */
+  _onPenHover(pointer) {
+    if (!pointer) return;
+    this.penTracker.setHover(
+      pointer,
+      {
+        isPen: pointer.pointerType === "pen" && !pointer.simulated,
+        simulated: Boolean(pointer.simulated),
+        pressure: pointer.pressure,
+        tiltX: pointer.tiltX,
+        tiltY: pointer.tiltY,
+        isBarrel: Boolean(pointer.barrel),
+      },
+      Date.now()
+    );
+    this._penHover = { ndcX: pointer.ndcX, ndcY: pointer.ndcY, barrel: Boolean(pointer.barrel) };
+    this._syncPenHoverRing();
+    const now = Date.now();
+    if (now - this._penEmitAt > 90) {
+      this._penEmitAt = now;
+      this._emitStateOnly();
+    }
+  }
+
+  _onPenHoverEnd() {
+    this.penTracker.endHover();
+    this._penHover = null;
+    this.sceneManager.setPenHover({ visible: false });
+    this._emitStateOnly();
+  }
+
+  /** 호버 링 위치 계산 — 그리기 모드에 맞는 붓끝·표면 타깃 */
+  _penHoverPoint(pointer) {
+    if (!pointer) return null;
+    if (this.editMode !== EDIT_MODES.PAINT) {
+      const hit = this._surfacePoint({ ndcX: pointer.ndcX, ndcY: pointer.ndcY });
+      return hit ? [hit.x, hit.y, hit.z] : null;
+    }
+    if (this.drawMode === DRAW_MODES.SURFACE) {
+      if (this.mode === "preview") {
+        const hit = this.hitTestManager.hitTestPreviewSurface(pointer.ndcX, pointer.ndcY, this.sceneManager.camera, false);
+        return hit ? [hit.position.x, hit.position.y, hit.position.z] : null;
+      }
+      const surface = this._lastSurfaceHit;
+      return surface && surface.position ? [surface.position.x, surface.position.y, surface.position.z] : null;
+    }
+    if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
+      const hit = this._snapRayHit(pointer);
+      return hit ? [hit.point[0], hit.point[1], hit.point[2]] : null;
+    }
+    if (this.drawMode === DRAW_MODES.SLATE) {
+      const hit = this.sampleSlate(pointer);
+      return hit && hit.inside && hit.point ? [hit.point.x, hit.point.y, hit.point.z] : null;
+    }
+    const point = this.getBrushTipWorldPoint(pointer);
+    return point ? [point.x, point.y, point.z] : null;
+  }
+
+  /** 호버 링을 현재 위치·필압·기울기로 갱신한다 */
+  _syncPenHoverRing() {
+    const now = Date.now();
+    this.penTracker.pruneHover(now);
+    if (!this.isRunning || !this.penTracker.isHoverActive(now) || !this._penHover) {
+      this.sceneManager.setPenHover({ visible: false });
+      return false;
+    }
+    const point = this._penHoverPoint(this._penHover);
+    if (!point) {
+      this.sceneManager.setPenHover({ visible: false });
+      return false;
+    }
+    const snap = this.penTracker.snapshot();
+    const barrel = this._penHover.barrel || snap.barrelHeld;
+    this.sceneManager.setPenHover({
+      visible: true,
+      position: point,
+      radius: PEN_CONFIG.hoverRadiusMeters,
+      color: barrel ? PEN_CONFIG.hoverBarrelColor : PEN_CONFIG.hoverColor,
+      pressure: snap.pressure,
+      tiltRad: (snap.tiltDeg * Math.PI) / 180,
+    });
+    return true;
+  }
+
+  /**
+   * S펜 사이드 버튼(배럴) — 지정 동작을 실행한다.
+   * pick: 객체 선택(롱프레스 즉시) → 인식 대상이 없으면 그 자리의 선을 지운다 / eraser: 지우개 / snap: 기즈모 스냅 전환
+   */
+  _handlePenBarrel(pointer) {
+    if (!pointer) return false;
+    this.penTracker.barrelHeld = true;
+    this.penTracker.lastPenAt = Date.now();
+    const action = this.penTracker.sideButtonAction;
+    if (action === "snap") {
+      this.toggleGizmoSnap();
+      return true;
+    }
+    if (!this.isRunning) return false;
+    const ndc = { ndcX: pointer.ndcX ?? 0, ndcY: pointer.ndcY ?? 0 };
+    if (action === "eraser") {
+      this._pointerNdc = ndc;
+      if (!this.eraser) this.setEraser(true);
+      this.eraseStrokeAt(ndc);
+      this._emitState();
+      return true;
+    }
+    // pick — 객체 선택(롱프레스 즉시 발동)
+    const recognized = this._recognizeAtNdc(ndc, { source: "pen" });
+    if (recognized) {
+      this._emitState();
+      return true;
+    }
+    // 대상이 없으면 그 자리의 선을 지우개로 지운다
+    this._pointerNdc = ndc;
+    this.eraseStrokeAt(ndc);
+    this._emitState();
+    return true;
+  }
+
+  /** 펜 시뮬레이션 — 마우스·터치를 S펜처럼(필압·기울기·호버) */
+  setPenSimulation(on) {
+    const next = this.penTracker.setSimulation(on);
+    if (this.pointerManager && typeof this.pointerManager.setSimulatePen === "function") {
+      this.pointerManager.setSimulatePen(next);
+    }
+    if (!next) this._onPenHoverEnd();
+    this._status(
+      next
+        ? "펜 시뮬레이션 켜짐 — 마우스(또는 손가락)로 그리면 S펜처럼 필압과 기울기가 적용되고, 움직이면 호버 링이 보입니다."
+        : "펜 시뮬레이션 꺼짐 — 실제 S펜/스타일러스 입력을 그대로 받습니다."
+    );
+    this._emitState();
+    return next;
+  }
+
+  togglePenSimulation() {
+    return this.setPenSimulation(!this.penTracker.simulation);
+  }
+
+  togglePenPalmRejection() {
+    const next = this.penTracker.togglePalmRejection();
+    this._status(next ? "팜 리젝션 켜짐 — 펜이 활동하는 동안 손바닥 터치는 무시됩니다." : "팜 리젝션 꺼짐 — 손가락 터치를 항상 받습니다.");
+    this._emitState();
+    return next;
+  }
+
+  cyclePenSideButton(direction = 1) {
+    this.penTracker.cycleSideButtonAction(direction);
+    this._status(`S펜 사이드 버튼 동작: ${this.penTracker.sideButtonLabel()}`);
+    this._emitState();
+    return this.penTracker.sideButtonAction;
+  }
+
   // ===================== 모델 편집 심화 (0.24.0) — 재질·색·파츠·컷 =====================
 
   /** 선택한 개체가 3D 모델일 때만 — 편집 대상 */
@@ -1389,9 +1571,9 @@ export class XRSessionController {
       if (state.drawing) {
         if (!this._isStrokeActive) {
           this._isStrokeActive = true;
-          this.strokeManager.beginStroke(new THREE.Vector3(tip[0], tip[1], tip[2]), this._brushOverride());
+          this._beginStroke(new THREE.Vector3(tip[0], tip[1], tip[2]));
         } else {
-          this.strokeManager.appendPoint(new THREE.Vector3(tip[0], tip[1], tip[2]));
+          this._appendStroke(new THREE.Vector3(tip[0], tip[1], tip[2]));
         }
       } else if (this._isStrokeActive) {
         this._finishCurrentStrokeAndUnlock();
@@ -1483,7 +1665,15 @@ export class XRSessionController {
     // 이 손짓은 꾹 누르기로 소비한다 — 손을 떼도 탭으로 처리되지 않게
     this._pointerStartNdc = null;
     this.pointerManager.reset();
+    return this._recognizeAtNdc(ndc, { source: "longPress" });
+  }
 
+  /**
+   * 화면 좌표(NDC) 아래 대상 인식 — 꾹 누르기와 S펜 사이드 버튼이 함께 쓴다. 순서: 개체 → 구역 → 그린 선.
+   * 반환: { kind, id } | null
+   */
+  _recognizeAtNdc(ndc, { source = "longPress" } = {}) {
+    if (!ndc) return null;
     const camera = this.sceneManager.camera;
     if (!camera) return null;
     const hit = this.sceneManager.pick(ndc.ndcX, ndc.ndcY, camera);
@@ -1531,7 +1721,9 @@ export class XRSessionController {
       }
     }
 
-    this._status("꾹 누른 자리에 인식할 개체가 없습니다 — 개체·구역·선 위를 450ms 눌러 보세요.");
+    if (source === "longPress") {
+      this._status("꾹 누른 자리에 인식할 개체가 없습니다 — 개체·구역·선 위를 450ms 눌러 보세요.");
+    }
     return null;
   }
 
@@ -1857,7 +2049,38 @@ export class XRSessionController {
       ? this.brush.widthMeters
       : defaultWidth;
     if (Number.isFinite(width) && width > 0) override.width = width;
+    // 0.25.0 — S펜(또는 펜 시뮬레이션)으로 그리는 획은 필압 프로필·기울기를 함께 저장한다
+    const pointer = this._latestPointer;
+    if (pointer && pointer.penLike) {
+      override.pen = true;
+      override.tiltX = Number.isFinite(Number(pointer.tiltX)) ? Number(pointer.tiltX) : 0;
+      override.tiltY = Number.isFinite(Number(pointer.tiltY)) ? Number(pointer.tiltY) : 0;
+    }
     return override;
+  }
+
+  /** 현재 포인터가 펜(또는 펜 시뮬레이션)인지 */
+  _penActive(pointer = null) {
+    const p = pointer || this._latestPointer;
+    return Boolean(p && p.penLike);
+  }
+
+  /** 현재 펜 필압(0~1) — 펜이 아니면 null */
+  _penStrength(pointer = null) {
+    const p = pointer || this._latestPointer;
+    if (!p || !p.penLike) return null;
+    const value = typeof p.strength === "number" ? p.strength : typeof p.pressure === "number" ? p.pressure : 0.5;
+    return Math.max(0, Math.min(1, value));
+  }
+
+  /** 획 시작 단일 진입점 — 펜 필압을 함께 넘긴다 */
+  _beginStroke(point, defaultWidth = null) {
+    return this.strokeManager.beginStroke(point, this._brushOverride(defaultWidth), this._penStrength());
+  }
+
+  /** 획 점 추가 단일 진입점 — 펜 필압을 함께 넘긴다 */
+  _appendStroke(point) {
+    return this.strokeManager.appendPoint(point, this._penStrength());
   }
 
   setBrushColor(hex) {
@@ -2060,10 +2283,7 @@ export class XRSessionController {
     this._isStrokeActive = true;
     this._slateMissed = false;
     this._lastSlatePoint = [...pointArr];
-    this.strokeManager.beginStroke(
-      new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]),
-      this._brushOverride()
-    );
+    this._beginStroke(new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]));
     return true;
   }
 
@@ -2077,10 +2297,7 @@ export class XRSessionController {
 
     if (this._slateMissed && shouldSplitSlateStroke(this._lastSlatePoint, pointArr)) {
       this.strokeManager.endStroke();
-      this.strokeManager.beginStroke(
-      new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]),
-      this._brushOverride()
-    );
+      this._beginStroke(new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]));
       this._lastSlatePoint = [...pointArr];
       this._slateMissed = false;
       return true;
@@ -2088,9 +2305,7 @@ export class XRSessionController {
 
     this._slateMissed = false;
     this._lastSlatePoint = [...pointArr];
-    return this.strokeManager.appendPoint(
-      new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2])
-    );
+    return this._appendStroke(new THREE.Vector3(pointArr[0], pointArr[1], pointArr[2]));
   }
 
   /** 포인터 화면 좌표 → 판 교점. 판이 없거나 경계를 벗어나면 inside:false */
@@ -5402,6 +5617,11 @@ export class XRSessionController {
     this._pointerNdc = { ndcX: pointer.ndcX ?? 0, ndcY: pointer.ndcY ?? 0 };
     this._pointerStartNdc = { ...this._pointerNdc };
     this._pointerDownAt = Date.now();
+    // 0.25.0 — 펜 접촉: 팜 리젝션이 손바닥 터치를 억제하도록 표시
+    if (pointer && pointer.penLike) {
+      this.penTracker.down = true;
+      this.penTracker.lastPenAt = Date.now();
+    }
 
     // 장면 놓기 대기 중에는 그리기·선택을 시작하지 않고, 손을 뗐을 때 탭이면 그 자리에 놓는다
     if (this._placingScene) return;
@@ -5446,7 +5666,7 @@ export class XRSessionController {
       const tip = this.getBrushTipWorldPoint(pointer);
       if (tip) {
         this.sceneManager.setBrushTipPosition(tip);
-        this.strokeManager.beginStroke(tip, this._brushOverride(this.phoneBrushStrokeWidth));
+        this._beginStroke(tip, this.phoneBrushStrokeWidth);
         this._emitState();
       }
       return;
@@ -5476,7 +5696,7 @@ export class XRSessionController {
         this.hitTestManager.lockSurfacePlane(hit.position, hit.normal);
         this._waitingForSurfaceLock = false;
         this._isStrokeActive = true;
-        this.strokeManager.beginStroke(hit.position, this._brushOverride());
+        this._beginStroke(hit.position);
         this.sceneManager.setReticleFromPosition(hit.position, false);
         this._emitState();
       }
@@ -5516,7 +5736,7 @@ export class XRSessionController {
     if (airPoint) {
       this._waitingForSurfaceLock = false;
       this._isStrokeActive = true;
-      this.strokeManager.beginStroke(airPoint, this._brushOverride());
+      this._beginStroke(airPoint);
       this.sceneManager.setReticleFromPosition(airPoint, true);
       this._emitState();
     }
@@ -5590,7 +5810,7 @@ export class XRSessionController {
       if (this.mode === "preview" && this._isStrokeActive) {
         const lockedPoint = this.getBrushTipWorldPoint(pointer);
         if (lockedPoint) {
-          this.strokeManager.appendPoint(lockedPoint);
+          this._appendStroke(lockedPoint);
           this.sceneManager.setReticleFromPosition(lockedPoint, false);
         }
       }
@@ -5618,13 +5838,18 @@ export class XRSessionController {
     if (this.drawMode === DRAW_MODES.AIR && this._isStrokeActive) {
       const airPoint = this.getBrushTipWorldPoint(pointer);
       if (airPoint) {
-        this.strokeManager.appendPoint(airPoint);
+        this._appendStroke(airPoint);
         this.sceneManager.setReticleFromPosition(airPoint, true);
       }
     }
   }
 
   _handleDrawEnd() {
+    // 0.25.0 — 펜 접촉 종료
+    if (this.penTracker.down) {
+      this.penTracker.endContact();
+      this._emitStateOnly();
+    }
     // 기즈모 드래그 종료 — 이력을 남기고 핸들을 되돌린다
     if (this._gizmoDrag) {
       this._endGizmoDrag();
@@ -5702,7 +5927,7 @@ export class XRSessionController {
     this._waitingForSurfaceLock = false;
     this._isStrokeActive = true;
     this._snapStroke = { zoneId: hit.zoneId, face: hit.face, point: [...hit.point] };
-    this.strokeManager.beginStroke(new THREE.Vector3(hit.point[0], hit.point[1], hit.point[2]), this._brushOverride());
+    this._beginStroke(new THREE.Vector3(hit.point[0], hit.point[1], hit.point[2]));
     this._syncSnapFace(hit);
     return true;
   }
@@ -5718,7 +5943,7 @@ export class XRSessionController {
     }
     this._snapStroke = { zoneId: hit.zoneId, face: hit.face, point: [...hit.point] };
     this._syncSnapFace(hit);
-    return this.strokeManager.appendPoint(new THREE.Vector3(hit.point[0], hit.point[1], hit.point[2]));
+    return this._appendStroke(new THREE.Vector3(hit.point[0], hit.point[1], hit.point[2]));
   }
 
   /** 프레임마다: 스냅 면 하이라이트 갱신 + (AR에서 폰을 움직일 때) 점 이어 붙이기 */
@@ -5760,10 +5985,10 @@ export class XRSessionController {
 
     if (this._isStrokeActive) {
       if (!this.strokeManager.activeStroke) {
-        this.strokeManager.beginStroke(tip, this._brushOverride(this.phoneBrushStrokeWidth));
+        this._beginStroke(tip, this.phoneBrushStrokeWidth);
         this._emitState();
       } else {
-        const appended = this.strokeManager.appendPoint(tip);
+        const appended = this._appendStroke(tip);
         if (appended) {
           this._emitState();
         }
@@ -5790,6 +6015,7 @@ export class XRSessionController {
     this._updateFps(dt);
     this._updateObjectFrame(dt);
     this._updateLongPressFrame(Date.now());
+    this._syncPenHoverRing();
 
     if (this.editMode === EDIT_MODES.PAINT && this.drawMode === DRAW_MODES.PILOT) {
       this._updatePilotFrame(dt);
@@ -5862,13 +6088,13 @@ export class XRSessionController {
         this.hitTestManager.lockSurfacePlane(touchSurfaceHit.position, touchSurfaceHit.normal);
         this._waitingForSurfaceLock = false;
         this._isStrokeActive = true;
-        this.strokeManager.beginStroke(touchSurfaceHit.position, this._brushOverride());
+        this._beginStroke(touchSurfaceHit.position);
         this.sceneManager.setReticleFromPosition(touchSurfaceHit.position, false);
         this._emitState();
       } else if (this._isStrokeActive && this._latestPointer) {
         const lockedPoint = this.getBrushTipWorldPoint(this._latestPointer);
         if (lockedPoint) {
-          this.strokeManager.appendPoint(lockedPoint);
+          this._appendStroke(lockedPoint);
           this.sceneManager.setReticleFromPosition(lockedPoint, false);
         }
       } else if (reticleHit) {
@@ -5889,7 +6115,7 @@ export class XRSessionController {
       if (this._isStrokeActive && this._latestPointer) {
         const airPoint = this.getBrushTipWorldPoint(this._latestPointer);
         if (airPoint) {
-          this.strokeManager.appendPoint(airPoint);
+          this._appendStroke(airPoint);
           this.sceneManager.setReticleFromPosition(airPoint, true);
         }
       } else {
@@ -5920,6 +6146,7 @@ export class XRSessionController {
     const dt = this._frameDelta(time);
     this._updateFps(dt);
     this._updateLongPressFrame(Date.now());
+    this._syncPenHoverRing();
     if (this.walkState) {
       this._updateWalkFrame(dt);
       this._updateObjectFrame(dt);
@@ -5994,6 +6221,10 @@ export class XRSessionController {
     this._longPressActive = false;
     this.longPress.reset();
     this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+    this.penTracker.endContact();
+    this.penTracker.endHover();
+    this._penHover = null;
+    this.sceneManager.setPenHover({ visible: false });
     this._strokeSelection = null;
     this.pilotState = null;
     this.sceneManager.setPilotFlightGrid(false);

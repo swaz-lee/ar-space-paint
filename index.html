@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.24.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.25.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -988,11 +988,12 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.24.0 · schema 7</span>
+            <span id="version-label" class="badge">v0.25.0 · schema 7</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
           <div id="anchor-status" class="hud-note">기준점 · 꺼짐</div>
+          <div id="pen-badge" class="pen-badge">S펜·스타일러스 대기 · 펜을 대면 자동 인식</div>
           <div id="error-badge" class="hud-note error-badge" hidden>오류 · </div>
 
           <div class="hud-center-wrap">
@@ -1291,6 +1292,14 @@
               <button id="btn-clear" class="chip-btn danger-chip" type="button" disabled>전체 지우기</button>
             </div>
             <div class="hud-note">선을 모두 지우려면 버튼을 3초 안에 두 번 누르세요.</div>
+            <!-- 0.25.0 — S펜·스타일러스 인식 설정 -->
+            <div class="drawer-section-title">S펜·스타일러스 (갤럭시 S펜)</div>
+            <div class="chip-group" role="group" aria-label="S펜 설정">
+              <button id="btn-pen-sim" class="chip-btn" type="button">펜 시뮬 켜기</button>
+              <button id="btn-pen-palm" class="chip-btn active" type="button">팜 리젝션 켜짐</button>
+              <button id="btn-pen-barrel" class="chip-btn" type="button">사이드 버튼: 객체 선택·지우개</button>
+            </div>
+            <div id="pen-summary" class="hud-note">S펜 대기 · 필압 0% · 기울기 0° · 사이드 버튼 객체 선택·지우개 · 팜 리젝션 켜짐</div>
           </div>
 
           <div id="group-scene" class="tab-panel" hidden>
@@ -1680,6 +1689,15 @@
         },
         onClipFlip: () => {
           if (controller) controller.flipSelectedClip();
+        },
+        onPenSimulation: () => {
+          if (controller) controller.togglePenSimulation();
+        },
+        onPenPalm: () => {
+          if (controller) controller.togglePenPalmRejection();
+        },
+        onPenBarrelCycle: () => {
+          if (controller) controller.cyclePenSideButton();
         },
         onPilotSteer: (x, y) => {
           if (controller) controller.setPilotSteer(x, y);

@@ -1,7 +1,46 @@
 // [MODULE] src/render/stroke.js — EMA 스무딩(순수 함수 포함), THREE.Line + THREE.Points 굵기 보완 및 전체 지우기 관리
+//  0.25.0 — S펜 필압 프로필(brush.pressureProfile)이 있는 획은 점마다 크기가 다른 셰이더 점으로 그려
+//  누르는 세기에 따라 선 굵기·네온 광채가 실시간으로 변한다.
 
 import * as THREE from "three";
-import { SCHEMA_VERSION, DRAW_CONFIG, STROKE_DEFAULTS, BRUSH_CONFIG } from "../config.js";
+import { SCHEMA_VERSION, DRAW_CONFIG, STROKE_DEFAULTS, BRUSH_CONFIG, PEN_CONFIG } from "../config.js";
+import { pressureWidthScale } from "../core/pen.js";
+
+const clamp01 = (value) => Math.max(0, Math.min(1, Number.isFinite(Number(value)) ? Number(value) : 0.5));
+
+/** 필압 점 셰이더 재질 — aSize(미터) 를 원근 크기로 바꾸고 둥근 점을 그린다 */
+function createPressurePointsMaterial({ color, opacity, halo = false }) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(color) },
+      uOpacity: { value: opacity },
+      uScale: { value: halo ? 760 : 480 },
+      uHalo: { value: halo ? 1 : 0 },
+    },
+    vertexShader: `
+      attribute float aSize;
+      uniform float uScale;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = max(1.0, aSize * uScale / max(0.05, -mv.z));
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      uniform float uHalo;
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5));
+        if (d > 0.5) discard;
+        float edge = mix(0.28, 0.0, step(0.5, uHalo));
+        float a = smoothstep(0.5, edge, d);
+        gl_FragColor = vec4(uColor, uOpacity * a);
+      }`,
+    transparent: true,
+    depthWrite: false,
+    blending: halo ? THREE.AdditiveBlending : THREE.NormalBlending,
+  });
+}
 
 // 점(Points)이 사각형으로 보이지 않도록 둥근 스프라이트 텍스처를 한 번만 만들어 공유한다.
 // 브라우저에 canvas가 없는 헤드리스 환경에서는 false를 돌려주고 스프라이트 없이 진행한다.
@@ -81,6 +120,7 @@ export class StrokeManager {
   _createStrokeScene(brush) {
     const strokeGroup = new THREE.Group();
     strokeGroup.frustumCulled = false;
+        const usesPressure = brush.pen === true || Array.isArray(brush.pressureProfile);
 
     const geometry = new THREE.BufferGeometry();
 
@@ -97,25 +137,39 @@ export class StrokeManager {
     // 기존 보완 유지: 같은 geometry를 PointsMaterial로 겹쳐 그려 폰에서 선 굵기 체감 강화
     // 0.4.0: 둥근 스프라이트를 씌워 폰 붓(0.45m 근거리)에서도 점이 사각형으로 보이지 않게 함
     const sprite = getRoundSpriteTexture();
-    const pointsMaterial = new THREE.PointsMaterial({
-      color: new THREE.Color(brush.color),
-      size: Math.max(0.014, brush.width * 1.15),
-      transparent: true,
-      opacity: brush.opacity,
-      sizeAttenuation: true,
-      map: sprite || null,
-      alphaTest: sprite ? 0.03 : 0,
-      depthWrite: false,
-    });
-    const points = new THREE.Points(geometry, pointsMaterial);
-    points.frustumCulled = false;
-    strokeGroup.add(points);
+    let points = null;
+    let pointsMaterial = null;
+    let pressurePointsMaterial = null;
+    let pressurePoints = null;
+    if (usesPressure) {
+      // 0.25.0 — S펜 필압: 점마다 크기가 다른 셰이더 점이 선 굵기를 만든다
+      pressurePointsMaterial = createPressurePointsMaterial({ color: brush.color, opacity: brush.opacity });
+      pressurePoints = new THREE.Points(geometry, pressurePointsMaterial);
+      pressurePoints.frustumCulled = false;
+      strokeGroup.add(pressurePoints);
+    } else {
+      pointsMaterial = new THREE.PointsMaterial({
+        color: new THREE.Color(brush.color),
+        size: Math.max(0.014, brush.width * 1.15),
+        transparent: true,
+        opacity: brush.opacity,
+        sizeAttenuation: true,
+        map: sprite || null,
+        alphaTest: sprite ? 0.03 : 0,
+        depthWrite: false,
+      });
+      const pointsMesh = new THREE.Points(geometry, pointsMaterial);
+      pointsMesh.frustumCulled = false;
+      strokeGroup.add(pointsMesh);
+      points = pointsMesh;
+    }
 
     // 네온(발광) 획 (0.20.0) — 같은 궤적에 넓고 흐린 가산 혼합 층을 겹쳐 빛나는 선을 만든다
     let haloLine = null;
     let haloLineMaterial = null;
     let haloPoints = null;
     let haloPointsMaterial = null;
+    let pressureHaloMaterial = null;
     if (brush.style === "neon") {
       const neon = BRUSH_CONFIG.neon;
       haloLineMaterial = new THREE.LineBasicMaterial({
@@ -128,29 +182,55 @@ export class StrokeManager {
       haloLine = new THREE.Line(geometry, haloLineMaterial);
       haloLine.frustumCulled = false;
       strokeGroup.add(haloLine);
-      haloPointsMaterial = new THREE.PointsMaterial({
-        color: new THREE.Color(brush.color),
-        size: Math.max(0.03, brush.width * neon.haloPointsScale),
-        transparent: true,
-        opacity: neon.haloOpacity,
-        sizeAttenuation: true,
-        map: sprite || null,
-        alphaTest: sprite ? 0.03 : 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      haloPoints = new THREE.Points(geometry, haloPointsMaterial);
-      haloPoints.frustumCulled = false;
-      strokeGroup.add(haloPoints);
+      if (usesPressure) {
+        // S펜 네온: 누르는 세기에 따라 광채 크기와 밝기가 변한다
+        pressureHaloMaterial = createPressurePointsMaterial({ color: brush.color, opacity: Math.min(1, neon.haloOpacity + 0.25), halo: true });
+        haloPoints = new THREE.Points(geometry, pressureHaloMaterial);
+        haloPoints.frustumCulled = false;
+        strokeGroup.add(haloPoints);
+      } else {
+        haloPointsMaterial = new THREE.PointsMaterial({
+          color: new THREE.Color(brush.color),
+          size: Math.max(0.03, brush.width * neon.haloPointsScale),
+          transparent: true,
+          opacity: neon.haloOpacity,
+          sizeAttenuation: true,
+          map: sprite || null,
+          alphaTest: sprite ? 0.03 : 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        haloPoints = new THREE.Points(geometry, haloPointsMaterial);
+        haloPoints.frustumCulled = false;
+        strokeGroup.add(haloPoints);
+      }
       // 가운데 심지는 밝게 — 빛의 코어
       lineMaterial.color = new THREE.Color(0xffffff).lerp(new THREE.Color(brush.color), 0.35);
-      pointsMaterial.color = new THREE.Color(0xffffff).lerp(new THREE.Color(brush.color), 0.35);
+      if (pointsMaterial) pointsMaterial.color = new THREE.Color(0xffffff).lerp(new THREE.Color(brush.color), 0.35);
+      if (pressurePointsMaterial && pressurePointsMaterial.uniforms && pressurePointsMaterial.uniforms.uColor) {
+        pressurePointsMaterial.uniforms.uColor.value = new THREE.Color(0xffffff).lerp(new THREE.Color(brush.color), 0.35);
+      }
     }
 
-    return { strokeGroup, geometry, line, lineMaterial, points, pointsMaterial, haloLine, haloLineMaterial, haloPoints, haloPointsMaterial };
+    return {
+      strokeGroup,
+      geometry,
+      line,
+      lineMaterial,
+      points,
+      pointsMaterial,
+      pressurePoints,
+      pressurePointsMaterial,
+      pressureHaloMaterial,
+      haloLine,
+      haloLineMaterial,
+      haloPoints,
+      haloPointsMaterial,
+      usesPressure,
+    };
   }
 
-  beginStroke(rawWorldPoint, brushOverride = null) {
+  beginStroke(rawWorldPoint, brushOverride = null, strength = null) {
     if (!rawWorldPoint) return null;
 
     if (this.activeStroke) {
@@ -167,6 +247,13 @@ export class StrokeManager {
       ...STROKE_DEFAULTS.brush,
       ...(brushOverride || {}),
     };
+    // 0.25.0 — S펜 획: 점마다 필압(0~1)을 brush.pressureProfile 에 쌓는다(저장·복원 포함)
+    const usesPressure = brush.pen === true || Array.isArray(brush.pressureProfile);
+    if (usesPressure) {
+      brush.pen = true;
+      const first = clamp01(strength !== null && strength !== undefined ? strength : 0.5);
+      brush.pressureProfile = [first];
+    }
 
     const objects = this._createStrokeScene(brush);
     this.parentGroup.add(objects.strokeGroup);
@@ -177,6 +264,7 @@ export class StrokeManager {
       brush,
       localPoints: [localPoint],
       worldPoints: [firstSmoothed.clone()],
+      pressures: usesPressure ? [clamp01(brush.pressureProfile[0])] : null,
       ...objects,
     };
 
@@ -188,7 +276,7 @@ export class StrokeManager {
     return firstSmoothed.clone();
   }
 
-  appendPoint(rawWorldPoint) {
+  appendPoint(rawWorldPoint, strength = null) {
     if (!this.activeStroke || !rawWorldPoint) return false;
 
     const smoothed = smoothPointEMA(rawWorldPoint, this._lastSmoothedPoint, this.smoothingAlpha);
@@ -199,15 +287,27 @@ export class StrokeManager {
       this._lastAcceptedPoint &&
       smoothed.distanceTo(this._lastAcceptedPoint) < STROKE_DEFAULTS.minPointDistanceMeters
     ) {
+      // 버려지는 점의 필압은 마지막 점 필압에 남겨 둔다(굵기 변화가 끊기지 않게)
+      if (this.activeStroke.pressures && strength !== null && strength !== undefined) {
+        this._pendingStrength = clamp01(strength);
+      }
       return false;
     }
 
     // 빠른 카메라 이동으로 한 프레임에 크게 건너뛰면 점을 사이에 채워 선이 점선처럼 끊기지 않게 한다
-    this._fillGapToPoint(smoothed);
+    this._fillGapToPoint(smoothed, strength);
 
     const localPoint = this.anchorManager.worldToLocal(smoothed);
     this.activeStroke.localPoints.push(localPoint);
     this.activeStroke.worldPoints.push(smoothed.clone());
+    if (this.activeStroke.pressures) {
+      const last = this.activeStroke.pressures[this.activeStroke.pressures.length - 1] ?? 0.5;
+      const value = clamp01(strength !== null && strength !== undefined ? strength : last);
+      this.activeStroke.pressures.push(value);
+      if (Array.isArray(this.activeStroke.brush.pressureProfile)) {
+        this.activeStroke.brush.pressureProfile.push(value);
+      }
+    }
     this._lastAcceptedPoint = smoothed.clone();
 
     this._syncGeometry(this.activeStroke);
@@ -218,7 +318,7 @@ export class StrokeManager {
    * 이전 점과 새 점 사이가 최소 간격보다 크게 벌어졌을 때 중간 점을 채운다.
    * (프레임 간 이동이 큰 빠른 획에서 끊긴 점선으로 보이지 않도록 하는 보간)
    */
-  _fillGapToPoint(target) {
+  _fillGapToPoint(target, strength = null) {
     const step = STROKE_DEFAULTS.minPointDistanceMeters;
     const gap = this._lastAcceptedPoint.distanceTo(target);
     if (gap <= step * 1.5) return;
@@ -228,6 +328,12 @@ export class StrokeManager {
       const between = this._lastAcceptedPoint.clone().lerp(target, i / segments);
       this.activeStroke.localPoints.push(this.anchorManager.worldToLocal(between));
       this.activeStroke.worldPoints.push(between);
+      if (this.activeStroke.pressures) {
+        const last = this.activeStroke.pressures[this.activeStroke.pressures.length - 1] ?? 0.5;
+        const value = clamp01(strength !== null && strength !== undefined ? strength : last);
+        this.activeStroke.pressures.push(value);
+        if (Array.isArray(this.activeStroke.brush.pressureProfile)) this.activeStroke.brush.pressureProfile.push(value);
+      }
     }
   }
 
@@ -310,7 +416,10 @@ export class StrokeManager {
       if (cached) return cached;
       const record = {
         id: stroke.id,
-        brush: { ...stroke.brush },
+        brush: {
+          ...stroke.brush,
+          ...(Array.isArray(stroke.brush.pressureProfile) ? { pressureProfile: [...stroke.brush.pressureProfile] } : {}),
+        },
         points: stroke.localPoints.map((pt) =>
           Array.isArray(pt) ? [pt[0], pt[1], pt[2]] : [pt.x, pt.y, pt.z]
         ),
@@ -324,7 +433,10 @@ export class StrokeManager {
   exportStrokes() {
     return this.strokes.map((s) => ({
       id: s.id,
-      brush: { ...s.brush },
+      brush: {
+        ...s.brush,
+        ...(Array.isArray(s.brush.pressureProfile) ? { pressureProfile: [...s.brush.pressureProfile] } : {}),
+      },
       points: s.localPoints.map((pt) =>
         Array.isArray(pt) ? [pt[0], pt[1], pt[2]] : [pt.x, pt.y, pt.z]
       ),
@@ -355,14 +467,23 @@ export class StrokeManager {
       if (localPoints.length < STROKE_DEFAULTS.minPointsForLine) continue;
 
       const brush = { ...STROKE_DEFAULTS.brush, ...(item.brush || {}) };
+      if (Array.isArray(brush.pressureProfile)) brush.pressureProfile = brush.pressureProfile.map(clamp01);
       const objects = this._createStrokeScene(brush);
       this.parentGroup.add(objects.strokeGroup);
       const worldPoints = localPoints.map((pt) => this.anchorManager.localToWorld(pt));
+      const pressures = objects.usesPressure
+        ? localPoints.map((_, index) => {
+            const profile = brush.pressureProfile || [];
+            if (index < profile.length) return clamp01(profile[index]);
+            return profile.length ? clamp01(profile[profile.length - 1]) : 0.5;
+          })
+        : null;
       const stroke = {
         id: item.id || `s_restored_${restored + 1}`,
         brush,
         localPoints,
         worldPoints,
+        pressures,
         ...objects,
       };
       objects.strokeGroup.userData.strokeId = stroke.id;
@@ -374,14 +495,28 @@ export class StrokeManager {
   }
 
   _syncGeometry(stroke) {
-    const positions = new Float32Array(stroke.worldPoints.length * 3);
-    for (let i = 0; i < stroke.worldPoints.length; i += 1) {
+    const count = stroke.worldPoints.length;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i += 1) {
       const p = stroke.worldPoints[i];
       positions[i * 3] = p.x;
       positions[i * 3 + 1] = p.y;
       positions[i * 3 + 2] = p.z;
     }
     stroke.geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    // 0.25.0 — 필압 점 크기(미터): 점마다 pressureWidthScale 로 굵기를 바꾼다
+    if (stroke.usesPressure) {
+      const sizes = new Float32Array(count);
+      const baseWidth = Math.max(0.004, Number(stroke.brush.width) || STROKE_DEFAULTS.brush.width);
+      const pressures = stroke.pressures || [];
+      const last = pressures.length ? pressures[pressures.length - 1] : 0.5;
+      const neonFactor = stroke.brush.style === "neon" ? 0.92 : 1.15;
+      for (let i = 0; i < count; i += 1) {
+        const value = i < pressures.length ? pressures[i] : last;
+        sizes[i] = baseWidth * neonFactor * pressureWidthScale(value, PEN_CONFIG);
+      }
+      stroke.geometry.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+    }
     stroke.geometry.computeBoundingSphere();
   }
 
@@ -397,6 +532,12 @@ export class StrokeManager {
     }
     if (stroke.pointsMaterial) {
       stroke.pointsMaterial.dispose();
+    }
+    if (stroke.pressurePointsMaterial) {
+      stroke.pressurePointsMaterial.dispose();
+    }
+    if (stroke.pressureHaloMaterial) {
+      stroke.pressureHaloMaterial.dispose();
     }
     if (stroke.haloLineMaterial) {
       stroke.haloLineMaterial.dispose();

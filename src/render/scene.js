@@ -1,7 +1,7 @@
 // [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
 
 import * as THREE from "three";
-import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG, ASSET_CONFIG, STAGE_CONFIG, GIZMO_CONFIG, MODEL_CONFIG } from "../config.js";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG, ASSET_CONFIG, STAGE_CONFIG, GIZMO_CONFIG, MODEL_CONFIG, PEN_CONFIG } from "../config.js";
 import { createLabelTexture, labelTextureKey } from "./text-texture.js";
 import { getImageTexture, imageTextureKey } from "./image-texture.js";
 import { GizmoView } from "./gizmo-view.js";
@@ -115,6 +115,67 @@ export class SceneManager {
 
     // 3D 기즈모·인식 하이라이트 (0.23.0)
     this.gizmoView = new GizmoView(this.scene);
+    // S펜 호버 미리보기 링 (0.25.0)
+    this.penHover = null;
+    this._penHoverParts = null;
+  }
+
+  /** S펜 호버 미리보기 링 — 접촉 없이 펜을 띄우면 3D 붓끝·표면 타겟에 링을 보여 준다 */
+  ensurePenHoverIndicator() {
+    if (this.penHover) return this.penHover;
+    const group = new THREE.Group();
+    group.name = "penHoverIndicator";
+    const ringGeo = new THREE.RingGeometry(0.78, 1.0, PEN_CONFIG.hoverSegments || 40);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: PEN_CONFIG.hoverColor,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.renderOrder = 30;
+    group.add(ring);
+    const dotGeo = new THREE.CircleGeometry(0.16, 20);
+    const dotMat = new THREE.MeshBasicMaterial({
+      color: PEN_CONFIG.hoverColor,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const dot = new THREE.Mesh(dotGeo, dotMat);
+    dot.renderOrder = 31;
+    group.add(dot);
+    group.visible = false;
+    this.scene.add(group);
+    this.penHover = group;
+    this._penHoverParts = { ring, ringMat, dot, dotMat };
+    return group;
+  }
+
+  /** S펜 호버 링 상태 — 위치·반지름(필압)·색(사이드 버튼)·기울기 */
+  setPenHover({ visible = false, position = null, radius = PEN_CONFIG.hoverRadiusMeters, color = null, pressure = 0.5, tiltRad = 0 } = {}) {
+    const group = this.ensurePenHoverIndicator();
+    if (!group) return;
+    if (!visible || !position) {
+      group.visible = false;
+      return;
+    }
+    group.visible = true;
+    group.position.set(position[0], position[1], position[2]);
+    const r = Math.max(0.02, Number(radius) || PEN_CONFIG.hoverRadiusMeters) * (0.8 + 0.35 * Math.max(0, Math.min(1, pressure)));
+    // 기울기 반영 — 펜을 기울인 만큼 링을 살짝 납작하게 만들어 각도를 읽을 수 있게 한다
+    const squash = 1 + Math.min(0.45, Math.abs(Math.sin(tiltRad || 0)) * 0.45);
+    group.scale.set(r * squash, r, r);
+    if (this.camera) group.quaternion.copy(this.camera.quaternion);
+    const hex = color !== null && color !== undefined ? color : PEN_CONFIG.hoverColor;
+    if (this._penHoverParts) {
+      this._penHoverParts.ringMat.color.setHex(hex);
+      this._penHoverParts.dotMat.color.setHex(hex);
+    }
   }
 
   ensureBrushTipIndicator() {
