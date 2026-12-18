@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.27.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.28.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1029,7 +1029,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.27.0 · schema 7</span>
+            <span id="version-label" class="badge">v0.28.0 · schema 7</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -1349,6 +1349,18 @@
             </div>
             <div id="fav-picker" class="fav-picker"></div>
             <div id="fav-summary" class="hud-note">도크 고정 4개 · 지우개, 네온 붓, 되돌리기, 큐브</div>
+            <!-- 0.28.0 — AR 공간 실측(방 크기) -->
+            <div class="drawer-section-title">공간 실측 — 파일럿 경계·무대를 실제 방 크기에</div>
+            <div class="chip-group" role="group" aria-label="방 크기 실측">
+              <button id="btn-room-cycle" class="chip-btn" type="button">방 크기: 기본 12×12m</button>
+              <button id="btn-room-xr" class="chip-btn" type="button">평면 감지로 측정</button>
+            </div>
+            <div class="room-inputs">
+              <label>가로 <input id="room-width-input" type="number" step="0.5" min="2" max="20" inputmode="decimal" />m</label>
+              <label>세로 <input id="room-depth-input" type="number" step="0.5" min="2" max="20" inputmode="decimal" />m</label>
+              <button id="btn-room-apply" class="chip-btn" type="button">적용</button>
+            </div>
+            <div id="room-summary" class="hud-note">작업 공간 12.0×12.0m · 프리셋 · 주행 경계 ±5.8×±5.8m</div>
           </div>
 
           <div id="group-scene" class="tab-panel" hidden>
@@ -1761,6 +1773,15 @@
         },
         onFavoriteAction: (id) => {
           if (controller) controller.runFavoriteAction(id);
+        },
+        onRoomCycle: () => {
+          if (controller) controller.cycleRoomPreset();
+        },
+        onRoomXr: () => {
+          if (controller) controller.measureRoomFromXrPlanes();
+        },
+        onRoomApply: (width, depth) => {
+          if (controller) controller.setRoomSize({ width, depth });
         },
         onPilotSteer: (x, y) => {
           if (controller) controller.setPilotSteer(x, y);

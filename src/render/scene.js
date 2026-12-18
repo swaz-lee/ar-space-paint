@@ -404,11 +404,25 @@ export class SceneManager {
     this.scene.fog = null;
   }
 
-  /** 파일럿 주행용 넓은 바닥 격자·경계 링 (0.23.0) — 미리보기에서 이동이 눈에 보이게 */
-  setPilotFlightGrid(visible, { radius = 6, size = 30, divisions = 120, home = null } = {}) {
+  /** 파일럿 주행용 넓은 바닥 격자·경계 (0.23.0 / 0.28.0 — 방 크기 실측에 맞춰 사각형 경계·격자 크기 변경) */
+  setPilotFlightGrid(visible, { radius = 6, size = 30, divisions = 120, home = null, bounds = null } = {}) {
     if (visible) {
-      if (!this.flightGrid) {
-        const floorY = HIT_TEST_CONFIG.fallbackFloorHeightMeters + 0.001;
+      const floorY = HIT_TEST_CONFIG.fallbackFloorHeightMeters + 0.001;
+      const rect = bounds && bounds.shape === "rect" ? bounds : null;
+      const key = `${size}:${divisions}:${radius}:${rect ? `${rect.halfWidth}x${rect.halfDepth}@${rect.center[0]},${rect.center[1]}` : "circle"}`;
+      if (!this.flightGrid || this._flightGridKey !== key) {
+        for (const old of [this.flightGrid, this.pilotHomeRing, this.flightRing, this.pilotBoundaryRect]) {
+          if (!old) continue;
+          this.scene.remove(old);
+          if (old.geometry && typeof old.geometry.dispose === "function") old.geometry.dispose();
+          if (old.material && typeof old.material.dispose === "function") {
+            if (Array.isArray(old.material)) old.material.forEach((m) => m.dispose && m.dispose());
+            else old.material.dispose();
+          }
+        }
+        this.flightRing = null;
+        this.pilotBoundaryRect = null;
+
         const grid = new THREE.GridHelper(size, divisions, 0x4a6080, 0x2a3a50);
         grid.name = "pilotFlightGrid";
         grid.position.y = floorY;
@@ -418,28 +432,54 @@ export class SceneManager {
         // 출발 지점(리셋 자리) 표시 — 넓은 격자에서 방향을 잃지 않게
         const homeGeo = new THREE.RingGeometry(0.26, 0.32, 48);
         homeGeo.rotateX(-Math.PI / 2);
-        const home = new THREE.Mesh(
+        const homeRing = new THREE.Mesh(
           homeGeo,
           new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false })
         );
-        home.name = "pilotHomeRing";
-        home.position.set(0, floorY + 0.006, 0);
-        this.scene.add(home);
-        this.pilotHomeRing = home;
+        homeRing.name = "pilotHomeRing";
+        homeRing.position.set(0, floorY + 0.006, 0);
+        this.scene.add(homeRing);
+        this.pilotHomeRing = homeRing;
 
-        const ringGeo = new THREE.RingGeometry(Math.max(0.5, radius - 0.02), Math.max(0.52, radius), 96);
-        ringGeo.rotateX(-Math.PI / 2);
-        const ring = new THREE.Mesh(
-          ringGeo,
-          new THREE.MeshBasicMaterial({ color: 0x5ce1e6, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
-        );
-        ring.name = "pilotBoundaryRing";
-        ring.position.y = floorY + 0.004;
-        this.scene.add(ring);
-        this.flightRing = ring;
+        if (rect) {
+          // 0.28.0 — 실제 방 크기의 사각형 주행 경계
+          const cx = rect.center[0];
+          const cz = rect.center[1];
+          const hw = rect.halfWidth;
+          const hd = rect.halfDepth;
+          const points = [
+            new THREE.Vector3(cx - hw, floorY + 0.004, cz - hd),
+            new THREE.Vector3(cx + hw, floorY + 0.004, cz - hd),
+            new THREE.Vector3(cx + hw, floorY + 0.004, cz + hd),
+            new THREE.Vector3(cx - hw, floorY + 0.004, cz + hd),
+            new THREE.Vector3(cx - hw, floorY + 0.004, cz - hd),
+          ];
+          const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
+          const line = new THREE.Line(
+            lineGeo,
+            new THREE.LineBasicMaterial({ color: 0x5ce1e6, transparent: true, opacity: 0.75 })
+          );
+          line.name = "pilotBoundaryRect";
+          this.scene.add(line);
+          this.pilotBoundaryRect = line;
+        } else {
+          const ringGeo = new THREE.RingGeometry(Math.max(0.5, radius - 0.02), Math.max(0.52, radius), 96);
+          ringGeo.rotateX(-Math.PI / 2);
+          const ring = new THREE.Mesh(
+            ringGeo,
+            new THREE.MeshBasicMaterial({ color: 0x5ce1e6, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+          );
+          ring.name = "pilotBoundaryRing";
+          ring.position.y = floorY + 0.004;
+          this.scene.add(ring);
+          this.flightRing = ring;
+        }
+        this._flightGridKey = key;
+        this._flightGridParams = { size, divisions, radius, bounds: rect ? { ...rect } : null };
       }
       this.flightGrid.visible = true;
-      this.flightRing.visible = true;
+      if (this.flightRing) this.flightRing.visible = true;
+      if (this.pilotBoundaryRect) this.pilotBoundaryRect.visible = true;
       if (this.pilotHomeRing) {
         this.pilotHomeRing.visible = true;
         if (Array.isArray(home) && home.length === 3) {
@@ -450,6 +490,7 @@ export class SceneManager {
     }
     if (this.flightGrid) this.flightGrid.visible = false;
     if (this.flightRing) this.flightRing.visible = false;
+    if (this.pilotBoundaryRect) this.pilotBoundaryRect.visible = false;
     if (this.pilotHomeRing) this.pilotHomeRing.visible = false;
   }
 

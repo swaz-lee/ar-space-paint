@@ -41,6 +41,7 @@ import {
   PEN_CONFIG,
   DOCK_FAVORITE_CONFIG,
   MODEL_OPTIMIZE_CONFIG,
+  ROOM_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -69,6 +70,23 @@ import {
   dropToFloor,
   resetPose,
 } from "./gizmo.js";
+import {
+  attachPilotBounds,
+  pilotBoundaryRadius,
+} from "./pilot.js";
+import {
+  normalizeRoom,
+  roomFromPreset,
+  cycleRoomPreset as nextRoomPreset,
+  setRoomSize as applyRoomSizeValue,
+  pilotBoundsFromRoom,
+  previewStageExtent,
+  describeRoom,
+  estimateRoomFromPolygons,
+  roomFromEstimate,
+  findRoomPreset,
+  resetRoom as resetRoomValue,
+} from "./room.js";
 import {
   createPilotState,
   stepPilot,
@@ -321,6 +339,9 @@ export class XRSessionController {
     this._penEmitAt = 0;
     // 도크 즐겨찾기 (0.26.0) — 자주 쓰는 도구 고정·순서, localStorage 에 따로 저장
     this.favorites = loadFavorites(this.storage);
+    // 공간 실측 (0.28.0) — 방 크기(파일럿 경계·무대). 장면 settings.room 에 저장
+    this.room = normalizeRoom(null);
+    this._lastXrRoomAt = 0;
     // 다중 제작자 질서·현실 공간 레이어 (0.21.0)
     this.places = [];
     this.activePlaceId = null;
@@ -527,6 +548,7 @@ export class XRSessionController {
       pilotMode: this.drawMode === DRAW_MODES.PILOT,
       pen: this.penTracker.snapshot(),
       favorites: this._favoritesInfo(),
+      room: this._roomInfo(),
       creator: { name: this.creatorName },
       places: {
         count: this.places.length,
@@ -1554,6 +1576,158 @@ export class XRSessionController {
     return null;
   }
 
+  // ===================== AR 공간 실측 — 방 크기·주행 경계·무대 (0.28.0) =====================
+
+  _roomInfo() {
+    const room = normalizeRoom(this.room);
+    const preset = findRoomPreset(room.preset);
+    const bounds = pilotBoundsFromRoom(room, this.pilotState ? this.pilotState.home : [0, 0, 0]);
+    return {
+      ...room,
+      presetLabel: preset ? preset.label : room.preset,
+      sourceLabel: ROOM_CONFIG.sourceLabels[room.source] || "수동",
+      summary: describeRoom(room, bounds),
+      bounds,
+      presets: ROOM_CONFIG.presets.map((item) => ({ id: item.id, label: item.label })),
+    };
+  }
+
+  /** 워크스루 걷기 한계 — 방의 짧은 변 절반 */
+  _walkBounds() {
+    const room = normalizeRoom(this.room);
+    return Math.max(1, Math.min(room.width, room.depth) / 2 - 0.2);
+  }
+
+  /** 방 설정이 바뀌면 주행 리그 경계·미리보기 격자를 바로 다시 맞춘다 */
+  _applyRoomChange(message = null) {
+    this.room = normalizeRoom(this.room);
+    if (this.pilotState) {
+      const bounds = pilotBoundsFromRoom(this.room, this.pilotState.home);
+      attachPilotBounds(this.pilotState, bounds);
+      if (this.mode === "preview") {
+        const gridSize = previewStageExtent(this.room);
+        this.sceneManager.setPilotFlightGrid(true, {
+          radius: bounds.radiusMeters,
+          size: gridSize,
+          divisions: Math.max(20, Math.round(gridSize)),
+          home: this.pilotState.home,
+          bounds,
+        });
+      }
+    }
+    this._touchScene();
+    if (message) this._status(message);
+    this._emitState();
+    return this._roomInfo();
+  }
+
+  _roomSummaryLine() {
+    return describeRoom(this.room, pilotBoundsFromRoom(this.room, this.pilotState ? this.pilotState.home : [0, 0, 0]));
+  }
+
+  /** 프리셋 순환 — 기본 12×12 → 작은방 3×3 → 원룸 5×4 → 거실 6×5 → 회의실 8×6 → 강당 12×9 → 직접 입력 */
+  cycleRoomPreset(direction = 1) {
+    this.room = nextRoomPreset(this.room, direction);
+    const preset = findRoomPreset(this.room.preset);
+    return this._applyRoomChange(
+      `방 크기: ${preset ? preset.label : this.room.preset} — ${this.room.width.toFixed(1)}×${this.room.depth.toFixed(1)}m. 파일럿 경계·무대가 이 크기에 맞춰집니다.`
+    );
+  }
+
+  setRoomPreset(presetId) {
+    if (!findRoomPreset(presetId)) return null;
+    this.room = roomFromPreset(presetId, this.room);
+    const preset = findRoomPreset(this.room.preset);
+    return this._applyRoomChange(`방 크기를 “${preset ? preset.label : presetId}”(으)로 맞췄습니다 — ${this._roomSummaryLine()}.`);
+  }
+
+  /** 직접 입력 — 가로·세로(m) */
+  setRoomSize({ width = null, depth = null } = {}) {
+    this.room = applyRoomSizeValue(this.room, { width, depth });
+    return this._applyRoomChange(`방 크기를 직접 입력했습니다 — ${this.room.width.toFixed(1)}×${this.room.depth.toFixed(1)}m · ${this._roomSummaryLine()}`);
+  }
+
+  resetRoomSize() {
+    this.room = resetRoomValue();
+    return this._applyRoomChange("방 크기를 기본값(12×12m)으로 되돌렸습니다.");
+  }
+
+  /** 평면 추정 결과 적용 */
+  applyRoomEstimate(estimate) {
+    if (!estimate || !estimate.ok) {
+      this._status(`평면으로 방 크기를 재지 못했습니다 — ${estimate?.message || "평면이 보이지 않습니다"}. 수동으로 가로·세로를 입력해 주세요.`);
+      return null;
+    }
+    this.room = roomFromEstimate(this.room, estimate);
+    return this._applyRoomChange(
+      `WebXR 평면 ${estimate.planeCount}개에서 방 크기를 측정했습니다 — ${this.room.width.toFixed(1)}×${this.room.depth.toFixed(1)}m.`
+    );
+  }
+
+  /** [평면 감지로 측정] 버튼 — AR 세션의 감지 평면으로 방 크기를 잽니다 */
+  measureRoomFromXrPlanes() {
+    if (this.mode !== "ar") {
+      this._status("평면 감지는 AR 세션에서만 됩니다 — [AR 시작] 뒤 방을 비추며 다시 눌러 주세요. 미리보기에서는 수동 입력·프리셋을 쓰면 됩니다.");
+      return null;
+    }
+    const polygons = this._collectXrPlanePolygons(this._lastARFrame);
+    if (polygons.length === 0) {
+      this._status("아직 감지된 평면이 없습니다 — 바닥을 비추며 잠시 기다렸다가 다시 눌러 주세요. 기기가 평면 감지(plane-detection)를 지원하지 않으면 수동 입력·프리셋을 쓰세요.");
+      return null;
+    }
+    const estimate = estimateRoomFromPolygons(polygons);
+    return this.applyRoomEstimate(estimate);
+  }
+
+  /** 지금 WebXR 프레임의 평면 폴리곤(월드 좌표) — plane-detection 미지원이면 빈 배열 */
+  _collectXrPlanePolygons(frame = null) {
+    const targetFrame = frame || this._lastARFrame;
+    if (!targetFrame || !targetFrame.detectedPlanes) return [];
+    const polygons = [];
+    try {
+      const refSpace = this.refSpace;
+      for (const plane of targetFrame.detectedPlanes) {
+        if (!plane || !Array.isArray(plane.polygon) || plane.polygon.length < 3) continue;
+        let matrix = null;
+        if (plane.planeSpace && typeof targetFrame.getPose === "function" && refSpace) {
+          const pose = targetFrame.getPose(plane.planeSpace, refSpace);
+          if (pose && pose.transform && pose.transform.matrix) matrix = pose.transform.matrix;
+        }
+        const toWorld = (pt) => {
+          const x = Number(pt && (pt.x ?? pt[0])) || 0;
+          const y = Number(pt && (pt.y ?? pt[1])) || 0;
+          const z = Number(pt && (pt.z ?? pt[2])) || 0;
+          if (!matrix) return [x, y, z];
+          // 열 우선 4x4 행렬 (XRPose transform.matrix)
+          const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15] || 1;
+          return [
+            (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w,
+            (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w,
+            (matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]) / w,
+          ];
+        };
+        polygons.push(plane.polygon.map(toWorld));
+      }
+    } catch (_) {}
+    return polygons;
+  }
+
+  /** AR 프레임의 평면에서 방 크기를 자동 추정 (1초에 한 번) — 직접 입력(manual)은 덮어쓰지 않는다 */
+  _updateRoomFromXrFrame(frame = null) {
+    if (!frame || !frame.detectedPlanes) return null;
+    const now = Date.now();
+    if (now - this._lastXrRoomAt < 1000) return null;
+    this._lastXrRoomAt = now;
+    if (normalizeRoom(this.room).source === "manual") return null;
+    const polygons = this._collectXrPlanePolygons(frame);
+    if (polygons.length === 0) return null;
+    const estimate = estimateRoomFromPolygons(polygons);
+    if (!estimate.ok) return null;
+    const current = normalizeRoom(this.room);
+    if (current.source === "xr" && Math.abs(current.width - estimate.width) < 0.15 && Math.abs(current.depth - estimate.depth) < 0.15) return null;
+    return this.applyRoomEstimate(estimate);
+  }
+
   // ===================== 도크 즐겨찾기 — 툴바 사용자화 (0.26.0) =====================
 
   _favoritesInfo() {
@@ -1647,6 +1821,7 @@ export class XRSessionController {
     if (!this.pilotState || resetPosition) {
       this.pilotState = createPilotState(start, { yaw: Number(yaw) || 0 });
     }
+    attachPilotBounds(this.pilotState, pilotBoundsFromRoom(this.room, this.pilotState.home));
     this._pilotHudAccumulator = 0;
     return this.pilotState;
   }
@@ -1715,13 +1890,20 @@ export class XRSessionController {
     const state = this.pilotState;
     if (!state) return;
 
+    // 0.28.0 — 공간 실측 방 크기를 주행 경계로 (홈 기준 사각형)
+    const roomBounds = pilotBoundsFromRoom(this.room, state.home);
+    attachPilotBounds(state, roomBounds);
     stepPilot(state, dt);
 
     // 미리보기는 시점 자체가 공간을 주행한다(AR 에서는 사용자가 직접 걷기 때문에 리그만 주행)
     if (this.mode === "preview") {
+      const gridSize = previewStageExtent(this.room);
       this.sceneManager.setPilotFlightGrid(true, {
-        radius: PILOT_CONFIG.boundsRadiusMeters,
+        radius: roomBounds.radiusMeters,
+        size: gridSize,
+        divisions: Math.max(20, Math.round(gridSize)),
         home: state.home,
+        bounds: roomBounds,
       });
       const pose = pilotCameraPose(state);
       if (pose) {
@@ -1764,7 +1946,8 @@ export class XRSessionController {
     const speed = Math.abs(state.speed).toFixed(2);
     const heading = headingDegrees(state).toFixed(0);
     if (state.atBoundary) {
-      return `경계(${PILOT_CONFIG.boundsRadiusMeters}m)에 닿았습니다 — 핸들로 방향을 돌리거나 [리셋]으로 돌아오세요. ${speed}m/s · 방위 ${heading}°`;
+      const boundaryRadius = pilotBoundaryRadius(state);
+      return `경계(반경 ${boundaryRadius}m · 방 ${this.room.width.toFixed(1)}×${this.room.depth.toFixed(1)}m)에 닿았습니다 — 핸들로 방향을 돌리거나 [리셋]으로 돌아오세요. ${speed}m/s · 방위 ${heading}°`;
     }
     return state.drawing
       ? `파일럿 주행 중 — ${speed}m/s · 방위 ${heading}° · 붓끝이 선을 남깁니다. [브레이크]로 세우세요.`
@@ -3724,7 +3907,7 @@ export class XRSessionController {
     const frames = Math.ceil(total / 0.05);
     let state = this.walkState;
     for (let i = 0; i < frames; i += 1) {
-      state = { ...state, ...stepWalk(state, input, total / frames) };
+      state = { ...state, ...stepWalk(state, input, total / frames, { bounds: this._walkBounds() }) };
     }
     this.walkState = state;
     this._applyWalkCamera();
@@ -3756,7 +3939,7 @@ export class XRSessionController {
       turn: this._walkTouch.turn,
       run: input.run,
     };
-    const next = stepWalk(this.walkState, merged, dt);
+    const next = stepWalk(this.walkState, merged, dt, { bounds: this._walkBounds() });
     this.walkState = { ...this.walkState, ...next };
     this._applyWalkCamera();
     const zone = this.zoneManager.findAtPoint([next.position[0], 0, next.position[2]], 0.2);
@@ -3822,7 +4005,7 @@ export class XRSessionController {
       chains: this.chains,
       assets: this.assets,
       models: this.models,
-      settings: { gridSnap: this.gridSnap, template: this.sceneTemplate || null, theme: this.stageTheme, creatorName: this.creatorName },
+      settings: { gridSnap: this.gridSnap, template: this.sceneTemplate || null, theme: this.stageTheme, creatorName: this.creatorName, room: this.room },
       projectId: this._projectId,
       revision,
       savedAt: new Date().toISOString(),
@@ -3989,6 +4172,7 @@ export class XRSessionController {
       this.assets = Array.isArray(materialized.assets) ? materialized.assets : [];
       this.models = Array.isArray(materialized.models) ? materialized.models : [];
       this._lastModelOptimize = null;
+      this.room = normalizeRoom(materialized.settings && materialized.settings.room);
       this._strokeSelection = null;
       this.chainEngine.reset();
       this.chainEngine.pruneTo(this.chains);
@@ -6195,6 +6379,7 @@ export class XRSessionController {
     if (this.editMode !== EDIT_MODES.PAINT) {
       // 구역·개체 탭: 그리지 않고, 탭 지점용 표면(hit-test)만 계속 갱신한다
       this.sceneManager.setBrushTipVisible(false);
+      this._updateRoomFromXrFrame(frame);
       const { reticleHit, touchSurfaceHit } = this.hitTestManager.updateARFrame(frame, this.refSpace);
       if (touchSurfaceHit) {
         this._lastSurfaceHit = touchSurfaceHit;

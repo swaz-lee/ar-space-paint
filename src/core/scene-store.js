@@ -614,6 +614,8 @@ export function migrateToV5(scene) {
         template: typeof baseSettings.template === "string" ? baseSettings.template : null,
         theme: STAGE_CONFIG.themes.some((t) => t.id === baseSettings.theme) ? baseSettings.theme : STAGE_CONFIG.defaultTheme,
         creatorName: typeof baseSettings.creatorName === "string" && baseSettings.creatorName.trim() ? baseSettings.creatorName.trim().slice(0, PLACE_CONFIG.creatorNameMaxLength) : null,
+        // 0.28.0 — 방 크기 실측은 migrateToV5 를 거쳐도 잃지 않는다
+        room: normalizeRoom(baseSettings.room),
       },
     },
   };

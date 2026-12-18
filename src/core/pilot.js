@@ -33,6 +33,38 @@ export function createPilotState(start = [0, 0, 0], { yaw = 0 } = {}) {
   };
 }
 
+/**
+ * 0.28.0 — 공간 실측 경계를 리그에 붙인다.
+ * bounds: { shape:"rect", halfWidth, halfDepth, center:[x,z], radiusMeters } | null
+ *  (null 이면 기존 원형 경계 boundsRadiusMeters)
+ */
+export function attachPilotBounds(state, bounds = null) {
+  if (!state) return state;
+  if (!bounds) {
+    state.bounds = null;
+    return state;
+  }
+  if (bounds.shape === "rect") {
+    const center = Array.isArray(bounds.center) ? bounds.center : [state.home[0], state.home[2]];
+    state.bounds = {
+      shape: "rect",
+      halfWidth: Math.max(0.5, Number(bounds.halfWidth) || 0.5),
+      halfDepth: Math.max(0.5, Number(bounds.halfDepth) || 0.5),
+      center: [Number(center[0]) || 0, Number(center[1]) || 0],
+      radiusMeters: Number(bounds.radiusMeters) || Math.min(Number(bounds.halfWidth) || 0.5, Number(bounds.halfDepth) || 0.5),
+    };
+  } else {
+    state.bounds = null;
+  }
+  return state;
+}
+
+/** 리그 경계 안내에 쓰는 반지름(가장 짧은 변의 절반) */
+export function pilotBoundaryRadius(state, config = PILOT_CONFIG) {
+  if (state && state.bounds && state.bounds.shape === "rect") return state.bounds.radiusMeters;
+  return config.boundsRadiusMeters;
+}
+
 /** 속도·방향(도) HUD 한 줄 */
 export function describePilot(state) {
   if (!state) return "파일럿 · 꺼짐";
@@ -170,15 +202,31 @@ export function stepPilot(state, dtSeconds, config = PILOT_CONFIG) {
     state.position[2] + f[2] * step,
   ];
   next[1] = clamp(next[1], config.minAltitudeMeters, config.maxAltitudeMeters);
-  const radius = Math.hypot(next[0] - state.home[0], next[2] - state.home[2]);
   state.atBoundary = false;
-  if (radius > config.boundsRadiusMeters) {
-    // 경계를 넘으면 수평 이동을 멈춘다(장면 밖으로 날아가 길을 잃지 않게)
-    const k = config.boundsRadiusMeters / radius;
-    next[0] = state.home[0] + (next[0] - state.home[0]) * k;
-    next[2] = state.home[2] + (next[2] - state.home[2]) * k;
-    state.speed = 0;
-    state.atBoundary = true;
+  const rect = state.bounds && state.bounds.shape === "rect" ? state.bounds : null;
+  if (rect) {
+    // 0.28.0 — 공간 실측 사각형 경계: 방 벽을 넘지 않고 각 축에서 멈춘다
+    const cx = rect.center[0];
+    const cz = rect.center[1];
+    if (Math.abs(next[0] - cx) > rect.halfWidth) {
+      next[0] = cx + Math.sign(next[0] - cx) * rect.halfWidth;
+      state.atBoundary = true;
+    }
+    if (Math.abs(next[2] - cz) > rect.halfDepth) {
+      next[2] = cz + Math.sign(next[2] - cz) * rect.halfDepth;
+      state.atBoundary = true;
+    }
+    if (state.atBoundary) state.speed = 0;
+  } else {
+    const radius = Math.hypot(next[0] - state.home[0], next[2] - state.home[2]);
+    if (radius > config.boundsRadiusMeters) {
+      // 경계를 넘으면 수평 이동을 멈춘다(장면 밖으로 날아가 길을 잃지 않게)
+      const k = config.boundsRadiusMeters / radius;
+      next[0] = state.home[0] + (next[0] - state.home[0]) * k;
+      next[2] = state.home[2] + (next[2] - state.home[2]) * k;
+      state.speed = 0;
+      state.atBoundary = true;
+    }
   }
   state.distanceTravelled += Math.hypot(
     next[0] - state.position[0],
@@ -216,6 +264,8 @@ export function pilotSnapshot(state) {
     throttle: Math.round(state.throttle * 100) / 100,
     brake: Boolean(state.brake),
     distance: Math.round(state.distanceTravelled * 10) / 10,
+    boundaryRadius: Math.round(pilotBoundaryRadius(state) * 100) / 100,
+    boundaryShape: state.bounds && state.bounds.shape === "rect" ? "rect" : "circle",
     label: describePilot(state),
   };
 }

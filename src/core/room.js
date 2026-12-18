@@ -88,15 +88,18 @@ export function setRoomSize(current, { width = null, depth = null, height = null
   const nextWidth = width === null ? base.width : round(clamp(width, ROOM_CONFIG.minSize, ROOM_CONFIG.maxSize), 2);
   const nextDepth = depth === null ? base.depth : round(clamp(depth, ROOM_CONFIG.minSize, ROOM_CONFIG.maxSize), 2);
   const nextHeight = height === null ? base.height : round(clamp(height, 1.5, 6), 2);
-  const preset = findRoomPreset(base.preset);
-  const matchesPreset =
-    preset && base.preset !== "custom" && Math.abs(preset.width - nextWidth) < 0.01 && Math.abs(preset.depth - nextDepth) < 0.01;
+  // 입력한 크기와 같은 프리셋이 있으면 그 프리셋으로 되돌린다(없으면 custom)
+  const matching =
+    ROOM_CONFIG.presets.find(
+      (preset) => preset.id !== "custom" && Math.abs(preset.width - nextWidth) < 0.01 && Math.abs(preset.depth - nextDepth) < 0.01
+    ) || null;
+  const preset = matching ? matching.id : "custom";
   return {
-    preset: matchesPreset ? base.preset : "custom",
+    preset,
     width: nextWidth,
     depth: nextDepth,
     height: nextHeight,
-    source: matchesPreset ? base.source : "manual",
+    source: matching ? "preset" : "manual",
     updatedAt: new Date().toISOString(),
   };
 }

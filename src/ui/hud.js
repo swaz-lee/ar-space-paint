@@ -125,6 +125,9 @@ export class HudController {
     onMoveFavorite,
     onResetFavorites,
     onFavoriteAction,
+    onRoomCycle,
+    onRoomXr,
+    onRoomApply,
   } = {}) {
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
@@ -425,6 +428,22 @@ export class HudController {
     this._onFavoriteAction = onFavoriteAction || null;
     this._lastFavSig = "";
     this._bind(this.btnFavReset, () => onResetFavorites && onResetFavorites());
+
+    // 0.28.0 — 공간 실측(방 크기) 설정
+    this.btnRoomCycle = document.getElementById("btn-room-cycle");
+    this.btnRoomXr = document.getElementById("btn-room-xr");
+    this.btnRoomApply = document.getElementById("btn-room-apply");
+    this.roomWidthInput = document.getElementById("room-width-input");
+    this.roomDepthInput = document.getElementById("room-depth-input");
+    this.roomSummaryEl = document.getElementById("room-summary");
+    this._lastRoomText = "";
+    this._bind(this.btnRoomCycle, () => onRoomCycle && onRoomCycle());
+    this._bind(this.btnRoomXr, () => onRoomXr && onRoomXr());
+    this._bind(this.btnRoomApply, () => {
+      const width = Number(this.roomWidthInput && this.roomWidthInput.value);
+      const depth = Number(this.roomDepthInput && this.roomDepthInput.value);
+      if (onRoomApply && Number.isFinite(width) && Number.isFinite(depth)) onRoomApply(width, depth);
+    });
 
     this.btnEntityModel = document.getElementById("btn-entity-model");
     this.btnModelUpload = document.getElementById("btn-model-upload");
@@ -1276,6 +1295,7 @@ export class HudController {
     pen = null,
     favorites = null,
     modelOptimize = null,
+    room = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
@@ -1714,6 +1734,24 @@ export class HudController {
     this.setAnchorStatus(anchor);
     // 0.26.0 — 도크 즐겨찾기 그리기
     this.renderFavorites(favorites);
+    // 0.28.0 — 공간 실측(방 크기) 표시
+    if (room) {
+      if (this.btnRoomCycle) {
+        const text = `방 크기: ${room.presetLabel || `${Number(room.width).toFixed(1)}×${Number(room.depth).toFixed(1)}m`}`;
+        if (this.btnRoomCycle.textContent !== text) this.btnRoomCycle.textContent = text;
+      }
+      const focusedW = typeof document !== "undefined" && document.activeElement === this.roomWidthInput;
+      const focusedD = typeof document !== "undefined" && document.activeElement === this.roomDepthInput;
+      if (this.roomWidthInput && !focusedW && Number.isFinite(Number(room.width))) this.roomWidthInput.value = String(Number(room.width));
+      if (this.roomDepthInput && !focusedD && Number.isFinite(Number(room.depth))) this.roomDepthInput.value = String(Number(room.depth));
+      if (this.roomSummaryEl) {
+        const summary = room.summary || `작업 공간 ${Number(room.width).toFixed(1)}×${Number(room.depth).toFixed(1)}m`;
+        if (summary !== this._lastRoomText) {
+          this.roomSummaryEl.textContent = summary;
+          this._lastRoomText = summary;
+        }
+      }
+    }
   }
 
   /** 도크 즐겨찾기 — 도크 슬롯(누르면 도구 실행)과 설정 탭 피커(고정·순서)를 그린다 */
