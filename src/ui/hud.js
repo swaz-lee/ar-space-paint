@@ -797,6 +797,10 @@ export class HudController {
     this._drawerMode = target;
     this._collapsed = false;
     this._applyPanelVisibility();
+    if (this.btnUiCollapse) {
+      this.btnUiCollapse.textContent = "접기";
+      if (this.btnUiCollapse.classList) this.btnUiCollapse.classList.remove("active");
+    }
     if (this.drawerTitle) {
       this.drawerTitle.textContent = HudController.DRAWER_TITLES[target] || "도구";
     }

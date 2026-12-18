@@ -1116,7 +1116,10 @@ export class XRSessionController {
 
     // 미리보기는 시점 자체가 공간을 주행한다(AR 에서는 사용자가 직접 걷기 때문에 리그만 주행)
     if (this.mode === "preview") {
-      this.sceneManager.setPilotFlightGrid(true, { radius: PILOT_CONFIG.boundsRadiusMeters });
+      this.sceneManager.setPilotFlightGrid(true, {
+        radius: PILOT_CONFIG.boundsRadiusMeters,
+        home: state.home,
+      });
       const pose = pilotCameraPose(state);
       if (pose) {
         const camera = this.sceneManager.camera;

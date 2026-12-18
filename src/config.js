@@ -753,7 +753,7 @@ export const PILOT_CONFIG = {
   boundsRadiusMeters: 6.0,
   previewGridSizeMeters: 30.0, // 파일럿 주행 중 미리보기에서 움직임이 보이도록 까는 넓은 바닥 격자
   previewGridDivisions: 120,
-  previewGridColor: 0x2b3a52,
+  previewGridColor: 0x3a4f6b,
   boundaryRingColor: 0x5ce1e6,
   maxFrameStepSeconds: 0.05,
   hudUpdateIntervalSeconds: 0.1,

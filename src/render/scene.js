@@ -341,15 +341,27 @@ export class SceneManager {
   }
 
   /** 파일럿 주행용 넓은 바닥 격자·경계 링 (0.23.0) — 미리보기에서 이동이 눈에 보이게 */
-  setPilotFlightGrid(visible, { radius = 6, size = 30, divisions = 120 } = {}) {
+  setPilotFlightGrid(visible, { radius = 6, size = 30, divisions = 120, home = null } = {}) {
     if (visible) {
       if (!this.flightGrid) {
         const floorY = HIT_TEST_CONFIG.fallbackFloorHeightMeters + 0.001;
-        const grid = new THREE.GridHelper(size, divisions, 0x2b3a52, 0x1b2534);
+        const grid = new THREE.GridHelper(size, divisions, 0x4a6080, 0x2a3a50);
         grid.name = "pilotFlightGrid";
         grid.position.y = floorY;
         this.scene.add(grid);
         this.flightGrid = grid;
+
+        // 출발 지점(리셋 자리) 표시 — 넓은 격자에서 방향을 잃지 않게
+        const homeGeo = new THREE.RingGeometry(0.26, 0.32, 48);
+        homeGeo.rotateX(-Math.PI / 2);
+        const home = new THREE.Mesh(
+          homeGeo,
+          new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false })
+        );
+        home.name = "pilotHomeRing";
+        home.position.set(0, floorY + 0.006, 0);
+        this.scene.add(home);
+        this.pilotHomeRing = home;
 
         const ringGeo = new THREE.RingGeometry(Math.max(0.5, radius - 0.02), Math.max(0.52, radius), 96);
         ringGeo.rotateX(-Math.PI / 2);
@@ -364,10 +376,17 @@ export class SceneManager {
       }
       this.flightGrid.visible = true;
       this.flightRing.visible = true;
+      if (this.pilotHomeRing) {
+        this.pilotHomeRing.visible = true;
+        if (Array.isArray(home) && home.length === 3) {
+          this.pilotHomeRing.position.set(home[0], HIT_TEST_CONFIG.fallbackFloorHeightMeters + 0.006, home[2]);
+        }
+      }
       return;
     }
     if (this.flightGrid) this.flightGrid.visible = false;
     if (this.flightRing) this.flightRing.visible = false;
+    if (this.pilotHomeRing) this.pilotHomeRing.visible = false;
   }
 
   setReticleFromMatrix(matrixArray, isAirMode = false) {
