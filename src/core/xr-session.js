@@ -95,7 +95,7 @@ import {
 import { boxFromCenterSize, shrinkBox } from "./collision.js";
 import { zoneToObb, obbAabb, normalizeAngle } from "./obb.js";
 import { intersectZones, shouldSplitSnapStroke, zoneFaces } from "./surface-snap.js";
-import { ChainEngine, describeChains } from "./chain.js";
+import { ChainEngine, describeChains, normalizeChains } from "./chain.js";
 import { normalizeTextSpec, cycleTextColor } from "./text-spec.js";
 import { buildTemplateScene, TEMPLATE_IDS } from "./templates.js";
 import { packScene, unpackScene, packToCode, codeToPack } from "./scene-pack.js";
@@ -3513,6 +3513,16 @@ export class XRSessionController {
     }
   }
 
+  /** 지운 구역·개체를 가리키는 연쇄 규칙을 정리한다 — 유령 규칙이 남지 않게 */
+  _pruneChains() {
+    const zoneIds = new Set(this.zoneManager.list().map((zone) => zone.id));
+    const entityIds = new Set(this.entityManager.list().map((entity) => entity.id));
+    const result = normalizeChains(this.chains, { zoneIds, entityIds });
+    this.chains = result.rules;
+    this.chainEngine.pruneTo(this.chains);
+    return this.chains.length;
+  }
+
   _syncObjects() {
     this.sceneManager.syncZones(this.zoneManager.list(), {
       selectedId: this.zoneManager.selectedId,
@@ -3809,7 +3819,10 @@ export class XRSessionController {
     for (const entity of this.entityManager.entities) {
       if (entity.zoneId === selectedId) entity.zoneId = null;
     }
-    if (removed) this._recordHistory("구역 삭제");
+    if (removed) {
+      this._pruneChains();
+      this._recordHistory("구역 삭제");
+    }
     this._syncObjects();
     if (removed) this._touchScene();
     this._status(removed ? `${zone ? zone.label : "구역"}을(를) 삭제했습니다.` : "삭제할 구역이 없습니다.");
@@ -3826,6 +3839,7 @@ export class XRSessionController {
       const keepEntities = this.entityManager.list().filter((entity) => entity.zoneId && foreignIds.has(entity.zoneId));
       this.zoneManager.restore(keepZones);
       this.entityManager.restore(keepEntities);
+      this._pruneChains();
       this._recordHistory("구역 전체 삭제(남의 구역 유지)");
       this._syncObjects();
       this._touchScene();
@@ -3839,6 +3853,7 @@ export class XRSessionController {
     this._warningEntityIds = [];
     this._pendingPick = null;
     this._pickState = null;
+    this._pruneChains();
     this._recordHistory("구역·개체 전체 삭제");
     this._syncObjects();
     this._touchScene();
@@ -4399,7 +4414,11 @@ export class XRSessionController {
     }
     if (!this._ensureEntityEditable(entity)) return false;
     const removed = this.entityManager.remove(entity.id);
-    if (removed) this._recordHistory("개체 삭제");
+    if (removed) {
+      this._pruneChains();
+      if (this._strokeSelection) this._strokeSelection = null;
+      this._recordHistory("개체 삭제");
+    }
     this._syncObjects();
     if (removed) this._touchScene();
     this._status("개체를 삭제했습니다.");
