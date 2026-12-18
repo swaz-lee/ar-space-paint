@@ -892,6 +892,8 @@ export class HudController {
     const target = mode || this._editMode || EDIT_MODES.PAINT;
     this._drawerMode = target;
     this._collapsed = false;
+    // 0.28.0 보완 — 도구함을 열면 선택 패널을 잠시 감춰 둘이 겹치지 않게 한다(닫으면 다시 보여 준다)
+    if (this.contextPanel) this._setHidden(this.contextPanel, true);
     this._applyPanelVisibility();
     if (this.btnUiCollapse) {
       this.btnUiCollapse.textContent = "접기";
@@ -909,6 +911,10 @@ export class HudController {
     if (this.btnUiCollapse) {
       this.btnUiCollapse.textContent = "펼치기";
       if (this.btnUiCollapse.classList) this.btnUiCollapse.classList.add("active");
+    }
+    // 도구함을 접으면 마지막 선택 패널을 다시 보여 준다(아직 선택이 살아 있으면)
+    if (this.contextPanel && this._lastSelection && this._lastSelection.kind && this._editMode !== EDIT_MODES.PAINT) {
+      this.renderSelection(this._lastSelection);
     }
     return true;
   }
@@ -951,6 +957,7 @@ export class HudController {
   renderSelection(selection = null) {
     const panel = this.contextPanel;
     if (!panel) return;
+    this._lastSelection = selection && selection.kind ? { ...selection } : null;
     const has = Boolean(selection && selection.kind);
     // 그리기(도구함) 모드에서는 캔버스를 넓게 쓰도록 선택 패널을 감춘다 — 단, 인식한 '선'은 예외
     const showInPaint = Boolean(selection && selection.kind === "stroke");
