@@ -863,6 +863,8 @@ export class HudController {
     // 그리기(도구함) 모드에서는 캔버스를 넓게 쓰도록 선택 패널을 감춘다 — 단, 인식한 '선'은 예외
     const showInPaint = Boolean(selection && selection.kind === "stroke");
     const visible = has && (this._editMode !== EDIT_MODES.PAINT || showInPaint);
+    // 한 번에 하나만 — 선택 패널이 뜰 때 도구함은 접어 겹치지 않게 한다
+    if (visible && this._drawerEnabled && !this._collapsed) this.closeDrawer();
     panel.hidden = !visible;
     if (!visible) return;
     const isEntity = selection.kind === "entity";
