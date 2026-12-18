@@ -31,6 +31,7 @@ import { normalizeTextSpec } from "./text-spec.js";
 import { normalizeChains } from "./chain.js";
 import { normalizeAngle } from "./obb.js";
 import { normalizeAssets } from "./assets.js";
+import { normalizeModels } from "./models.js";
 
 const COORDINATE_SPACE = {
   basis: "local-anchor",
@@ -278,6 +279,7 @@ export function exportSceneData({
   strokes = [],
   chains = [],
   assets = [],
+  models = [],
   settings = null,
   projectId = null,
   revision = 1,
@@ -309,7 +311,9 @@ export function exportSceneData({
     motionPlaying: Boolean(e.motionPlaying),
     motionTime: isFiniteNumber(e.motionTime) ? e.motionTime : 0,
     pose: {
+      rotationX: isFiniteNumber(e.rotationX) ? e.rotationX : e.pose?.rotationX || 0,
       rotationY: isFiniteNumber(e.rotationY) ? e.rotationY : e.pose?.rotationY || 0,
+      rotationZ: isFiniteNumber(e.rotationZ) ? e.rotationZ : e.pose?.rotationZ || 0,
       scaleMul: isFiniteNumber(e.scaleMul) ? e.scaleMul : e.pose?.scaleMul || 1,
       billboard: Boolean(e.billboard ?? e.pose?.billboard),
     },
@@ -317,6 +321,7 @@ export function exportSceneData({
     hidden: Boolean(e.hidden),
     motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
     imageId: e.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
+    modelId: e.kind === ENTITY_CONFIG.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
   }));
 
   const localStrokes = (strokes || []).map((s) => ({
@@ -363,6 +368,7 @@ export function exportSceneData({
     entities: localEntities,
     strokes: localStrokes,
     assets: normalizeAssets(assets),
+    models: normalizeModels(models),
     chains: (chains || []).map((rule) => ({
       id: rule.id,
       enabled: rule.enabled !== false,
@@ -482,6 +488,7 @@ export function migrateToV2(raw) {
       chains: raw.chains,
       settings: raw.settings,
       assets: raw.assets,
+      models: raw.models,
     },
   };
 }
@@ -608,6 +615,45 @@ export function migrateToV5(scene) {
   };
 }
 
+// ===================== 마이그레이션 (v5 → v6) =====================
+
+/**
+ * v6(0.23.0) 승격 — 3D 모델 자산(models[]·entities.modelId)과 3축 회전(pose.rotationX/Z)을 더한다.
+ * v1~v5 저장본에는 없으므로 기본값을 채워 무손실로 연다.
+ */
+export function migrateToV6(scene) {
+  if (!scene || typeof scene !== "object") {
+    return { ok: false, error: "장면 데이터가 JSON 객체가 아닙니다." };
+  }
+  const entities = Array.isArray(scene.entities)
+    ? scene.entities.map((entity) => {
+        if (!entity || typeof entity !== "object") return entity;
+        const pose = entity.pose && typeof entity.pose === "object" ? entity.pose : {};
+        return {
+          ...entity,
+          modelId: typeof entity.modelId === "string" && entity.modelId ? entity.modelId : null,
+          pose: {
+            rotationX: isFiniteNumber(pose.rotationX) ? pose.rotationX : 0,
+            rotationY: isFiniteNumber(pose.rotationY) ? pose.rotationY : 0,
+            rotationZ: isFiniteNumber(pose.rotationZ) ? pose.rotationZ : 0,
+            scaleMul: isFiniteNumber(pose.scaleMul) ? pose.scaleMul : 1,
+            billboard: Boolean(pose.billboard),
+          },
+        };
+      })
+    : scene.entities;
+  return {
+    ok: true,
+    migratedFrom: scene.schemaVersion,
+    scene: {
+      ...scene,
+      schemaVersion: SCENE_CONFIG.schemaVersion,
+      entities,
+      models: Array.isArray(scene.models) ? scene.models : [],
+    },
+  };
+}
+
 // ===================== 검증·복구 (가져오기) =====================
 
 function sanitizeZones(rawZones, warnings) {
@@ -707,7 +753,7 @@ function sanitizeTrigger(raw, warnings) {
   return trigger;
 }
 
-function sanitizeEntities(rawEntities, zoneIds, warnings, assetIds = null) {
+function sanitizeEntities(rawEntities, zoneIds, warnings, assetIds = null, modelIds = null) {
   const entities = [];
   const ids = new Set();
   if (!Array.isArray(rawEntities)) {
@@ -752,6 +798,11 @@ function sanitizeEntities(rawEntities, zoneIds, warnings, assetIds = null) {
       warnings.push(`개체(${id})가 참조하는 이미지(${String(imageId)})가 없어 빈 패널로 표시합니다.`);
       imageId = null;
     }
+    let modelId = raw.kind === ENTITY_CONFIG.KINDS.MODEL && typeof raw.modelId === "string" && raw.modelId ? raw.modelId : null;
+    if (modelId && modelIds && !modelIds.has(modelId)) {
+      warnings.push(`개체(${id})가 참조하는 3D 모델(${String(modelId)})이 없어 자리표시로 표시합니다.`);
+      modelId = null;
+    }
     entities.push({
       id,
       kind: raw.kind,
@@ -763,7 +814,9 @@ function sanitizeEntities(rawEntities, zoneIds, warnings, assetIds = null) {
       motionPlaying: Boolean(raw.motionPlaying),
       motionTime: isFiniteNumber(raw.motionTime) && raw.motionTime >= 0 ? raw.motionTime : 0,
       pose: {
+        rotationX: isFiniteNumber(poseRaw.rotationX) ? poseRaw.rotationX : 0,
         rotationY: isFiniteNumber(poseRaw.rotationY) ? poseRaw.rotationY : 0,
+        rotationZ: isFiniteNumber(poseRaw.rotationZ) ? poseRaw.rotationZ : 0,
         scaleMul: isFiniteNumber(poseRaw.scaleMul) ? clamp(poseRaw.scaleMul, 0.2, 3) : 1,
         billboard: Boolean(poseRaw.billboard),
       },
@@ -771,6 +824,7 @@ function sanitizeEntities(rawEntities, zoneIds, warnings, assetIds = null) {
       hidden: Boolean(raw.hidden),
       motionPolicy: motionPolicyRaw,
       imageId,
+      modelId,
     });
   });
   return entities;
@@ -866,14 +920,18 @@ export function importSceneData(raw) {
   if (!upgraded.ok) return { ok: false, error: upgraded.error, warnings: [] };
   const upgradedV5 = migrateToV5(upgraded.scene);
   if (!upgradedV5.ok) return { ok: false, error: upgradedV5.error, warnings: [] };
-  const candidate = upgradedV5.scene;
+  const upgradedV6 = migrateToV6(upgradedV5.scene);
+  if (!upgradedV6.ok) return { ok: false, error: upgradedV6.error, warnings: [] };
+  const candidate = upgradedV6.scene;
   const warnings = [];
 
   const assets = normalizeAssets(candidate.assets, warnings);
   const assetIds = new Set(assets.map((a) => a.id));
+  const models = normalizeModels(candidate.models, warnings);
+  const modelIds = new Set(models.map((m) => m.id));
   const zones = sanitizeZones(candidate.zones, warnings);
   const zoneIds = new Set(zones.map((z) => z.id));
-  const entities = sanitizeEntities(candidate.entities, zoneIds, warnings, assetIds);
+  const entities = sanitizeEntities(candidate.entities, zoneIds, warnings, assetIds, modelIds);
   const entityIds = new Set(entities.map((e) => e.id));
   const chainResult = normalizeChains(candidate.chains, { zoneIds, entityIds });
   warnings.push(...chainResult.warnings);
@@ -899,6 +957,7 @@ export function importSceneData(raw) {
     entities,
     strokes,
     assets,
+    models,
     chains: chainResult.rules,
     settings: {
       gridSnap: Boolean(candidate.settings && candidate.settings.gridSnap),
@@ -939,11 +998,12 @@ export function materializeScene(scene, origin = null, warnings = []) {
     motion: e.motion ? localizeRigToWorld(e.motion, o, warnings) : null,
     motionPlaying: Boolean(e.motionPlaying),
     motionTime: e.motionTime || 0,
-    pose: e.pose ? { ...e.pose } : { rotationY: 0, scaleMul: 1, billboard: false },
+    pose: e.pose ? { rotationX: 0, rotationZ: 0, ...e.pose } : { rotationX: 0, rotationY: 0, rotationZ: 0, scaleMul: 1, billboard: false },
     text: e.text ? { ...e.text } : null,
     hidden: Boolean(e.hidden),
     motionPolicy: e.motionPolicy || null,
     imageId: e.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
+    modelId: e.kind === ENTITY_CONFIG.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
   }));
 
   const strokes = (scene?.strokes || []).map((s) => ({
@@ -972,6 +1032,7 @@ export function materializeScene(scene, origin = null, warnings = []) {
     entities,
     strokes,
     assets: (scene?.assets || []).map((asset) => ({ ...asset })),
+    models: (scene?.models || []).map((model) => ({ ...model })),
     chains: (scene?.chains || []).map((rule) => ({
       ...rule,
       when: { ...rule.when },

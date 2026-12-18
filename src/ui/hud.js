@@ -92,6 +92,22 @@ export class HudController {
     onSceneExport,
     onSceneImportFile,
     onScenePlace,
+    onGizmoMode,
+    onToggleGizmoSnap,
+    onDropToFloor,
+    onResetPivot,
+    onSetPositionAxis,
+    onSetSizeAxis,
+    onRenameSelection,
+    onDeleteSelection,
+    onModelPreset,
+    onModelFile,
+    onPilotSteer,
+    onPilotThrottle,
+    onPilotBrake,
+    onPilotAltitude,
+    onPilotDraw,
+    onPilotReset,
   } = {}) {
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
@@ -104,6 +120,7 @@ export class HudController {
     this.btnModeAir = document.getElementById("btn-mode-air");
     this.btnModeSlate = document.getElementById("btn-mode-slate");
     this.btnModeZoneSnap = document.getElementById("btn-mode-zone-snap");
+    this.btnModePilot = document.getElementById("btn-mode-pilot");
     this.slateControls = document.getElementById("slate-controls");
     this.btnSlatePlace = document.getElementById("btn-slate-place");
     this.btnSlateLock = document.getElementById("btn-slate-lock");
@@ -290,8 +307,137 @@ export class HudController {
 
     this._collapsed = false;
     this._editMode = EDIT_MODES.PAINT;
-    this._lastMessage = "";
-    this._lastMode = "";
+    this._lastMessage = "";    this._lastMode = "";
+
+    // ===== 0.23.0 도구함(도크) + 꾹 누르기 + 3D 모델 + 기즈모 + 파일럿 =====
+    this.toolDrawer = document.getElementById("tool-drawer");
+    this.drawerTitle = document.getElementById("drawer-title");
+    this.btnDrawerClose = document.getElementById("btn-drawer-close");
+    this._drawerEnabled = Boolean(this.toolDrawer);
+    const dockOrder = [
+      { el: this.tabPaint, label: "그리기" },
+      { el: this.tabEntity, label: "3D모델" },
+      { el: this.tabZone, label: "구역·동작" },
+      { el: this.tabScene, label: "장면·공유" },
+      { el: this.tabAnchor, label: "설정" },
+    ];
+    for (const entry of dockOrder) {
+      if (entry.el && entry.el.dataset) entry.el.dataset.dockLabel = entry.label;
+    }
+
+    this.longPressRing = document.getElementById("long-press-ring");
+    this.longPressFill = document.getElementById("long-press-fill");
+
+    this.btnGizmoMove = document.getElementById("btn-gizmo-move");
+    this.btnGizmoRotate = document.getElementById("btn-gizmo-rotate");
+    this.btnGizmoScale = document.getElementById("btn-gizmo-scale");
+    this.btnGizmoSnap = document.getElementById("btn-gizmo-snap");
+    this.btnDropFloor = document.getElementById("btn-drop-floor");
+    this.btnResetPivot = document.getElementById("btn-reset-pivot");
+    this.btnDeleteStroke = document.getElementById("btn-delete-stroke");
+    this.contextPanel = document.getElementById("context-panel");
+    this.contextTitle = document.getElementById("context-title");
+    this.contextMeta = document.getElementById("context-meta");
+    this.contextNameInput = document.getElementById("context-name-input");
+    this.contextPosInputs = {
+      x: document.getElementById("ctx-pos-x"),
+      y: document.getElementById("ctx-pos-y"),
+      z: document.getElementById("ctx-pos-z"),
+    };
+    this.contextSizeInputs = {
+      x: document.getElementById("ctx-size-x"),
+      y: document.getElementById("ctx-size-y"),
+      z: document.getElementById("ctx-size-z"),
+    };
+    this.btnContextDuplicate = document.getElementById("btn-context-duplicate");
+    this.btnContextDelete = document.getElementById("btn-context-delete");
+    this.btnContextClose = document.getElementById("btn-context-close");
+
+    this.btnEntityModel = document.getElementById("btn-entity-model");
+    this.btnModelUpload = document.getElementById("btn-model-upload");
+    this.modelFile = document.getElementById("model-file");
+    this.modelSummaryEl = document.getElementById("model-summary");
+    this.modelPresetButtons =
+      typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll("[data-model-preset]"))
+        : [];
+    this._lastModelSummary = "";
+
+    this.pilotPad = document.getElementById("pilot-pad");
+    this.pilotHud = document.getElementById("pilot-hud");
+    this.pilotStick = document.getElementById("pilot-stick");
+    this.pilotKnob = document.getElementById("pilot-knob");
+    this.pilotThrottle = document.getElementById("pilot-throttle");
+    this.pilotThrottleKnob = document.getElementById("pilot-throttle-knob");
+    this.btnPilotBrake = document.getElementById("btn-pilot-brake");
+    this.btnPilotDraw = document.getElementById("btn-pilot-draw");
+    this.btnPilotUp = document.getElementById("btn-pilot-up");
+    this.btnPilotDown = document.getElementById("btn-pilot-down");
+    this.btnPilotReset = document.getElementById("btn-pilot-reset");
+    this._lastPilotText = "";
+
+    this._bind(this.btnModePilot, () => onSelectDrawMode && onSelectDrawMode(DRAW_MODES.PILOT));
+    this._bind(this.btnDrawerClose, () => this.closeDrawer());
+    this._bind(this.btnGizmoMove, () => onGizmoMode && onGizmoMode("move"));
+    this._bind(this.btnGizmoRotate, () => onGizmoMode && onGizmoMode("rotate"));
+    this._bind(this.btnGizmoScale, () => onGizmoMode && onGizmoMode("scale"));
+    this._bind(this.btnGizmoSnap, () => onToggleGizmoSnap && onToggleGizmoSnap());
+    this._bind(this.btnDropFloor, () => onDropToFloor && onDropToFloor());
+    this._bind(this.btnResetPivot, () => onResetPivot && onResetPivot());
+    this._bind(this.btnDeleteStroke, () => onDeleteSelection && onDeleteSelection());
+    this._bind(this.btnContextDuplicate, () => onDuplicateEntity && onDuplicateEntity());
+    this._bind(this.btnContextDelete, () => onDeleteEntity && onDeleteEntity());
+    this._bind(this.btnContextClose, () => this.renderSelection(null));
+    this._bind(this.btnEntityModel, () => onPlaceEntity && onPlaceEntity("model"));
+    this._bind(this.btnModelUpload, () => {
+      if (this.modelFile && typeof this.modelFile.click === "function") this.modelFile.click();
+    });
+    for (const btn of this.modelPresetButtons) {
+      this._bind(btn, () => onModelPreset && onModelPreset(btn.dataset.modelPreset));
+    }
+    if (this.modelFile && typeof this.modelFile.addEventListener === "function") {
+      this.modelFile.addEventListener("change", (event) => {
+        const input = event && event.target ? event.target : this.modelFile;
+        const file = input && input.files && input.files[0] ? input.files[0] : null;
+        if (file && onModelFile) onModelFile(file);
+        try {
+          input.value = "";
+        } catch (_) {}
+      });
+    }
+
+    const bindNumber = (element, handler) => {
+      if (!element || typeof element.addEventListener !== "function") return;
+      element.addEventListener("change", (event) => {
+        const input = event && event.target ? event.target : element;
+        const value = Number(input.value);
+        if (Number.isFinite(value) && handler) handler(value);
+      });
+    };
+    for (const [axis, element] of Object.entries(this.contextPosInputs)) {
+      bindNumber(element, (value) => onSetPositionAxis && onSetPositionAxis(axis, value));
+    }
+    for (const [axis, element] of Object.entries(this.contextSizeInputs)) {
+      bindNumber(element, (value) => onSetSizeAxis && onSetSizeAxis(axis, value));
+    }
+    if (this.contextNameInput && typeof this.contextNameInput.addEventListener === "function") {
+      this.contextNameInput.addEventListener("change", (event) => {
+        const input = event && event.target ? event.target : this.contextNameInput;
+        if (onRenameSelection) onRenameSelection(input.value);
+      });
+    }
+
+    this._bindPilotControls({ onPilotSteer, onPilotThrottle, onPilotBrake, onPilotAltitude, onPilotDraw, onPilotReset });
+
+    // 도구함 자동 접기 — [data-collapse="true"] 인 버튼을 누르면 캔버스를 넓게 보이게 접는다
+    if (this.toolDrawer && typeof this.toolDrawer.addEventListener === "function") {
+      this.toolDrawer.addEventListener("click", (event) => {
+        const target = event && event.target;
+        if (!target || typeof target.closest !== "function") return;
+        const trigger = target.closest("[data-collapse='true']");
+        if (trigger) this.closeDrawer();
+      });
+    }
     this._lastAnchorText = "";
     this._lastMotionText = "";
     this._lastSceneText = "";
@@ -364,11 +510,11 @@ export class HudController {
     this._bind(this.btnClear, () => this._handleClearClick());
     this._bind(this.btnStop, () => onStop && onStop());
 
-    this._bind(this.tabPaint, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.PAINT));
-    this._bind(this.tabZone, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ZONE));
-    this._bind(this.tabEntity, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ENTITY));
-    this._bind(this.tabAnchor, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.ANCHOR));
-    this._bind(this.tabScene, () => onSelectEditMode && onSelectEditMode(EDIT_MODES.SCENE));
+    this._bind(this.tabPaint, () => this._handleDockClick(EDIT_MODES.PAINT, onSelectEditMode));
+    this._bind(this.tabZone, () => this._handleDockClick(EDIT_MODES.ZONE, onSelectEditMode));
+    this._bind(this.tabEntity, () => this._handleDockClick(EDIT_MODES.ENTITY, onSelectEditMode));
+    this._bind(this.tabAnchor, () => this._handleDockClick(EDIT_MODES.ANCHOR, onSelectEditMode));
+    this._bind(this.tabScene, () => this._handleDockClick(EDIT_MODES.SCENE, onSelectEditMode));
 
     this._bind(this.btnSceneSave, () => onSceneSave && onSceneSave());
     this._bind(this.btnSceneExport, () => onSceneExport && onSceneExport());
@@ -635,6 +781,209 @@ export class HudController {
     return this._collapsed;
   }
 
+  // ===================== 도구함(Drawer) 0.23.0 =====================
+
+  static DRAWER_TITLES = {
+    [EDIT_MODES.PAINT]: "그리기 도구",
+    [EDIT_MODES.ENTITY]: "3D 모델·배치 · 기즈모",
+    [EDIT_MODES.ZONE]: "구역·동작",
+    [EDIT_MODES.SCENE]: "장면·공유",
+    [EDIT_MODES.ANCHOR]: "설정·기준점",
+  };
+
+  /** 도구함을 연다 — 같은 탭을 다시 누르면 접힌다(도크 버튼이 호출) */
+  openDrawer(mode = null) {
+    const target = mode || this._editMode || EDIT_MODES.PAINT;
+    this._drawerMode = target;
+    this._collapsed = false;
+    this._applyPanelVisibility();
+    if (this.drawerTitle) {
+      this.drawerTitle.textContent = HudController.DRAWER_TITLES[target] || "도구";
+    }
+    return true;
+  }
+
+  closeDrawer() {
+    this._collapsed = true;
+    this._applyPanelVisibility();
+    if (this.btnUiCollapse) {
+      this.btnUiCollapse.textContent = "펼치기";
+      if (this.btnUiCollapse.classList) this.btnUiCollapse.classList.add("active");
+    }
+    return true;
+  }
+
+  /** 도크 버튼 — 열려 있으면 접고, 아니면 그 탭의 도구함을 연다 */
+  _handleDockClick(mode, onSelectEditMode) {
+    if (this._drawerEnabled) {
+      const alreadyOpen = this._editMode === mode && !this._collapsed;
+      if (alreadyOpen) {
+        this.closeDrawer();
+        return;
+      }
+      this.setEditMode(mode);
+      this.openDrawer(mode);
+    }
+    if (onSelectEditMode) onSelectEditMode(mode);
+  }
+
+  /** 꾹 누르기 진행 링 — 누르는 지점에 원형으로 채워진다 */
+  showLongPressRing({ visible = false, progress = 0, x = 0, y = 0 } = {}) {
+    if (!this.longPressRing) return;
+    this.longPressRing.hidden = !visible;
+    if (!visible) return;
+    if (this.longPressRing.style) {
+      this.longPressRing.style.left = `${Math.round(x)}px`;
+      this.longPressRing.style.top = `${Math.round(y)}px`;
+    }
+    if (this.longPressFill && this.longPressFill.style) {
+      const deg = Math.max(0, Math.min(1, progress)) * 360;
+      this.longPressFill.style.background = `conic-gradient(#5ce1e6 ${deg}deg, rgba(255,255,255,0.16) ${deg}deg)`;
+    }
+  }
+
+  /** 컨텍스트 패널 — 꾹 눌러 인식한 대상의 이름·위치·크기·동작 */
+  renderSelection(selection = null) {
+    const panel = this.contextPanel;
+    if (!panel) return;
+    const has = Boolean(selection && selection.kind);
+    panel.hidden = !has;
+    if (!has) return;
+    const isEntity = selection.kind === "entity";
+    const isZone = selection.kind === "zone";
+    const isStroke = selection.kind === "stroke";
+    if (this.contextTitle) {
+      this.contextTitle.textContent = `${selection.kindLabel || "선택"} · ${selection.label || ""}`;
+    }
+    if (this.contextMeta) {
+      const parts = [];
+      parts.push(`회전 X${selection.rotation?.x || 0}° Y${selection.rotation?.y || 0}° Z${selection.rotation?.z || 0}°`);
+      if (isEntity) {
+        if (selection.motion) parts.push(selection.motion);
+        if (selection.trigger) parts.push(selection.trigger);
+        if (selection.hidden) parts.push("숨김");
+        if (selection.modelName) parts.push(`모델 ${selection.modelName}`);
+      }
+      if (isZone) parts.push(selection.zoneLocked ? "잠김/읽기 전용" : "편집 가능");
+      if (isStroke) parts.push("선택한 선 — 지우기만 가능합니다");
+      this.contextMeta.textContent = parts.join(" · ");
+    }
+    if (this.contextNameInput) {
+      const focused = typeof document !== "undefined" && document.activeElement === this.contextNameInput;
+      const canRename = isZone || (isEntity && selection.kindLabel && (selection.kindLabel === "배너" || selection.kindLabel === "스티커"));
+      this.contextNameInput.disabled = !canRename;
+      if (!focused) this.contextNameInput.value = selection.label || "";
+    }
+    for (const axis of ["x", "y", "z"]) {
+      const index = axis === "x" ? 0 : axis === "y" ? 1 : 2;
+      const posInput = this.contextPosInputs[axis];
+      if (posInput) {
+        posInput.disabled = !selection.editable;
+        const focused = typeof document !== "undefined" && document.activeElement === posInput;
+        if (!focused && Number.isFinite(selection.position?.[index])) {
+          posInput.value = selection.position[index].toFixed(2);
+        }
+      }
+      const sizeInput = this.contextSizeInputs[axis];
+      if (sizeInput) {
+        sizeInput.disabled = !isEntity || !selection.editable;
+        const focused = typeof document !== "undefined" && document.activeElement === sizeInput;
+        if (!focused && Number.isFinite(selection.size?.[index])) {
+          sizeInput.value = selection.size[index].toFixed(2);
+        }
+      }
+    }
+    for (const el of [this.btnGizmoMove, this.btnGizmoRotate, this.btnGizmoScale, this.btnGizmoSnap, this.btnDropFloor, this.btnResetPivot]) {
+      this._setHidden(el, !isEntity);
+    }
+    this._setHidden(this.btnContextDuplicate, !isEntity);
+    this._setHidden(this.btnContextDelete, !isEntity && !isZone);
+    this._setHidden(this.btnDeleteStroke, !isStroke);
+  }
+
+  /** 파일럿 조종 UI — 스틱(방향)·스로틀(속도) 미세 드래그 */
+  _bindPilotControls({ onPilotSteer, onPilotThrottle, onPilotBrake, onPilotAltitude, onPilotDraw, onPilotReset } = {}) {
+    const stick = this.pilotStick;
+    if (stick && typeof stick.addEventListener === "function") {
+      const applyFromEvent = (event) => {
+        const rect = typeof stick.getBoundingClientRect === "function" ? stick.getBoundingClientRect() : null;
+        if (!rect || !rect.width || !rect.height) return;
+        const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+        const y = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+        const cx = Math.max(-1, Math.min(1, x));
+        const cy = Math.max(-1, Math.min(1, y));
+        if (this.pilotKnob && this.pilotKnob.style) {
+          this.pilotKnob.style.transform = `translate(${cx * 32}px, ${-cy * 32}px)`;
+        }
+        if (onPilotSteer) onPilotSteer(cx, cy);
+      };
+      stick.addEventListener("pointerdown", (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        applyFromEvent(event);
+        this._pilotStickActive = true;
+      });
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("pointermove", (event) => {
+          if (!this._pilotStickActive) return;
+          applyFromEvent(event);
+        });
+        const release = () => {
+          if (!this._pilotStickActive) return;
+          this._pilotStickActive = false;
+          if (this.pilotKnob && this.pilotKnob.style) this.pilotKnob.style.transform = "translate(0px, 0px)";
+          if (onPilotSteer) onPilotSteer(0, 0);
+        };
+        window.addEventListener("pointerup", release);
+        window.addEventListener("pointercancel", release);
+      }
+    }
+
+    const throttle = this.pilotThrottle;
+    if (throttle && typeof throttle.addEventListener === "function") {
+      const applyThrottle = (event) => {
+        const rect = typeof throttle.getBoundingClientRect === "function" ? throttle.getBoundingClientRect() : null;
+        if (!rect || !rect.height) return;
+        const ratio = 1 - (event.clientY - rect.top) / rect.height;
+        const value = Math.max(0, Math.min(1, ratio * 1.15 - 0.075));
+        if (this.pilotThrottleKnob && this.pilotThrottleKnob.style) {
+          this.pilotThrottleKnob.style.bottom = `${Math.round(value * 100)}%`;
+        }
+        if (onPilotThrottle) onPilotThrottle(value);
+      };
+      throttle.addEventListener("pointerdown", (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        this._pilotThrottleActive = true;
+        applyThrottle(event);
+      });
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("pointermove", (event) => {
+          if (!this._pilotThrottleActive) return;
+          applyThrottle(event);
+        });
+        const releaseThrottle = () => {
+          this._pilotThrottleActive = false;
+        };
+        window.addEventListener("pointerup", releaseThrottle);
+        window.addEventListener("pointercancel", releaseThrottle);
+      }
+    }
+
+    if (this.btnPilotBrake && typeof this.btnPilotBrake.addEventListener === "function") {
+      this.btnPilotBrake.addEventListener("pointerdown", (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        if (onPilotBrake) onPilotBrake(true);
+      });
+      const release = () => onPilotBrake && onPilotBrake(false);
+      this.btnPilotBrake.addEventListener("pointerup", release);
+      this.btnPilotBrake.addEventListener("pointerleave", release);
+      this.btnPilotBrake.addEventListener("pointercancel", release);
+    }
+    this._bind(this.btnPilotDraw, () => onPilotDraw && onPilotDraw());
+    this._bind(this.btnPilotUp, () => onPilotAltitude && onPilotAltitude(1));
+    this._bind(this.btnPilotDown, () => onPilotAltitude && onPilotAltitude(-1));
+    this._bind(this.btnPilotReset, () => onPilotReset && onPilotReset());
+  }
+
   _applyPanelVisibility() {
     const mode = this._editMode || EDIT_MODES.PAINT;
     const panels = {
@@ -647,6 +996,7 @@ export class HudController {
     for (const [key, panel] of Object.entries(panels)) {
       this._setHidden(panel, this._collapsed || key !== mode);
     }
+    if (this.toolDrawer) this._setHidden(this.toolDrawer, this._collapsed);
   }
 
   setEditMode(editMode) {
@@ -808,6 +1158,11 @@ export class HudController {
     creator = null,
     places = null,
     theme = null,
+    models = null,
+    gizmo = null,
+    selection = null,
+    pilot = null,
+    pilotMode = false,
     themeLabel = null,
   } = {}) {
     this._setDisabled(this.btnStartAr, running);
@@ -1141,6 +1496,61 @@ export class HudController {
     this._setDisabled(this.btnScenePlace, !running);
     this._setActive(this.btnScenePlace, Boolean(placingScene));
     this.setSceneInfo(sceneInfo);
+
+    // ===== 0.23.0 — 파일럿 · 3D 모델 · 기즈모 · 선택 패널 =====
+    this._setActive(this.btnModePilot, drawMode === DRAW_MODES.PILOT);
+    const pilotActive = Boolean(pilotMode && running);
+    this._setHidden(this.pilotPad, !pilotActive);
+    if (this.pilotHud) {
+      const text = pilot && pilot.active ? pilot.label || "파일럿" : "파일럿 · 대기";
+      if (text !== this._lastPilotText) {
+        this.pilotHud.textContent = text;
+        this._lastPilotText = text;
+      }
+    }
+    if (pilot) {
+      if (this.btnPilotDraw) {
+        this.btnPilotDraw.textContent = pilot.drawing ? "그리기 끔" : "그리기 켬";
+        this._setActive(this.btnPilotDraw, Boolean(pilot.drawing));
+      }
+      this._setActive(this.btnPilotBrake, Boolean(pilot.brake));
+      if (this.pilotThrottleKnob && this.pilotThrottleKnob.style) {
+        const value = Math.max(0, Math.min(1, Number(pilot.throttle) || 0));
+        this.pilotThrottleKnob.style.bottom = `${Math.round(value * 100)}%`;
+      }
+    }
+
+    // 3D 모델 도구함
+    this._setDisabled(this.btnEntityModel, !running);
+    this._setDisabled(this.btnModelUpload, false);
+    for (const btn of this.modelPresetButtons) {
+      this._setActive(btn, Boolean(models && models.selectedPreset === btn.dataset.modelPreset));
+    }
+    if (this.modelSummaryEl && models) {
+      const text = models.summary || "3D 모델 0개";
+      if (text !== this._lastModelSummary) {
+        this.modelSummaryEl.textContent = text;
+        this._lastModelSummary = text;
+      }
+    }
+
+    // 기즈모
+    const gizmoMode = gizmo && gizmo.mode ? gizmo.mode : "move";
+    this._setActive(this.btnGizmoMove, gizmoMode === "move");
+    this._setActive(this.btnGizmoRotate, gizmoMode === "rotate");
+    this._setActive(this.btnGizmoScale, gizmoMode === "scale");
+    this._setActive(this.btnGizmoSnap, Boolean(gizmo && gizmo.snap));
+    if (this.btnGizmoSnap) {
+      const text = gizmo && gizmo.snap ? "스냅 5cm·15°" : "스냅 없음";
+      if (this.btnGizmoSnap.textContent !== text) this.btnGizmoSnap.textContent = text;
+    }
+    const gizmoVisible = Boolean(gizmo && gizmo.visible);
+    for (const el of [this.btnGizmoMove, this.btnGizmoRotate, this.btnGizmoScale]) {
+      this._setDisabled(el, !gizmoVisible);
+    }
+    this._setDisabled(this.btnDropFloor, !gizmoVisible);
+    this._setDisabled(this.btnResetPivot, !gizmoVisible);
+    this.renderSelection(selection);
 
     this.setAnchorStatus(anchor);
   }

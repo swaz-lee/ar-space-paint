@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 페인팅 툴 (v0.22.0)</title>
+    <title>AR 공간 페인팅 툴 (v0.23.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -483,11 +483,298 @@
           font-size: 18px;
         }
       }
+
+      /* ===================== 0.23.0 도구함 · 선택 패널 · 파일럿 · 긴 누름 링 ===================== */
+      .tool-drawer {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+        border-radius: 16px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(18, 22, 30, 0.94);
+        max-height: 44vh;
+        overflow-y: auto;
+        pointer-events: auto;
+      }
+      .tool-drawer[hidden],
+      .tool-drawer.is-hidden {
+        display: none;
+      }
+      .drawer-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .drawer-title {
+        font-size: 11.5px;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+        color: #9fb4c9;
+      }
+      .drawer-body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+      }
+      .drawer-section-title {
+        align-self: flex-start;
+        width: 100%;
+        font-size: 10px;
+        font-weight: 800;
+        color: #6f8296;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        padding-left: 2px;
+      }
+      .dock-bar {
+        display: flex;
+        width: 100%;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 14px;
+        background: rgba(20, 24, 33, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+      .dock-btn {
+        flex: 1 1 0;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1px;
+        pointer-events: auto;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        padding: 6px 2px;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #cbd5e1;
+        background: transparent;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .dock-icon {
+        font-size: 14px;
+        line-height: 1.1;
+      }
+      .dock-label {
+        font-size: 9.5px;
+        font-weight: 700;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .dock-btn.active {
+        color: #091017;
+        background: #5ce1e6;
+        border-color: #9ff3f6;
+      }
+      .dock-collapse {
+        flex: 0 0 30px;
+        font-size: 16px;
+        color: #9fb0c8;
+        background: rgba(255, 255, 255, 0.06);
+      }
+      .context-panel {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 9px;
+        border-radius: 16px;
+        border: 1px solid rgba(92, 225, 230, 0.5);
+        background: rgba(14, 20, 28, 0.96);
+        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+        pointer-events: auto;
+        max-height: 46vh;
+        overflow-y: auto;
+      }
+      .context-panel[hidden] {
+        display: none;
+      }
+      .context-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .context-title {
+        font-size: 12.5px;
+        font-weight: 800;
+        color: #e8eef6;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .context-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 4px;
+        width: 100%;
+      }
+      .ctx-field {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 9px;
+        padding: 3px 5px;
+      }
+      .ctx-field span {
+        font-size: 9.5px;
+        font-weight: 800;
+        color: #7f92a6;
+      }
+      .ctx-field input {
+        width: 100%;
+        min-width: 0;
+        border: 0;
+        outline: none;
+        background: transparent;
+        color: #e8eef6;
+        font-size: 11.5px;
+        font-weight: 600;
+        text-align: right;
+        user-select: text;
+        touch-action: auto;
+      }
+      .danger-chip {
+        color: #fff5f5;
+        background: rgba(190, 52, 68, 0.9) !important;
+        border-color: rgba(255, 210, 210, 0.4) !important;
+      }
+      .long-press-ring {
+        position: fixed;
+        width: 68px;
+        height: 68px;
+        margin-left: -34px;
+        margin-top: -34px;
+        border-radius: 50%;
+        pointer-events: none;
+        z-index: 25;
+        filter: drop-shadow(0 0 8px rgba(92, 225, 230, 0.55));
+      }
+      .long-press-ring[hidden] {
+        display: none;
+      }
+      .long-press-fill {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background: conic-gradient(#5ce1e6 0deg, rgba(255, 255, 255, 0.16) 0deg);
+        -webkit-mask: radial-gradient(circle, transparent 17px, #000 18px);
+        mask: radial-gradient(circle, transparent 17px, #000 18px);
+      }
+      .pilot-pad {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 8px;
+        border-radius: 16px;
+        border: 1px solid rgba(92, 225, 230, 0.35);
+        background: rgba(14, 20, 28, 0.94);
+        pointer-events: auto;
+      }
+      .pilot-pad[hidden] {
+        display: none;
+      }
+      .pilot-hud {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #9fb4c9;
+        text-align: center;
+      }
+      .pilot-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        justify-content: center;
+      }
+      .pilot-stick {
+        position: relative;
+        width: 88px;
+        height: 88px;
+        flex: 0 0 88px;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: radial-gradient(circle at 50% 50%, rgba(92, 225, 230, 0.16), rgba(20, 24, 33, 0.9));
+        touch-action: none;
+      }
+      .pilot-knob {
+        position: absolute;
+        left: calc(50% - 15px);
+        top: calc(50% - 15px);
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        background: #5ce1e6;
+        box-shadow: 0 0 10px rgba(92, 225, 230, 0.8);
+      }
+      .pilot-throttle {
+        position: relative;
+        width: 26px;
+        height: 88px;
+        flex: 0 0 26px;
+        border-radius: 13px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(20, 24, 33, 0.9);
+        touch-action: none;
+      }
+      .pilot-throttle-knob {
+        position: absolute;
+        left: 2px;
+        width: 20px;
+        height: 14px;
+        border-radius: 7px;
+        background: #ffd166;
+      }
+      .pilot-buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        max-width: 190px;
+        justify-content: center;
+      }
+      .brake-btn {
+        background: rgba(255, 90, 95, 0.22);
+      }
+      .brake-btn.active {
+        background: #ff5a5f;
+        color: #1b0405;
+      }
+      @media (max-width: 420px) {
+        .tool-drawer {
+          max-height: 40vh;
+        }
+        .dock-icon {
+          font-size: 13px;
+        }
+        .dock-label {
+          font-size: 9px;
+        }
+        .pilot-stick {
+          width: 76px;
+          height: 76px;
+          flex-basis: 76px;
+        }
+        .pilot-throttle {
+          height: 76px;
+        }
+      }
     </style>
     <script type="importmap">
       {
         "imports": {
-          "three": "https://esm.sh/three@0.170.0"
+          "three": "https://esm.sh/three@0.170.0",
+          "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/"
         }
       }
     </script>
@@ -523,7 +810,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.22.0 · schema 5</span>
+            <span id="version-label" class="badge">v0.23.0 · schema 6</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
           </div>
 
@@ -538,14 +825,66 @@
         </div>
 
         <div class="hud-bottom-column" data-ui-control="true">
-          <div class="tab-bar" role="tablist" aria-label="편집 탭" data-ui-control="true">
-            <button id="btn-edit-paint" class="tab-btn active" type="button">그리기</button>
-            <button id="btn-edit-zone" class="tab-btn" type="button">구역</button>
-            <button id="btn-edit-entity" class="tab-btn" type="button">개체</button>
-            <button id="btn-edit-anchor" class="tab-btn" type="button">기준점</button>
-            <button id="btn-edit-scene" class="tab-btn" type="button">장면</button>
-            <button id="btn-ui-collapse" class="tab-btn collapse-btn" type="button" title="칩 줄 접기">접기</button>
+          <!-- 0.23.0 — 꾹 누르기 진행 링 · 파일럿 조종판 · 선택 컨텍스트 패널 -->
+          <div id="long-press-ring" class="long-press-ring" hidden>
+            <div id="long-press-fill" class="long-press-fill"></div>
           </div>
+
+          <div id="pilot-pad" class="pilot-pad" hidden data-ui-control="true">
+            <div id="pilot-hud" class="pilot-hud">파일럿 · 대기</div>
+            <div class="pilot-row">
+              <div id="pilot-stick" class="pilot-stick" aria-label="파일럿 핸들">
+                <div id="pilot-knob" class="pilot-knob"></div>
+              </div>
+              <div id="pilot-throttle" class="pilot-throttle" aria-label="스로틀">
+                <div id="pilot-throttle-knob" class="pilot-throttle-knob" style="bottom: 0%"></div>
+              </div>
+              <div class="pilot-buttons">
+                <button id="btn-pilot-draw" class="chip-btn" type="button">그리기 켬</button>
+                <button id="btn-pilot-brake" class="chip-btn brake-btn" type="button">브레이크</button>
+                <button id="btn-pilot-up" class="chip-btn" type="button">▲ 고도</button>
+                <button id="btn-pilot-down" class="chip-btn" type="button">▼ 고도</button>
+                <button id="btn-pilot-reset" class="chip-btn" type="button">리셋</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="context-panel" class="context-panel" hidden data-ui-control="true">
+            <div class="context-head">
+              <span id="context-title" class="context-title">선택</span>
+              <button id="btn-context-close" class="chip-btn" type="button">닫기</button>
+            </div>
+            <div id="context-meta" class="hud-note">—</div>
+            <input id="context-name-input" class="text-input" type="text" maxlength="24" placeholder="이름" />
+            <div class="context-grid">
+              <label class="ctx-field"><span>X</span><input id="ctx-pos-x" type="number" step="0.05" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>Y</span><input id="ctx-pos-y" type="number" step="0.05" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>Z</span><input id="ctx-pos-z" type="number" step="0.05" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>W</span><input id="ctx-size-x" type="number" step="0.05" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>H</span><input id="ctx-size-y" type="number" step="0.05" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>D</span><input id="ctx-size-z" type="number" step="0.05" inputmode="decimal" /></label>
+            </div>
+            <div class="chip-group" role="group" aria-label="기즈모">
+              <button id="btn-gizmo-move" class="chip-btn active" type="button">이동</button>
+              <button id="btn-gizmo-rotate" class="chip-btn" type="button">회전</button>
+              <button id="btn-gizmo-scale" class="chip-btn" type="button">크기</button>
+              <button id="btn-gizmo-snap" class="chip-btn active" type="button">스냅 5cm·15°</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="빠른 수정">
+              <button id="btn-drop-floor" class="chip-btn" type="button">바닥에 붙이기</button>
+              <button id="btn-reset-pivot" class="chip-btn" type="button">원점 리셋</button>
+              <button id="btn-delete-stroke" class="chip-btn" type="button" hidden>선 지우기</button>
+              <button id="btn-context-duplicate" class="chip-btn" type="button">복제</button>
+              <button id="btn-context-delete" class="chip-btn danger-chip" type="button">삭제</button>
+            </div>
+          </div>
+
+          <div id="tool-drawer" class="tool-drawer" data-ui-control="true">
+            <div class="drawer-head">
+              <span id="drawer-title" class="drawer-title">그리기 도구</span>
+              <button id="btn-drawer-close" class="chip-btn" type="button">닫기</button>
+            </div>
+            <div class="drawer-body">
 
           <div id="group-paint" class="tab-panel">
             <div class="mode-bar" data-ui-control="true">
@@ -555,6 +894,7 @@
                 <button id="btn-mode-air" class="chip-btn" type="button">공중</button>
                 <button id="btn-mode-slate" class="chip-btn" type="button">스케치판</button>
                 <button id="btn-mode-zone-snap" class="chip-btn" type="button">구역면</button>
+                <button id="btn-mode-pilot" class="chip-btn" type="button" title="핸들·스로틀로 공간을 주행하며 그리기">파일럿</button>
               </div>
               <div id="air-distance-group" class="chip-group" role="group" aria-label="공중 거리">
                 <button id="btn-dist-10" class="chip-btn" type="button" data-air-dist="1.0">1.0m</button>
@@ -613,61 +953,7 @@
             <div class="chip-group" role="group" aria-label="구역 면 그리기">
               <button id="btn-zone-snap" class="chip-btn" type="button">면에 그리기</button>
             </div>
-            <div class="chip-group" role="group" aria-label="연쇄 규칙">
-              <button id="btn-chain-add" class="chip-btn" type="button">연쇄 만들기</button>
-              <button id="btn-chain-clear" class="chip-btn" type="button">연쇄 지움</button>
-            </div>
-            <input id="zone-name-input" class="text-input" type="text" maxlength="16" placeholder="구역 이름 (선택 후 입력)" />
-            <div id="zone-summary" class="hud-note">구역을 탭하면 회전·색·투명도·잠금을 바꿀 수 있습니다</div>
-            <div id="chain-summary" class="hud-note">연쇄 없음</div>
-          </div>
-
-          <div id="group-entity" class="tab-panel" hidden>
-            <div class="chip-group" role="group" aria-label="개체 배치">
-              <button id="btn-entity-cube" class="chip-btn" type="button">큐브</button>
-              <button id="btn-entity-sphere" class="chip-btn" type="button">구체</button>
-              <button id="btn-entity-pillar" class="chip-btn" type="button">기둥</button>
-              <button id="btn-entity-panel" class="chip-btn" type="button">패널</button>
-              <button id="btn-entity-banner" class="chip-btn" type="button">배너</button>
-              <button id="btn-entity-sticker" class="chip-btn" type="button">스티커</button>
-              <button id="btn-entity-image" class="chip-btn" type="button">포스터</button>
-            </div>
-            <div class="chip-group" role="group" aria-label="포스터 프리셋">
-              <button class="chip-btn" type="button" data-asset-preset="sale">세일</button>
-              <button class="chip-btn" type="button" data-asset-preset="open">오픈</button>
-              <button class="chip-btn" type="button" data-asset-preset="art">작품</button>
-              <button class="chip-btn" type="button" data-asset-preset="arrow">안내</button>
-              <button class="chip-btn" type="button" data-asset-preset="neon">네온</button>
-              <button class="chip-btn" type="button" data-asset-preset="safe">안전</button>
-              <button id="btn-image-upload" class="chip-btn" type="button">이미지 올리기</button>
-            </div>
-            <input id="entity-image-file" type="file" accept="image/*" hidden />
-            <div id="asset-summary" class="hud-note">이미지 0장 — [포스터]나 프리셋·업로드로 광고물·로고를 세워 보세요</div>
-            <div class="chip-group" role="group" aria-label="문구">
-              <button id="btn-text-color" class="chip-btn" type="button">글자색</button>
-              <button id="btn-entity-hide" class="chip-btn" type="button">보이기/숨기기</button>
-            </div>
-            <div class="chip-group" role="group" aria-label="스티커 글자">
-              <button class="chip-btn glyph-chip" type="button" data-glyph="★">★</button>
-              <button class="chip-btn glyph-chip" type="button" data-glyph="→">→</button>
-              <button class="chip-btn glyph-chip" type="button" data-glyph="↑">↑</button>
-              <button class="chip-btn glyph-chip" type="button" data-glyph="ⓘ">ⓘ</button>
-              <button class="chip-btn glyph-chip" type="button" data-glyph="☕">☕</button>
-              <button class="chip-btn glyph-chip" type="button" data-glyph="🎨">🎨</button>
-              <button class="chip-btn glyph-chip" type="button" data-glyph="✓">✓</button>
-              <button class="chip-btn glyph-chip" type="button" data-glyph="!">!</button>
-            </div>
-            <input id="entity-text-input" class="text-input" type="text" maxlength="40" placeholder="배너 문구 (예: WELCOME · 3F 안내)" />
-            <div id="text-summary" class="hud-note">배너를 놓고 문구를 입력하면 공간에 글자가 섭니다</div>
-            <div class="chip-group" role="group" aria-label="선택 개체 편집">
-              <button id="btn-entity-bigger" class="chip-btn" type="button">크게</button>
-              <button id="btn-entity-smaller" class="chip-btn" type="button">작게</button>
-              <button id="btn-entity-duplicate" class="chip-btn" type="button">복제</button>
-              <button id="btn-align-center" class="chip-btn" type="button">가운데</button>
-              <button id="btn-align-x" class="chip-btn" type="button">X축</button>
-              <button id="btn-align-z" class="chip-btn" type="button">Z축</button>
-              <button id="btn-entity-delete" class="chip-btn" type="button">삭제</button>
-            </div>
+            <div class="drawer-section-title">동작 · 반응 · 연쇄 (선택 개체에 붙습니다)</div>
             <div class="chip-group" role="group" aria-label="이동 경로">
               <button id="btn-motion-p2p" class="chip-btn" type="button">왕복</button>
               <button id="btn-motion-route" class="chip-btn" type="button">경유지 경로</button>
@@ -704,9 +990,78 @@
             <div id="chain-summary-entity" class="hud-note">연쇄 없음</div>
             <div id="motion-summary" class="hud-note">개체를 고르면 조합을 붙일 수 있습니다</div>
             <div id="trigger-summary" class="hud-note">반응 없음</div>
+            <div class="chip-group" role="group" aria-label="연쇄 규칙">
+              <button id="btn-chain-add" class="chip-btn" type="button">연쇄 만들기</button>
+              <button id="btn-chain-clear" class="chip-btn" type="button">연쇄 지움</button>
+            </div>
+            <input id="zone-name-input" class="text-input" type="text" maxlength="16" placeholder="구역 이름 (선택 후 입력)" />
+            <div id="zone-summary" class="hud-note">구역을 탭하면 회전·색·투명도·잠금을 바꿀 수 있습니다</div>
+            <div id="chain-summary" class="hud-note">연쇄 없음</div>
+          </div>
+
+          <div id="group-entity" class="tab-panel" hidden>
+            <div class="drawer-section-title">3D 모델 — 다른 툴에서 만든 모델을 가져와 다듬기</div>
+            <div class="chip-group" role="group" aria-label="3D 모델">
+              <button id="btn-entity-model" class="chip-btn" type="button">3D 모델 놓기</button>
+              <button id="btn-model-upload" class="chip-btn" type="button">모델 올리기</button>
+              <button class="chip-btn" type="button" data-model-preset="rocket">로켓</button>
+              <button class="chip-btn" type="button" data-model-preset="chair">의자</button>
+              <button class="chip-btn" type="button" data-model-preset="sign">이정표</button>
+            </div>
+            <input id="model-file" type="file" accept=".glb,.gltf,.obj" hidden />
+            <div id="model-summary" class="hud-note">3D 모델 0개 — [모델 올리기] 또는 샘플 프리셋으로 시작하세요</div>
+            <div class="drawer-section-title">기본 도형</div>
+            <div class="chip-group" role="group" aria-label="개체 배치">
+              <button id="btn-entity-cube" class="chip-btn" type="button">큐브</button>
+              <button id="btn-entity-sphere" class="chip-btn" type="button">구체</button>
+              <button id="btn-entity-pillar" class="chip-btn" type="button">기둥</button>
+              <button id="btn-entity-panel" class="chip-btn" type="button">패널</button>
+              <button id="btn-entity-banner" class="chip-btn" type="button">배너</button>
+              <button id="btn-entity-sticker" class="chip-btn" type="button">스티커</button>
+              <button id="btn-entity-image" class="chip-btn" type="button">포스터</button>
+            </div>
+            <div class="drawer-section-title">포스터·로고</div>
+            <div class="chip-group" role="group" aria-label="포스터 프리셋">
+              <button class="chip-btn" type="button" data-asset-preset="sale">세일</button>
+              <button class="chip-btn" type="button" data-asset-preset="open">오픈</button>
+              <button class="chip-btn" type="button" data-asset-preset="art">작품</button>
+              <button class="chip-btn" type="button" data-asset-preset="arrow">안내</button>
+              <button class="chip-btn" type="button" data-asset-preset="neon">네온</button>
+              <button class="chip-btn" type="button" data-asset-preset="safe">안전</button>
+              <button id="btn-image-upload" class="chip-btn" type="button">이미지 올리기</button>
+            </div>
+            <input id="entity-image-file" type="file" accept="image/*" hidden />
+            <div id="asset-summary" class="hud-note">이미지 0장 — [포스터]나 프리셋·업로드로 광고물·로고를 세워 보세요</div>
+            <div class="chip-group" role="group" aria-label="문구">
+              <button id="btn-text-color" class="chip-btn" type="button">글자색</button>
+              <button id="btn-entity-hide" class="chip-btn" type="button">보이기/숨기기</button>
+            </div>
+            <div class="drawer-section-title">스티커 글자</div>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="★">★</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="→">→</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="↑">↑</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="ⓘ">ⓘ</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="☕">☕</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="🎨">🎨</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="✓">✓</button>
+              <button class="chip-btn glyph-chip" type="button" data-glyph="!">!</button>
+            </div>
+            <input id="entity-text-input" class="text-input" type="text" maxlength="40" placeholder="배너 문구 (예: WELCOME · 3F 안내)" />
+            <div id="text-summary" class="hud-note">배너를 놓고 문구를 입력하면 공간에 글자가 섭니다</div>
+            <div class="drawer-section-title">선택 개체 다듬기</div>
+            <div class="chip-group" role="group" aria-label="선택 개체 편집">
+              <button id="btn-entity-bigger" class="chip-btn" type="button">크게</button>
+              <button id="btn-entity-smaller" class="chip-btn" type="button">작게</button>
+              <button id="btn-entity-duplicate" class="chip-btn" type="button">복제</button>
+              <button id="btn-align-center" class="chip-btn" type="button">가운데</button>
+              <button id="btn-align-x" class="chip-btn" type="button">X축</button>
+              <button id="btn-align-z" class="chip-btn" type="button">Z축</button>
+              <button id="btn-entity-delete" class="chip-btn" type="button">삭제</button>
+            </div>
           </div>
 
           <div id="group-anchor" class="tab-panel" hidden>
+            <div class="drawer-section-title">공간 기준점 (GPS·수동 보정)</div>
             <div class="chip-group" role="group" aria-label="GPS 기준점">
               <button id="btn-geo-start" class="chip-btn" type="button">GPS 켜기</button>
               <button id="btn-geo-stop" class="chip-btn" type="button">GPS 끄기</button>
@@ -725,6 +1080,11 @@
               <button id="btn-geo-z-plus" class="chip-btn" type="button">Z+</button>
               <button id="btn-geo-reset" class="chip-btn" type="button">수동 0</button>
             </div>
+            <div class="drawer-section-title">전체 지우기 (두 번 눌러 확인)</div>
+            <div class="chip-group" role="group" aria-label="전체 지우기">
+              <button id="btn-clear" class="chip-btn danger-chip" type="button" disabled>전체 지우기</button>
+            </div>
+            <div class="hud-note">선을 모두 지우려면 버튼을 3초 안에 두 번 누르세요.</div>
           </div>
 
           <div id="group-scene" class="tab-panel" hidden>
@@ -772,6 +1132,9 @@
             <div id="scene-status" class="hud-note">장면 · 아직 저장 없음</div>
           </div>
 
+            </div>
+          </div>
+
           <div id="walk-pad" class="walk-pad" hidden>
             <button id="btn-walk-forward" class="chip-btn" type="button">▲ 앞</button>
             <button id="btn-walk-left" class="chip-btn" type="button">◀ 좌</button>
@@ -779,12 +1142,20 @@
             <button id="btn-walk-back" class="chip-btn" type="button">▼ 뒤</button>
           </div>
 
+          <div class="dock-bar" role="tablist" aria-label="도구함" data-ui-control="true">
+            <button id="btn-edit-paint" class="dock-btn active" type="button"><span class="dock-icon">✏️</span><span class="dock-label">그리기</span></button>
+            <button id="btn-edit-entity" class="dock-btn" type="button"><span class="dock-icon">🧊</span><span class="dock-label">3D모델</span></button>
+            <button id="btn-edit-zone" class="dock-btn" type="button"><span class="dock-icon">▭</span><span class="dock-label">구역·동작</span></button>
+            <button id="btn-edit-scene" class="dock-btn" type="button"><span class="dock-icon">🎬</span><span class="dock-label">장면·공유</span></button>
+            <button id="btn-edit-anchor" class="dock-btn" type="button"><span class="dock-icon">⚙️</span><span class="dock-label">설정</span></button>
+            <button id="btn-ui-collapse" class="dock-btn dock-collapse" type="button" title="도구함 접기">⌄</button>
+          </div>
+
           <div class="hud-bottom" data-ui-control="true">
             <button id="btn-start-ar" class="action-btn" type="button">AR 시작</button>
             <button id="btn-preview" class="action-btn secondary" type="button">미리보기</button>
             <button id="btn-undo-stroke" class="action-btn secondary" type="button" disabled>되돌리기</button>
             <button id="btn-redo-stroke" class="action-btn secondary" type="button" disabled>다시 실행</button>
-            <button id="btn-clear" class="action-btn danger" type="button" disabled>전체 지우기</button>
             <button id="btn-stop" class="action-btn secondary" type="button" disabled>종료</button>
           </div>
         </div>
@@ -1041,6 +1412,57 @@
         onSceneOpenShare: () => {
           if (controller) controller.applySharedScene();
         },
+        onGizmoMode: (mode) => {
+          if (controller) controller.setGizmoMode(mode);
+        },
+        onToggleGizmoSnap: () => {
+          if (controller) controller.toggleGizmoSnap();
+        },
+        onDropToFloor: () => {
+          if (controller) controller.dropSelectedToFloor();
+        },
+        onResetPivot: () => {
+          if (controller) controller.resetSelectedPivot();
+        },
+        onSetPositionAxis: (axis, value) => {
+          if (controller) controller.setSelectedPositionAxis(axis, value);
+        },
+        onSetSizeAxis: (axis, value) => {
+          if (controller) controller.setSelectedSizeAxis(axis, value);
+        },
+        onRenameSelection: (name) => {
+          if (controller) controller.setSelectedName(name);
+        },
+        onDeleteSelection: () => {
+          if (!controller) return;
+          const selection = controller.getStateSnapshot().selection;
+          if (selection && selection.kind === "stroke") controller.deleteSelectedStroke();
+          else controller.deleteSelectedEntity();
+        },
+        onModelPreset: (presetId) => {
+          if (controller) controller.applyModelPreset(presetId);
+        },
+        onModelFile: (file) => {
+          if (controller) controller.importModelFile(file);
+        },
+        onPilotSteer: (x, y) => {
+          if (controller) controller.setPilotSteer(x, y);
+        },
+        onPilotThrottle: (value) => {
+          if (controller) controller.setPilotThrottle(value);
+        },
+        onPilotBrake: (on) => {
+          if (controller) controller.setPilotBrakeInput(on);
+        },
+        onPilotAltitude: (direction) => {
+          if (controller) controller.nudgePilotAltitude(direction);
+        },
+        onPilotDraw: () => {
+          if (controller) controller.togglePilotDrawAction();
+        },
+        onPilotReset: () => {
+          if (controller) controller.resetPilotAction();
+        },
       });
 
       controller = new XRSessionController({
@@ -1051,6 +1473,9 @@
         },
         onStateChange: (state) => {
           hud.setSessionState(state);
+        },
+        onLongPress: (payload) => {
+          hud.showLongPressRing(payload);
         },
       });
 

@@ -1,7 +1,7 @@
-// [MODULE] src/config.js — 앱/스키마 버전, 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·스케치판, 범용 모션(경로+레이어), GPS 기준점·장면 저장 상수 정의
+// [MODULE] src/config.js — 앱/스키마 버전, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.22.0";
-export const SCHEMA_VERSION = 5;
+export const APP_VERSION = "0.23.0";
+export const SCHEMA_VERSION = 6;
 
 export const DRAW_MODES = {
   PHONE_BRUSH: "phoneBrush",
@@ -9,6 +9,7 @@ export const DRAW_MODES = {
   AIR: "air",
   SLATE: "slate",
   ZONE_SNAP: "zoneSnap", // 0.13.0 — 선택한 구역의 벽면/바닥에 자석처럼 붙는 그리기
+  PILOT: "pilot", // 0.23.0 — 조종사(파일럿) 모드: 핸들·스로틀로 공간을 주행하며 붓끝으로 그리기
 };
 
 // 상단 HUD 편집 탭 — 그리기(0.4.0 기능 유지) / 공간 구역 / 개체 제어 / 기준점(0.6.0) / 장면(0.7.0 저장·불러오기)
@@ -482,6 +483,7 @@ export const ENTITY_CONFIG = {
     BANNER: "banner", // 0.14.0 — 공간에 세우는 3D 문자 배너
     STICKER: "sticker", // 0.14.0 — 글리프(이모지·기호) 스티커 스탬프
     IMAGE: "image", // 0.20.0 — 이미지 포스터·로고 패널(자산 참조 imageId)
+    MODEL: "model", // 0.23.0 — 외부/프리셋 3D 모델(자산 참조 modelId)
   },
   labels: {
     cube: "큐브",
@@ -491,6 +493,7 @@ export const ENTITY_CONFIG = {
     banner: "배너",
     sticker: "스티커",
     image: "포스터",
+    model: "3D모델",
   },
   defaultSizes: {
     cube: [0.25, 0.25, 0.25],
@@ -500,6 +503,7 @@ export const ENTITY_CONFIG = {
     banner: [0.9, 0.26, 0.02],
     sticker: [0.24, 0.24, 0.02],
     image: [0.7, 0.9, 0.02],
+    model: [0.6, 0.6, 0.6],
   },
   colors: {
     cube: 0x6ea8ff,
@@ -509,6 +513,7 @@ export const ENTITY_CONFIG = {
     banner: 0x0b1220,
     sticker: 0x38bdf8,
     image: 0x1b2230,
+    model: 0x9fb4c9,
   },
   placeDistanceMeters: 1.2,
   placeLiftMeters: 0.02,
@@ -651,7 +656,7 @@ export const GEO_CONFIG = {
  * 모든 좌표는 로컬 앵커 원점 기준 미터(m) 좌표로 저장하고, 기기 절대좌표·Three.js 객체는 섞지 않는다.
  */
 export const SCENE_CONFIG = {
-  schemaVersion: 5,
+  schemaVersion: 6,
   storageKey: "ar_space_paint:v2:autosave",
   metaKey: "ar_space_paint:v2:meta",
   corruptKeyPrefix: "ar_space_paint:corrupt:",
@@ -673,3 +678,102 @@ export const SESSION_CONFIG = {
   tapMoveThresholdNdc: 0.025, // NDC 기준 — 이보다 적게 움직이면 '탭'
   tapMaxDurationMs: 700, // 탭으로 볼 최대 누름 시간 — 길게 누른 뒤 떼면 탭으로 보지 않는다
 };
+
+/**
+ * 외부 3D 모델 (0.23.0) — 다른 곳에서 만든 .glb/.gltf/.obj 를 공간에 세우고 다듬는다.
+ * 모델은 장면 models[] 에 data URL 로 담고 개체(modelId)가 참조한다.
+ * 자체 완결형 파일만 받는다(.gltf 의 외부 .bin/텍스처 참조 거부) — 공유·저장이 한 파일로 끝나게.
+ */
+export const MODEL_CONFIG = {
+  MAX_COUNT: 8,
+  maxFileBytes: 1500000, // 원본 기준 1.5MB — localStorage 자동 저장·공유 링크 크기를 지키는 현실적 상한
+  maxDataUrlLength: 2200000,
+  nameMaxLength: 24,
+  formats: [
+    { id: "glb", label: "GLB", ext: [".glb"], mime: ["model/gltf-binary", "application/octet-stream"] },
+    { id: "gltf", label: "glTF", ext: [".gltf"], mime: ["model/gltf+json", "application/json", "text/plain"] },
+    { id: "obj", label: "OBJ", ext: [".obj"], mime: ["text/plain", "application/octet-stream", ""] },
+  ],
+  accept: ".glb,.gltf,.obj",
+  defaultHeightMeters: 0.6, // 놓을 때 모델이 차지하는 기본 높이
+  presets: [
+    { id: "rocket", name: "로켓", label: "로켓" },
+    { id: "chair", name: "의자", label: "의자" },
+    { id: "sign", name: "이정표", label: "이정표" },
+  ],
+  maxPlacementHistory: 8,
+};
+
+/**
+ * 3D 편집 기즈모 (0.23.0) — Blender/Unity 식 이동·회전·스케일 핸들.
+ * 화면 좌표 광선과 핸들 축의 최근접점으로 이동량을 계산해 손가락 드래그로 다룬다.
+ */
+export const GIZMO_CONFIG = {
+  MODES: { MOVE: "move", ROTATE: "rotate", SCALE: "scale" },
+  modeLabels: { move: "이동", rotate: "회전", scale: "크기" },
+  axisColors: { x: 0xff5a5f, y: 0x4ade80, z: 0x38bdf8, uniform: 0xffd166 },
+  lengthMeters: 0.38, // 개체 크기에 맞춰 늘어난다(아래 factor)
+  lengthFactor: 0.9,
+  minLengthMeters: 0.16,
+  handleRadiusMeters: 0.02,
+  pickTolerance: 0.055, // 광선–핸들 거리 허용치(손가락 두께)
+  ringRadiusFactor: 0.62,
+  ringTolerance: 0.07,
+  snapMeters: 0.05,
+  snapDegrees: 15,
+  fineSnapDegrees: 5,
+  maxRotationRad: Math.PI * 2,
+  scaleSensitivity: 1.0,
+  minAxisScale: 0.05,
+};
+
+/**
+ * 조종사(파일럿) 그리기 모드 (0.23.0) — 핸들로 방향을 잡고 페달·스로틀로 전진/후진하며 붓끝으로 그린다.
+ * 미리보기에서는 시점 자체가 공간을 주행한다. AR 에서는 사용자가 직접 걷기 때문에 '그리는 붓대'(리그)가 주행한다.
+ */
+export const PILOT_CONFIG = {
+  defaultMaxSpeedMPS: 1.4,
+  minSpeedMPS: 0.1,
+  maxSpeedMPS: 4.0,
+  reverseRatio: 0.6, // 후진 최고 속도 = 전진의 60%
+  accelerationMPS2: 1.8,
+  brakeMPS2: 3.2,
+  coastMPS2: 0.6, // 스로틀 0 일 때 자연 감속
+  yawRateRadPerSec: 1.5,
+  pitchRateRadPerSec: 1.1,
+  maxPitchRad: 1.05,
+  steerSmoothingPerSecond: 7.5,
+  steerReturnPerSecond: 4.0,
+  altitudeStepMeters: 0.15,
+  altitudeHoldStepMeters: 0.2,
+  minAltitudeMeters: -1.0,
+  maxAltitudeMeters: 6.0,
+  brushTipDistanceMeters: 1.0,
+  eyeLiftMeters: 0.12,
+  boundsRadiusMeters: 14.0,
+  maxFrameStepSeconds: 0.05,
+  hudUpdateIntervalSeconds: 0.1,
+  resetMessage: "파일럿 리그를 제자리로 되돌렸습니다",
+};
+
+/**
+ * 꾹 누르기 객체 인식 (0.23.0) — 눈앞의 개체를 450ms 누르면 인식해 즉시 편집으로 들어간다.
+ * 이동 허용치는 NDC 기준이며, 그리기 중 눌렀어도 움직이지 않았으면 획은 버려진다(1점 획).
+ */
+export const LONG_PRESS_CONFIG = {
+  holdMs: 450,
+  moveToleranceNdc: 0.022,
+  ringSizePx: 68,
+  strokePickThresholdMeters: 0.05,
+  strokePickMaxDistanceMeters: 6.0,
+  cancelMessage: "",
+};
+
+/** 선택 상태·컨텍스트 패널 (0.23.0) — 꾹 눌러 인식한 대상의 이름·위치·크기·동작을 한 패널에서 다룬다 */
+export const SELECTION_CONFIG = {
+  kinds: { ENTITY: "entity", ZONE: "zone", STROKE: "stroke" },
+  kindLabels: { entity: "개체", zone: "구역", stroke: "그린 선" },
+  positionStepMeters: 0.05,
+  sizeStepMeters: 0.05,
+};
+

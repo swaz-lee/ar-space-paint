@@ -32,6 +32,11 @@ import {
   ASSET_CONFIG,
   STAGE_CONFIG,
   PLACE_CONFIG,
+  MODEL_CONFIG,
+  GIZMO_CONFIG,
+  PILOT_CONFIG,
+  LONG_PRESS_CONFIG,
+  SELECTION_CONFIG,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -44,6 +49,33 @@ import { InteractionManager, describeTriggers } from "./interaction.js";
 import { GazeTracker } from "./gaze.js";
 import { normalizeAsset, normalizeAssets, upsertAsset, findAsset, nextAssetId, describeAssets } from "./assets.js";
 import { presetAsset } from "./asset-presets.js";
+import { normalizeModel, normalizeModels, upsertModel, findModel, nextModelId, describeModels } from "./models.js";
+import { validateModelFileMeta, inspectModelBytes, bytesToDataUrl, dataUrlToBytes, dataUrlToText } from "./model-import.js";
+import {
+  pickGizmoHandle,
+  applyGizmoDrag,
+  gizmoLengthFor,
+  dropToFloor,
+  resetPose,
+} from "./gizmo.js";
+import {
+  createPilotState,
+  stepPilot,
+  pilotTip,
+  pilotCameraPose,
+  setPilotSteer,
+  setPilotThrottle,
+  setPilotBrake,
+  setPilotDraw,
+  togglePilotDraw,
+  nudgePilotAltitude,
+  resetPilot,
+  pilotSnapshot,
+  describePilot,
+  forwardVector,
+  headingDegrees,
+} from "./pilot.js";
+import { LongPressTracker } from "./long-press.js";
 import { normalizePlaces, upsertPlace, removePlace, findMatchingPlace, offsetLatLon, nextPlaceId, describePlaces } from "./places.js";
 import { encodeShareCode, decodeShareCode, buildShareUrl, parseShareHash } from "./share.js";
 import {
@@ -89,11 +121,12 @@ const TAP_MOVE_THRESHOLD = SESSION_CONFIG.tapMoveThresholdNdc; // NDC 기준 —
 const WARNING_FLASH_MS = 1500;
 
 export class XRSessionController {
-  constructor({ container, overlayRoot, onStatusChange, onStateChange }) {
+  constructor({ container, overlayRoot, onStatusChange, onStateChange, onLongPress }) {
     this.container = container;
     this.overlayRoot = overlayRoot;
     this.onStatusChange = onStatusChange || (() => {});
     this.onStateChange = onStateChange || (() => {});
+    this.onLongPress = onLongPress || (() => {});
 
     this.drawMode = DRAW_CONFIG.defaultMode; // 'phoneBrush' | 'surface' | 'air'
     this.editMode = EDIT_MODES.PAINT; // 'paint' | 'zone' | 'entity'
@@ -123,6 +156,22 @@ export class XRSessionController {
     // 이미지 자산(0.20.0) — 장면과 함께 저장되는 포스터·로고 목록
     this.assets = [];
     this.selectedAssetPreset = ASSET_CONFIG.presets[0].id;
+    // 3D 모델 자산(0.23.0) — 장면 models[] 에 담고 개체(modelId)가 참조한다
+    this.models = [];
+    this.selectedModelPreset = MODEL_CONFIG.presets[0].id;
+    this._modelImportBusy = false;
+    // 기즈모·선택 상태(0.23.0)
+    this.gizmoMode = GIZMO_CONFIG.MODES.MOVE;
+    this.gizmoSnap = true;
+    this._gizmoDrag = null;
+    this._selection = { kind: null, id: null };
+    this._strokeSelection = null; // { id, center, size }
+    // 꾹 누르기 객체 인식(0.23.0)
+    this.longPress = new LongPressTracker(LONG_PRESS_CONFIG);
+    this._longPressActive = false;
+    // 파일럿 그리기 모드(0.23.0) — 실행 중에만 쓰는 주행 상태
+    this.pilotState = null;
+    this._pilotHudAccumulator = 0;
     this.bannerText = "WELCOME";
     this.stickerGlyph = TEXT_CONFIG.glyphs[0];
 
@@ -389,6 +438,22 @@ export class XRSessionController {
         selectedPreset: this.selectedAssetPreset,
         selectedImageId: selectedEntity ? selectedEntity.imageId || null : null,
       },
+      models: {
+        count: this.models.length,
+        summary: describeModels(this.models),
+        selectedPreset: this.selectedModelPreset,
+        selectedModelId: selectedEntity ? selectedEntity.modelId || null : null,
+        list: this.models.map((model) => ({ id: model.id, name: model.name, format: model.format })),
+      },
+      gizmo: {
+        mode: this.gizmoMode,
+        snap: Boolean(this.gizmoSnap),
+        visible: Boolean(selectedEntity && this.isRunning),
+        activeAxis: this._gizmoDrag ? this._gizmoDrag.axis : null,
+      },
+      selection: this._selectionInfo(),
+      pilot: pilotSnapshot(this.pilotState),
+      pilotMode: this.drawMode === DRAW_MODES.PILOT,
       creator: { name: this.creatorName },
       places: {
         count: this.places.length,
@@ -492,6 +557,718 @@ export class XRSessionController {
     this.onStatusChange({ message, mode: this._getHudModeLabel() });
   }
 
+  // ===================== 꾹 누르기 선택 · 컨텍스트 패널 (0.23.0) =====================
+
+  /** 개체 이름 — 문구가 있으면 문구, 모델이면 모델 이름, 아니면 종류 이름 */
+  _entityLabel(entity) {
+    if (!entity) return "";
+    if (entity.text && entity.text.content) return entity.text.content;
+    if (entity.kind === ENTITY_CONFIG.KINDS.MODEL && entity.modelId) {
+      const model = findModel(this.models, entity.modelId);
+      if (model) return model.name;
+    }
+    if (entity.kind === ENTITY_CONFIG.KINDS.IMAGE) {
+      const found = (this.assets || []).find((item) => item.id === entity.imageId);
+      if (found) return found.name;
+    }
+    return `${ENTITY_CONFIG.labels[entity.kind] || "개체"} ${entity.id}`;
+  }
+
+  /** 컨텍스트 패널이 쓰는 선택 정보 — 이름·위치·크기·동작·복제/삭제 가능 여부 */
+  _selectionInfo() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (entity) {
+      const pose = entity.pose || {};
+      const model = entity.modelId ? findModel(this.models, entity.modelId) : null;
+      return {
+        kind: SELECTION_CONFIG.kinds.ENTITY,
+        id: entity.id,
+        label: this._entityLabel(entity),
+        kindLabel: ENTITY_CONFIG.labels[entity.kind] || "개체",
+        position: [entity.center[0], entity.center[1], entity.center[2]],
+        size: [entity.size[0], entity.size[1], entity.size[2]],
+        rotation: {
+          x: Math.round(((pose.rotationX || 0) * 180) / Math.PI),
+          y: Math.round(((pose.rotationY || 0) * 180) / Math.PI),
+          z: Math.round(((pose.rotationZ || 0) * 180) / Math.PI),
+        },
+        motion: entity.motion ? describeMotion(entity.motion) : "이동 없음",
+        trigger: entity.trigger ? TRIGGER_CONFIG.kindLabels[entity.trigger.kind] || "반응" : "반응 없음",
+        hidden: Boolean(entity.hidden),
+        modelName: model ? model.name : null,
+        editable: true,
+        zoneLocked: false,
+      };
+    }
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (zone) {
+      const foreign = Boolean(zone.owner && zone.owner !== this.creatorName);
+      return {
+        kind: SELECTION_CONFIG.kinds.ZONE,
+        id: zone.id,
+        label: zone.label,
+        kindLabel: "구역",
+        position: [zone.center[0], zone.center[1], zone.center[2]],
+        size: [zone.size[0], zone.size[1], zone.size[2]],
+        rotation: { x: 0, y: Math.round(((zone.rotationY || 0) * 180) / Math.PI), z: 0 },
+        motion: "",
+        trigger: "",
+        hidden: false,
+        modelName: null,
+        editable: !zone.locked && !foreign,
+        zoneLocked: Boolean(zone.locked || foreign),
+      };
+    }
+    if (this._strokeSelection) {
+      const info = this._strokeSelection;
+      return {
+        kind: SELECTION_CONFIG.kinds.STROKE,
+        id: info.id,
+        label: `그린 선 ${info.id}`,
+        kindLabel: "그린 선",
+        position: info.center,
+        size: info.size,
+        rotation: { x: 0, y: 0, z: 0 },
+        motion: "",
+        trigger: "",
+        hidden: false,
+        modelName: null,
+        editable: true,
+        zoneLocked: false,
+      };
+    }
+    return { kind: null, id: null, label: "", kindLabel: "", position: [0, 0, 0], size: [0, 0, 0], rotation: { x: 0, y: 0, z: 0 }, motion: "", trigger: "", hidden: false, modelName: null, editable: false, zoneLocked: false };
+  }
+
+  /** 선택을 모두 통퇴 — 기즈모·하이라이트도 감춘다 */
+  clearSelection() {
+    this.entityManager.select(null);
+    this.zoneManager.select(null);
+    this._strokeSelection = null;
+    this._selection = { kind: null, id: null };
+    this._syncObjects();
+    this._emitState();
+    return true;
+  }
+
+  /** 기즈모 표시 갱신 — 선택 개체가 있고 실행 중일 때만 */
+  _syncGizmo() {
+    if (!this.sceneManager || !this.sceneManager.setGizmo) return;
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (entity && this.isRunning && !entity.hidden) {
+      this.sceneManager.setGizmo({
+        visible: true,
+        center: [entity.center[0], entity.center[1], entity.center[2]],
+        size: [entity.size[0], entity.size[1], entity.size[2]],
+        mode: this.gizmoMode,
+        length: gizmoLengthFor(entity.size),
+        activeAxis: this._gizmoDrag ? this._gizmoDrag.axis : null,
+      });
+    } else {
+      this.sceneManager.setGizmo({ visible: false });
+    }
+    if (this._strokeSelection) {
+      this.sceneManager.setPickHighlight({ center: this._strokeSelection.center, size: this._strokeSelection.size });
+    } else {
+      this.sceneManager.setPickHighlight(null);
+    }
+  }
+
+  setGizmoMode(mode) {
+    const valid = [GIZMO_CONFIG.MODES.MOVE, GIZMO_CONFIG.MODES.ROTATE, GIZMO_CONFIG.MODES.SCALE];
+    if (!valid.includes(mode)) return null;
+    this.gizmoMode = mode;
+    this._syncGizmo();
+    this._emitState();
+    this._status(`${GIZMO_CONFIG.modeLabels[mode]} 기즈모 — 개체의 색 축을 끌어 ${GIZMO_CONFIG.modeLabels[mode]}하세요.`);
+    return mode;
+  }
+
+  toggleGizmoSnap(force = null) {
+    this.gizmoSnap = force === null ? !this.gizmoSnap : Boolean(force);
+    this._emitState();
+    this._status(
+      this.gizmoSnap
+        ? `스냅 켜짐 — 이동 ${GIZMO_CONFIG.snapMeters * 100}cm·회전 ${GIZMO_CONFIG.snapDegrees}° 단위로 맞춰집니다.`
+        : "스냅 꺼짐 — 손가락 움직임 그대로 미세하게 다룰 수 있습니다."
+    );
+    return this.gizmoSnap;
+  }
+
+  /** 화면 좌표 → 광선(배열) — 기즈모·길게 누름 판정 공통 */
+  _pointerRay(pointer = null) {
+    const camera = this.sceneManager.camera;
+    if (!camera) return null;
+    const ptr = pointer || this._latestPointer || { ndcX: 0, ndcY: 0 };
+    return this.hitTestManager.cameraRay(ptr.ndcX ?? 0, ptr.ndcY ?? 0, camera);
+  }
+
+  /** 포인터 아래에 기즈모 핸들이 있으면 잡는다. 반환: 잡았는지 */
+  _beginGizmoDrag(pointer = null) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity || !this.isRunning) return false;
+    const ray = this._pointerRay(pointer);
+    if (!ray) return false;
+    const handle = pickGizmoHandle({
+      origin: [entity.center[0], entity.center[1], entity.center[2]],
+      mode: this.gizmoMode,
+      ray,
+      size: entity.size,
+    });
+    if (!handle) return false;
+    this._gizmoDrag = {
+      entityId: entity.id,
+      mode: handle.mode,
+      axis: handle.axis,
+      length: handle.length,
+      axisParam: handle.axisParam,
+      angle: handle.angle,
+      startCenter: [entity.center[0], entity.center[1], entity.center[2]],
+      startSize: [entity.size[0], entity.size[1], entity.size[2]],
+      startPose: { ...(entity.pose || {}) },
+      changed: false,
+    };
+    this._finishCurrentStrokeAndUnlock();
+    this._syncGizmo();
+    this._emitState();
+    this._status(`${GIZMO_CONFIG.modeLabels[handle.mode] || "이동"} · ${handle.axis.toUpperCase()} 축을 잡았습니다 — 끌어서 옮기세요.`);
+    return true;
+  }
+
+  _updateGizmoDrag(pointer = null) {
+    const drag = this._gizmoDrag;
+    if (!drag) return false;
+    const entity = this.entityManager.get(drag.entityId);
+    if (!entity) {
+      this._gizmoDrag = null;
+      return false;
+    }
+    const ray = this._pointerRay(pointer);
+    if (!ray) return false;
+    const result = applyGizmoDrag({
+      mode: drag.mode,
+      axis: drag.axis,
+      start: {
+        center: drag.startCenter,
+        size: drag.startSize,
+        pose: drag.startPose,
+        length: drag.length,
+        axisParam: drag.axisParam,
+        angle: drag.angle,
+      },
+      ray,
+      snap: this.gizmoSnap,
+    });
+    if (!result) return false;
+
+    if (drag.mode === "move" && result.center) {
+      const moved = this.entityManager.moveTo(entity.id, result.center, {
+        container: this._zoneContainerFor(entity),
+        extraObstacles: this._extraObstaclesFor(entity),
+      });
+      if (!moved.ok) {
+        this._flashWarning({ entityIds: moved.blockedBy, message: "다른 개체·구역과 겹칩니다 — 이 방향으로는 더 못 갑니다." });
+        return false;
+      }
+    } else if (drag.mode === "scale" && result.size) {
+      const resized = this.entityManager.resize(entity.id, result.size, {
+        container: this._zoneContainerFor(entity),
+        extraObstacles: this._extraObstaclesFor(entity),
+      });
+      if (!resized.ok) {
+        this._flashWarning({ entityIds: resized.blockedBy, message: "이 크기로는 구역·다른 개체와 겹칩니다." });
+        return false;
+      }
+    } else if (drag.mode === "rotate" && result.pose) {
+      this.entityManager.setPose(entity.id, result.pose);
+    }
+    drag.changed = true;
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    return true;
+  }
+
+  _endGizmoDrag() {
+    const drag = this._gizmoDrag;
+    this._gizmoDrag = null;
+    if (!drag) return false;
+    if (drag.changed) {
+      const label = drag.mode === "move" ? "기즈모 이동" : drag.mode === "scale" ? "기즈모 크기" : "기즈모 회전";
+      this._recordHistory(label);
+      this._touchScene();
+    }
+    this._syncGizmo();
+    this._emitState();
+    return true;
+  }
+
+  /** 선택 개체를 바닥에 붙인다 */
+  dropSelectedToFloor() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) return { ok: false, reason: "noSelection" };
+    if (!this._ensureEntityEditable(entity)) return { ok: false, reason: "locked" };
+    const floorY = this._floorYFor(entity);
+    const next = dropToFloor(entity.center, entity.size, floorY);
+    const moved = this.entityManager.moveTo(entity.id, next, {
+      container: this._zoneContainerFor(entity),
+      extraObstacles: this._extraObstaclesFor(entity),
+    });
+    if (!moved.ok) {
+      this._flashWarning({ entityIds: moved.blockedBy, message: "바닥으로 내리면 다른 개체와 겹칩니다." });
+      return { ok: false, reason: "blocked" };
+    }
+    this._recordHistory("바닥 정렬");
+    this._syncObjects();
+    this._touchScene();
+    this._status("바닥에 맞췄습니다 — 개체 밑면이 바닥에 닿습니다.");
+    this._emitState();
+    return { ok: true };
+  }
+
+  _floorYFor(entity) {
+    const zoneBox = entity.zoneId ? this.zoneManager.box(entity.zoneId) : null;
+    if (zoneBox) return zoneBox.min[1] + ENTITY_CONFIG.zoneMarginMeters;
+    const hit = this._surfacePoint(this._pointerNdc);
+    if (hit) return hit.y;
+    return HIT_TEST_CONFIG.fallbackFloorHeightMeters;
+  }
+
+  /** 피벗·원점 리셋 — 회전·배율을 기본으로, 이동 없이 되돌린다 */
+  resetSelectedPivot() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) return { ok: false, reason: "noSelection" };
+    if (!this._ensureEntityEditable(entity)) return { ok: false, reason: "locked" };
+    this.entityManager.setPose(entity.id, resetPose());
+    this._recordHistory("원점 리셋");
+    this._syncObjects();
+    this._touchScene();
+    this._status("회전과 배율을 기본값으로 되돌렸습니다 — 위치는 그대로입니다.");
+    this._emitState();
+    return { ok: true };
+  }
+
+  /** 컨텍스트 패널 — 위치 축 입력 */
+  setSelectedPositionAxis(axis, value) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) return { ok: false, reason: "noSelection" };
+    const index = axis === "x" ? 0 : axis === "y" ? 1 : axis === "z" ? 2 : -1;
+    if (index < 0) return { ok: false, reason: "axis" };
+    const number = Number(value);
+    if (!Number.isFinite(number)) return { ok: false, reason: "value" };
+    const next = [entity.center[0], entity.center[1], entity.center[2]];
+    next[index] = Math.max(-SCENE_CONFIG.maxCoordinateAbs, Math.min(SCENE_CONFIG.maxCoordinateAbs, number));
+    const moved = this.entityManager.moveTo(entity.id, next, {
+      container: this._zoneContainerFor(entity),
+      extraObstacles: this._extraObstaclesFor(entity),
+    });
+    if (!moved.ok) {
+      this._flashWarning({ entityIds: moved.blockedBy, message: "그 자리로는 옮길 수 없습니다(겹침)." });
+      return { ok: false, reason: "blocked" };
+    }
+    this._recordHistory("위치 입력");
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    return { ok: true };
+  }
+
+  /** 컨텍스트 패널 — 크기 축 입력 */
+  setSelectedSizeAxis(axis, value) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) return { ok: false, reason: "noSelection" };
+    const index = axis === "x" ? 0 : axis === "y" ? 1 : axis === "z" ? 2 : -1;
+    if (index < 0) return { ok: false, reason: "axis" };
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return { ok: false, reason: "value" };
+    const next = [entity.size[0], entity.size[1], entity.size[2]];
+    next[index] = Math.max(SCENE_CONFIG.minEntitySize, Math.min(SCENE_CONFIG.maxEntitySize, number));
+    const resized = this.entityManager.resize(entity.id, next, {
+      container: this._zoneContainerFor(entity),
+      extraObstacles: this._extraObstaclesFor(entity),
+    });
+    if (!resized.ok) {
+      this._flashWarning({ entityIds: resized.blockedBy, message: "이 크기로는 구역·다른 개체와 겹칩니다." });
+      return { ok: false, reason: "blocked" };
+    }
+    this._recordHistory("크기 입력");
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    return { ok: true };
+  }
+
+  /** 컨텍스트 패널 — 이름 바꾸기(구역 이름·배너 문구) */
+  setSelectedName(value) {
+    const text = String(value || "").trim();
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (zone) return this.renameSelectedZone(text);
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (entity && (entity.kind === ENTITY_CONFIG.KINDS.BANNER || entity.kind === ENTITY_CONFIG.KINDS.STICKER)) {
+      return this.setSelectedEntityText(text);
+    }
+    this._status("이름을 바꿀 수 있는 대상은 구역과 배너·스티커입니다.");
+    return { ok: false, reason: "unsupported" };
+  }
+
+  // ===================== 3D 모델 업로드·프리셋 (0.23.0) =====================
+
+  /** 모델을 장면에 등록하고, 선택된 개체가 모델이면 그 모델로 바꾼다. 아니면 새 개체로 놓는다 */
+  _registerModel(model, { replaceSelected = true } = {}) {
+    if (!model) return { ok: false, reason: "invalid" };
+    const normalized = normalizeModel(model, { index: this.models.length });
+    if (!normalized) return { ok: false, reason: "invalid" };
+    this.models = upsertModel(this.models, normalized);
+    const stored = findModel(this.models, normalized.id) || normalized;
+    const selected = this.entityManager.get(this.entityManager.selectedId);
+    if (replaceSelected && selected && selected.kind === ENTITY_CONFIG.KINDS.MODEL) {
+      this.entityManager.setModel(selected.id, stored.id);
+      this._recordHistory("모델 변경");
+      this._syncObjects();
+      this._touchScene();
+      this._status(`모델을 “${stored.name}”(으)로 바꿲습니다.`);
+      this._emitState();
+      return { ok: true, model: stored, replaced: true };
+    }
+    if (!this.isRunning) {
+      this._emitState();
+      this._status(`“${stored.name}” 모델을 준비했습니다 — 미리보기나 AR을 시작한 뒤 누르면 공간에 놓입니다.`);
+      return { ok: true, model: stored, placed: false };
+    }
+    const placed = this.placeEntity(ENTITY_CONFIG.KINDS.MODEL, { modelId: stored.id });
+    return placed.ok
+      ? { ok: true, model: stored, entity: placed.entity, placed: true }
+      : { ok: true, model: stored, placed: false };
+  }
+
+  /** 샘플 프리셋 — 파일 없이 바로 3D 모델 편집을 체험한다 */
+  applyModelPreset(presetId) {
+    const meta = MODEL_CONFIG.presets.find((preset) => preset.id === presetId);
+    if (!meta) return null;
+    this.selectedModelPreset = meta.id;
+    const existing = (this.models || []).find((model) => model.format === "preset" && model.presetId === meta.id);
+    const model =
+      existing ||
+      normalizeModel(
+        { id: nextModelId(this.models, `preset_${meta.id}` || "m"), name: meta.name, format: "preset", presetId: meta.id },
+        { index: this.models.length }
+      );
+    return this._registerModel(model);
+  }
+
+  /** 로컬 3D 파일 업로드 — 형식·크기·내용을 확인하고 data URL 로 장면에 담는다 */
+  async importModelFile(file) {
+    if (!file) return { ok: false, reason: "noFile" };
+    if (this._modelImportBusy) {
+      this._status("다른 모델을 읽는 중입니다 — 잠시 기다려 주세요.");
+      return { ok: false, reason: "busy" };
+    }
+    const meta = validateModelFileMeta({ name: file.name, size: file.size, type: file.type });
+    if (!meta.ok) {
+      this._status(meta.message);
+      return { ok: false, reason: meta.reason, message: meta.message };
+    }
+    this._modelImportBusy = true;
+    this._status(`${file.name || "모델"} 을 읽는 중입니다…`);
+    try {
+      let bytes = null;
+      let text = null;
+      if (typeof file.arrayBuffer === "function") {
+        bytes = new Uint8Array(await file.arrayBuffer());
+      } else if (typeof FileReader !== "undefined") {
+        bytes = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(new Uint8Array(reader.result || []));
+          reader.onerror = () => reject(new Error("read"));
+          reader.readAsArrayBuffer(file);
+        });
+      }
+      if (!bytes || bytes.length === 0) {
+        this._status("파일을 읽지 못했습니다 — 다시 시도해 주세요.");
+        return { ok: false, reason: "read" };
+      }
+      if (meta.format === "gltf" || meta.format === "obj") {
+        text = new TextDecoder().decode(bytes);
+      }
+      const inspected = inspectModelBytes({ format: meta.format, bytes, text });
+      if (!inspected.ok) {
+        this._status(inspected.message || "모델을 읽지 못했습니다.");
+        return { ok: false, reason: inspected.reason, message: inspected.message };
+      }
+      const mime =
+        meta.format === "glb"
+          ? "model/gltf-binary"
+          : meta.format === "gltf"
+            ? "model/gltf+json"
+            : "text/plain";
+      const dataUrl = bytesToDataUrl(mime, bytes);
+      const model = normalizeModel(
+        {
+          id: nextModelId(this.models, "m"),
+          name: String(file.name || "모델").replace(/\.[^.]+$/, "").slice(0, MODEL_CONFIG.nameMaxLength),
+          format: meta.format,
+          dataUrl,
+          byteLength: bytes.length,
+        },
+        { index: this.models.length }
+      );
+      if (!model) {
+        this._status("모델을 장면에 담지 못했습니다 — 크기가 너무 크거나 형식이 맞지 않습니다.");
+        return { ok: false, reason: "invalid" };
+      }
+      return this._registerModel(model);
+    } catch (err) {
+      this._status(`모델을 읽지 못했습니다 — ${err?.message || "알 수 없는 오류"}`);
+      return { ok: false, reason: "error" };
+    } finally {
+      this._modelImportBusy = false;
+      this._emitState();
+    }
+  }
+
+  // ===================== 파일럿(조종사) 그리기 모드 (0.23.0) =====================
+
+  _startPilotRig({ resetPosition = true } = {}) {
+    const camera = this.sceneManager.camera;
+    const start = camera ? [camera.position.x, camera.position.y - PILOT_CONFIG.eyeLiftMeters, camera.position.z] : [0, 0, 0];
+    const yaw = this.mode === "preview" ? this._previewYaw : 0;
+    if (!this.pilotState || resetPosition) {
+      this.pilotState = createPilotState(start, { yaw: Number(yaw) || 0 });
+    }
+    this._pilotHudAccumulator = 0;
+    return this.pilotState;
+  }
+
+  _stopPilotRig() {
+    if (!this.pilotState) return false;
+    this._finishCurrentStrokeAndUnlock();
+    this.pilotState = null;
+    this.sceneManager.setBrushTipVisible(false);
+    return true;
+  }
+
+  setPilotSteer(x, y) {
+    if (!this.pilotState) return null;
+    setPilotSteer(this.pilotState, x, y);
+    return { x: this.pilotState.steerX, y: this.pilotState.steerY };
+  }
+
+  setPilotThrottle(value) {
+    if (!this.pilotState) return null;
+    setPilotThrottle(this.pilotState, value);
+    return this.pilotState.throttle;
+  }
+
+  setPilotBrakeInput(on) {
+    if (!this.pilotState) return null;
+    setPilotBrake(this.pilotState, on);
+    this._emitState();
+    return this.pilotState.brake;
+  }
+
+  nudgePilotAltitude(direction) {
+    if (!this.pilotState) return null;
+    nudgePilotAltitude(this.pilotState, direction);
+    this._emitState();
+    return this.pilotState.position[1];
+  }
+
+  togglePilotDrawAction() {
+    if (!this.pilotState) return null;
+    togglePilotDraw(this.pilotState);
+    if (!this.pilotState.drawing) this._finishCurrentStrokeAndUnlock();
+    this._emitState();
+    this._status(
+      this.pilotState.drawing
+        ? "그리기 켬 — 주행하는 붓끝이 선을 남깁니다."
+        : "그리기 끔 — 이동만 합니다."
+    );
+    return this.pilotState.drawing;
+  }
+
+  resetPilotAction() {
+    if (!this.pilotState) return null;
+    this._finishCurrentStrokeAndUnlock();
+    resetPilot(this.pilotState, { yaw: this.mode === "preview" ? this._previewYaw : this.pilotState.yaw });
+    this._emitState();
+    this._status(PILOT_CONFIG.resetMessage);
+    return this.pilotState.position;
+  }
+
+  /** 파일럿 프레임 — 주행·붓끝·카메라(미리보기)를 갱신한다 */
+  _updatePilotFrame(dt) {
+    if (!this.isRunning || this.drawMode !== DRAW_MODES.PILOT) return;
+    if (!this.pilotState) this._startPilotRig();
+    const state = this.pilotState;
+    if (!state) return;
+
+    stepPilot(state, dt);
+
+    // 미리보기는 시점 자체가 공간을 주행한다(AR 에서는 사용자가 직접 걷기 때문에 리그만 주행)
+    if (this.mode === "preview") {
+      const pose = pilotCameraPose(state);
+      if (pose) {
+        const camera = this.sceneManager.camera;
+        camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+        camera.lookAt(pose.target[0], pose.target[1], pose.target[2]);
+        camera.updateMatrixWorld();
+      }
+    }
+
+    const tip = pilotTip(state);
+    if (tip) {
+      this.sceneManager.setBrushTipVisible(true);
+      this.sceneManager.setBrushTipPosition(new THREE.Vector3(tip[0], tip[1], tip[2]));
+      if (state.drawing) {
+        if (!this._isStrokeActive) {
+          this._isStrokeActive = true;
+          this.strokeManager.beginStroke(new THREE.Vector3(tip[0], tip[1], tip[2]), this._brushOverride());
+        } else {
+          this.strokeManager.appendPoint(new THREE.Vector3(tip[0], tip[1], tip[2]));
+        }
+      } else if (this._isStrokeActive) {
+        this._finishCurrentStrokeAndUnlock();
+        this._recordHistory("파일럿 획");
+        this._touchScene();
+      }
+    }
+
+    this._pilotHudAccumulator += dt;
+    if (this._pilotHudAccumulator >= PILOT_CONFIG.hudUpdateIntervalSeconds) {
+      this._pilotHudAccumulator = 0;
+      this._emitState();
+      this.onStatusChange({ message: this._pilotMessage(), mode: this._getHudModeLabel() });
+    }
+  }
+
+  _pilotMessage() {
+    const state = this.pilotState;
+    if (!state) return "파일럿 준비 중입니다 — 잠시 뒤 다시 눌러 주세요.";
+    const speed = Math.abs(state.speed).toFixed(2);
+    const heading = headingDegrees(state).toFixed(0);
+    return state.drawing
+      ? `파일럿 주행 중 — ${speed}m/s · 방위 ${heading}° · 붓끝이 선을 남깁니다. [브레이크]로 세우세요.`
+      : `파일럿 대기 — 핸들로 방향을 잡고 [스로틀]로 전진하세요. ${speed}m/s · 방위 ${heading}°.`;
+  }
+
+  // ===================== 꾹 누르기 객체 인식 =====================
+
+  _longPressRingPayload(progress) {
+    const origin = this.longPress.origin || { ndcX: 0, ndcY: 0 };
+    const width = typeof window !== "undefined" ? window.innerWidth || 1 : 1;
+    const height = typeof window !== "undefined" ? window.innerHeight || 1 : 1;
+    return {
+      visible: progress > 0,
+      progress,
+      x: ((origin.ndcX + 1) / 2) * width,
+      y: ((1 - origin.ndcY) / 2) * height,
+    };
+  }
+
+  _beginLongPress() {
+    if (!this.isRunning) return false;
+    this.longPress.start(Date.now(), this._pointerNdc);
+    this._longPressActive = true;
+    this.onLongPress(this._longPressRingPayload(0.01));
+    return true;
+  }
+
+  _updateLongPressFrame(now = Date.now()) {
+    if (!this._longPressActive) return;
+    this.longPress.tick(now);
+    if (this.longPress.isFired) {
+      if (this.longPress.consumeFired()) this._fireLongPress();
+      return;
+    }
+    this.onLongPress(this._longPressRingPayload(this.longPress.progress(now)));
+  }
+
+  _endLongPress() {
+    if (!this._longPressActive) return { fired: false };
+    const result = this.longPress.end();
+    this._longPressActive = false;
+    this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+    return result;
+  }
+
+  /** 꾹 누른 지점의 대상을 인식해 즉시 편집으로 들어간다 */
+  _fireLongPress() {
+    const ndc = this.longPress.origin || this._pointerNdc;
+    this._longPressActive = false;
+    this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+    this._finishCurrentStrokeAndUnlock();
+    // 이 손짓은 꾹 누르기로 소비한다 — 손을 떼도 탭으로 처리되지 않게
+    this._pointerStartNdc = null;
+    this.pointerManager.reset();
+
+    const camera = this.sceneManager.camera;
+    if (!camera) return null;
+    const hit = this.sceneManager.pick(ndc.ndcX, ndc.ndcY, camera);
+    if (hit && hit.type === "entity") {
+      const entity = this.entityManager.select(hit.id);
+      if (!entity) return null;
+      this._strokeSelection = null;
+      this._selection = { kind: SELECTION_CONFIG.kinds.ENTITY, id: hit.id };
+      if (this.editMode !== EDIT_MODES.ENTITY) this.setEditMode(EDIT_MODES.ENTITY);
+      this._syncObjects();
+      this._emitState();
+      this._status(
+        `“${this._entityLabel(entity)}” 인식 — 기즈모로 바로 ${GIZMO_CONFIG.modeLabels[this.gizmoMode]}하고, 아래 패널에서 위치·크기·동작을 다룰 수 있습니다.`
+      );
+      return { kind: "entity", id: hit.id };
+    }
+
+    if (hit && hit.type === "zone") {
+      const zone = this.zoneManager.select(hit.id);
+      if (!zone) return null;
+      this._strokeSelection = null;
+      this._selection = { kind: SELECTION_CONFIG.kinds.ZONE, id: hit.id };
+      if (this.editMode !== EDIT_MODES.ZONE) this.setEditMode(EDIT_MODES.ZONE);
+      this._syncObjects();
+      this._emitState();
+      this._status(`구역 “${zone.label}” 인식 — 아래 패널에서 이름·크기를 바꾸거나 [구역] 도구함에서 색·잠금을 다루세요.`);
+      return { kind: "zone", id: hit.id };
+    }
+
+    const stroke = this.sceneManager.pickStroke(ndc.ndcX, ndc.ndcY, camera, {
+      thresholdMeters: LONG_PRESS_CONFIG.strokePickThresholdMeters,
+      maxDistanceMeters: LONG_PRESS_CONFIG.strokePickMaxDistanceMeters,
+    });
+    if (stroke) {
+      const bounds = this.sceneManager.getStrokeBounds(stroke.id);
+      if (bounds) {
+        this.entityManager.select(null);
+        this.zoneManager.select(null);
+        this._strokeSelection = { id: stroke.id, center: bounds.center, size: bounds.size };
+        this._selection = { kind: SELECTION_CONFIG.kinds.STROKE, id: stroke.id };
+        this._syncObjects();
+        this._emitState();
+        this._status("그린 선을 인식했습니다 — 패널에서 [선 지우기]로 지울 수 있습니다.");
+        return { kind: "stroke", id: stroke.id };
+      }
+    }
+
+    this._status("꾹 누른 자리에 인식할 개체가 없습니다 — 개체·구역·선 위를 450ms 눌러 보세요.");
+    return null;
+  }
+
+  /** 인식한 선 지우기 */
+  deleteSelectedStroke() {
+    const selection = this._strokeSelection;
+    if (!selection) return { ok: false, reason: "noSelection" };
+    const removed = this.strokeManager.removeById(selection.id);
+    this._strokeSelection = null;
+    this._selection = { kind: null, id: null };
+    if (removed) {
+      this._recordHistory("선 지우기");
+      this._touchScene();
+      this._status("인식한 선을 지웠습니다.");
+    }
+    this._syncObjects();
+    this._emitState();
+    return { ok: Boolean(removed) };
+  }
+
   _getModePrefix() {
     if (this.editMode === EDIT_MODES.ZONE) {
       return `구역 ${this.zoneManager.count()}`;
@@ -520,6 +1297,10 @@ export class XRSessionController {
       const mode = slate.locked ? "고정" : "따라오기";
       return `스케치판(${mode} ${slate.distance.toFixed(1)}m)`;
     }
+    if (this.drawMode === DRAW_MODES.PILOT) {
+      const snapshot = pilotSnapshot(this.pilotState);
+      return `파일럿(${snapshot.speed.toFixed(2)}m/s ${snapshot.heading}°)`;
+    }
     return "표면";
   }
 
@@ -534,7 +1315,9 @@ export class XRSessionController {
 
   _syncBrushTipIndicatorVisibility() {
     const showTip =
-      this.isRunning && this.editMode === EDIT_MODES.PAINT && this.drawMode === DRAW_MODES.PHONE_BRUSH;
+      this.isRunning &&
+      this.editMode === EDIT_MODES.PAINT &&
+      (this.drawMode === DRAW_MODES.PHONE_BRUSH || this.drawMode === DRAW_MODES.PILOT);
     this.sceneManager.setBrushTipVisible(showTip);
   }
 
@@ -553,6 +1336,11 @@ export class XRSessionController {
         camera,
         this.phoneBrushDistanceMeters
       );
+    }
+
+    if (this.drawMode === DRAW_MODES.PILOT) {
+      const tip = pilotTip(this.pilotState);
+      return tip ? new THREE.Vector3(tip[0], tip[1], tip[2]) : null;
     }
 
     const activePtr = pointer || this._latestPointer || { ndcX: 0, ndcY: 0 };
@@ -619,14 +1407,27 @@ export class XRSessionController {
   }
 
   setDrawMode(nextMode) {
-    const validModes = [DRAW_MODES.PHONE_BRUSH, DRAW_MODES.SURFACE, DRAW_MODES.AIR, DRAW_MODES.SLATE, DRAW_MODES.ZONE_SNAP];
+    const validModes = [DRAW_MODES.PHONE_BRUSH, DRAW_MODES.SURFACE, DRAW_MODES.AIR, DRAW_MODES.SLATE, DRAW_MODES.ZONE_SNAP, DRAW_MODES.PILOT];
     if (!validModes.includes(nextMode)) return;
     if (this.drawMode === nextMode) return;
 
+    if (this.drawMode === DRAW_MODES.PILOT) this._stopPilotRig();
     this._finishCurrentStrokeAndUnlock();
     this.strokeManager.resetSmoothingState();
     this.drawMode = nextMode;
     this._syncBrushTipIndicatorVisibility();
+
+    if (this.drawMode === DRAW_MODES.PILOT) {
+      this._startPilotRig();
+      this.sceneManager.hideReticle();
+      this._emitState();
+      this.onStatusChange({
+        message:
+          "파일럿 모드 — [핸들]을 밀어 방향을 잡고, [스로틀]을 올려 전진하세요. [그리기]를 켜면 주행하는 붓끝이 선을 남깁니다.",
+        mode: `${this._getModePrefix()} · 파일럿`,
+      });
+      return;
+    }
 
     if (this.drawMode === DRAW_MODES.ZONE_SNAP) {
       this._snapHit = null;
@@ -695,6 +1496,9 @@ export class XRSessionController {
       return slate.locked
         ? `스케치판 모드 — 판을 공간에 고정했습니다(${slate.distance.toFixed(1)}m). 판 안쪽을 드래그해 그리세요.`
         : `스케치판 모드 — 판이 눈앞 ${slate.distance.toFixed(1)}m에서 카메라를 따라옵니다. 판 안쪽을 드래그해 그리세요.`;
+    }
+    if (this.drawMode === DRAW_MODES.PILOT) {
+      return "파일럿 모드 — 핸들로 방향, 스로틀로 전진, [그리기]로 선을 남깁니다.";
     }
     return "표면 모드(터치 시 평면 잠금)로 전환했습니다.";
   }
@@ -2351,6 +3155,7 @@ export class XRSessionController {
       strokes: this.strokeManager.exportStrokes(),
       chains: this.chains,
       assets: this.assets,
+      models: this.models,
       settings: { gridSnap: this.gridSnap, template: this.sceneTemplate || null, theme: this.stageTheme, creatorName: this.creatorName },
       projectId: this._projectId,
       revision,
@@ -2516,6 +3321,8 @@ export class XRSessionController {
       this.entityManager.restore(materialized.entities);
       this.chains = materialized.chains || [];
       this.assets = Array.isArray(materialized.assets) ? materialized.assets : [];
+      this.models = Array.isArray(materialized.models) ? materialized.models : [];
+      this._strokeSelection = null;
       this.chainEngine.reset();
       this.chainEngine.pruneTo(this.chains);
       this.gridSnap = Boolean(materialized.settings && materialized.settings.gridSnap);
@@ -2690,8 +3497,10 @@ export class XRSessionController {
       warningIds: this._warningEntityIds,
       activeIds: [...this._collectActiveIds()],
       assets: this.assets,
+      models: this.models,
     });
     this.sceneManager.syncTriggerRings(entities, [...this._collectActiveIds()]);
+    this._syncGizmo();
     if (this._gazeProgress) this._syncGazeRing();
     this._syncGhosts();
     if (this.drawMode === DRAW_MODES.ZONE_SNAP && this._snapHit) {
@@ -3010,12 +3819,13 @@ export class XRSessionController {
     this._emitState();
   }
 
-  placeEntity(kind = ENTITY_CONFIG.KINDS.CUBE, { text = null, imageId = null } = {}) {
+  placeEntity(kind = ENTITY_CONFIG.KINDS.CUBE, { text = null, imageId = null, modelId = null } = {}) {
     if (!this.isRunning) return { ok: false, reason: "idle" };
 
     const isBanner = kind === ENTITY_CONFIG.KINDS.BANNER;
     const isSticker = kind === ENTITY_CONFIG.KINDS.STICKER;
     const isImage = kind === ENTITY_CONFIG.KINDS.IMAGE;
+    const isModel = kind === ENTITY_CONFIG.KINDS.MODEL;
     const rawText = text !== null ? text : isBanner ? this.bannerText : isSticker ? this.stickerGlyph : null;
     const textSpec = isBanner || isSticker ? normalizeTextSpec(rawText, kind) : null;
     if ((isBanner || isSticker) && !textSpec) {
@@ -3035,6 +3845,31 @@ export class XRSessionController {
         return { ok: false, reason: "noAsset" };
       }
       resolvedImageId = imageAsset.id;
+    }
+
+    // 3D 모델(0.23.0) — 지정한 모델이 없으면 지금 고른 프리셋 모델을 쓴다
+    let resolvedModelId = null;
+    let modelAsset = null;
+    if (isModel) {
+      modelAsset = modelId ? findModel(this.models, modelId) : null;
+      if (!modelAsset) {
+        const presetId = this.selectedModelPreset;
+        const existing = (this.models || []).find((model) => model.format === "preset" && model.presetId === presetId);
+        const presetMeta = MODEL_CONFIG.presets.find((preset) => preset.id === presetId) || MODEL_CONFIG.presets[0];
+        const prepared =
+          existing ||
+          normalizeModel(
+            { id: nextModelId(this.models, `preset_${presetMeta.id}`), name: presetMeta.name, format: "preset", presetId: presetMeta.id },
+            { index: this.models.length }
+          );
+        if (prepared) this.models = upsertModel(this.models, prepared);
+        modelAsset = prepared ? findModel(this.models, prepared.id) || prepared : null;
+      }
+      if (!modelAsset) {
+        this._status("3D 모델을 준비하지 못했습니다 — [모델 올리기]나 샘플 프리셋을 다시 골라 주세요.");
+        return { ok: false, reason: "noModel" };
+      }
+      resolvedModelId = modelAsset.id;
     }
 
     const point = this._surfacePoint(this._pointerNdc);
@@ -3069,6 +3904,7 @@ export class XRSessionController {
       extraObstacles,
       text: textSpec,
       imageId: resolvedImageId,
+      modelId: resolvedModelId,
     });
 
     if (!result.ok) {
@@ -3087,11 +3923,13 @@ export class XRSessionController {
     this._syncObjects();
     this._touchScene();
     this._status(
-      isImage && imageAsset
-        ? `포스터 “${imageAsset.name}” 배치 — 탭해서 선택하면 다른 프리셋으로 바꾸거나 크기·이동을 지정할 수 있습니다.`
-        : textSpec
-          ? `${isBanner ? "배너" : "스티커"} “${textSpec.content}” 배치 — 탭해서 선택하면 문구·색을 바꿀 수 있습니다.`
-          : `${ENTITY_CONFIG.labels[kind] || "개체"} 배치 — 탭해서 선택하면 크기·이동을 지정할 수 있습니다.`
+      isModel && modelAsset
+        ? `3D 모델 “${modelAsset.name}” 배치 — 꾹 누르면 기즈모로 위치·회전·크기를 바로 다듬을 수 있습니다.`
+        : isImage && imageAsset
+          ? `포스터 “${imageAsset.name}” 배치 — 탭해서 선택하면 다른 프리셋으로 바꾸거나 크기·이동을 지정할 수 있습니다.`
+          : textSpec
+            ? `${isBanner ? "배너" : "스티커"} “${textSpec.content}” 배치 — 탭해서 선택하면 문구·색을 바꿀 수 있습니다.`
+            : `${ENTITY_CONFIG.labels[kind] || "개체"} 배치 — 탭해서 선택하면 크기·이동을 지정할 수 있습니다.`
     );
     this._emitState();
     return result;
@@ -4056,6 +4894,7 @@ export class XRSessionController {
       const hit = this.sceneManager.pick(ndc.ndcX, ndc.ndcY, camera);
       if (hit && hit.type === "zone") {
         this.zoneManager.select(hit.id);
+        this._strokeSelection = null;
         const zone = this.zoneManager.get(hit.id);
         this._syncObjects();
         this._status(`${zone.label} 선택 — [넓게]/[높게]로 크기를 바꾸거나 [삭제]할 수 있습니다.`);
@@ -4072,6 +4911,7 @@ export class XRSessionController {
       const hit = this.sceneManager.pick(ndc.ndcX, ndc.ndcY, camera);
       if (hit && hit.type === "entity") {
         this.entityManager.select(hit.id);
+        this._strokeSelection = null;
         const entity = this.entityManager.get(hit.id);
         this._syncObjects();
         this._status(
@@ -4264,8 +5104,18 @@ export class XRSessionController {
     // 장면 놓기 대기 중에는 그리기·선택을 시작하지 않고, 손을 뗐을 때 탭이면 그 자리에 놓는다
     if (this._placingScene) return;
 
+    // 기즈모 핸들을 잡았으면 그 드래그만 처리한다 (0.23.0)
+    // 경로·벽면 점 찍기(pendingPick) 중에는 탭이 핸들에 먹히지 않게 건너뛴다
+    if (!this._pendingPick && this._beginGizmoDrag(pointer)) return;
+
+    // 꾹 누르기 객체 인식 준비(0.23.0) — 움직이면 자동 취소된다
+    this._beginLongPress();
+
     // 지우개가 켜져 있으면 그리지 않는다 — 탭한 자리의 획을 지운다(0.9.0)
     if (this.editMode === EDIT_MODES.PAINT && this.eraser) return;
+
+    // 파일럿 모드 — 그리기는 [그리기] 토글이 맡는다(드래그는 시점 조작) (0.23.0)
+    if (this.drawMode === DRAW_MODES.PILOT) return;
 
     if (this.editMode !== EDIT_MODES.PAINT) {
       if (this.editMode === EDIT_MODES.ENTITY && !this._pendingPick) {
@@ -4375,11 +5225,18 @@ export class XRSessionController {
     this._latestPointer = { ...pointer };
     this._pointerNdc = { ndcX: pointer.ndcX ?? 0, ndcY: pointer.ndcY ?? 0 };
 
+    // 기즈모 드래그 중에는 축 이동/회전/크기만 갱신한다 (0.23.0)
+    if (this._gizmoDrag) {
+      this._updateGizmoDrag(pointer);
+      return;
+    }
+
     if (this.editMode !== EDIT_MODES.PAINT) {
       if (this._draggingEntityId) {
         this._dragEntityToPointer(pointer);
         return;
       }
+      this.longPress.move(this._pointerNdc);
       if (this.mode === "preview") {
         this._previewYaw -= pointer.deltaX * DRAW_CONFIG.previewYawSpeed;
         this._previewPitch = Math.max(
@@ -4393,6 +5250,23 @@ export class XRSessionController {
       }
       return;
     }
+
+    // 파일럿 모드 — 캔버스 드래그는 시점(핸들)을 돌린다 (0.23.0)
+    if (this.drawMode === DRAW_MODES.PILOT) {
+      this.longPress.move(this._pointerNdc);
+      if (this.pilotState) {
+        const sensitivity = 2.4;
+        setPilotSteer(
+          this.pilotState,
+          Math.max(-1, Math.min(1, this.pilotState.steerX - pointer.deltaX * sensitivity)),
+          Math.max(-1, Math.min(1, this.pilotState.steerY + pointer.deltaY * sensitivity))
+        );
+      }
+      return;
+    }
+
+    // 꾹 누르기 판정 — 움직이면 자동 취소된다
+    this.longPress.move(this._pointerNdc);
 
     if (this.drawMode === DRAW_MODES.PHONE_BRUSH) {
       // 폰 붓 모드: 미리보기에서 누른 채 이동할 때 시점 회전 + 붓끝 궤적 동시 처리
@@ -4449,6 +5323,14 @@ export class XRSessionController {
   }
 
   _handleDrawEnd() {
+    // 기즈모 드래그 종료 — 이력을 남기고 핸들을 되돌린다
+    if (this._gizmoDrag) {
+      this._endGizmoDrag();
+      this._pointerStartNdc = null;
+      this._draggingEntityId = null;
+      return;
+    }
+
     const wasEditMode = this.editMode !== EDIT_MODES.PAINT;
     const movedDistance = this._pointerStartNdc
       ? Math.hypot(
@@ -4458,6 +5340,16 @@ export class XRSessionController {
       : Number.POSITIVE_INFINITY;
     const heldMs = this._pointerDownAt ? Date.now() - this._pointerDownAt : 0;
     const wasTap = movedDistance < TAP_MOVE_THRESHOLD && heldMs <= SESSION_CONFIG.tapMaxDurationMs;
+
+    // 꾹 누르기 — 인식이 이미 일어났으면 탭·획 마무리를 건너뛰다
+    this._updateLongPressFrame(Date.now());
+    const longPressResult = this._endLongPress();
+    if (longPressResult.fired) {
+      this._pointerStartNdc = null;
+      this._draggingEntityId = null;
+      this._emitState();
+      return;
+    }
 
     if (this._placingScene) {
       this._finishCurrentStrokeAndUnlock();
@@ -4595,6 +5487,13 @@ export class XRSessionController {
     const dt = this._frameDelta(time);
     this._updateFps(dt);
     this._updateObjectFrame(dt);
+    this._updateLongPressFrame(Date.now());
+
+    if (this.editMode === EDIT_MODES.PAINT && this.drawMode === DRAW_MODES.PILOT) {
+      this._updatePilotFrame(dt);
+      this.sceneManager.render();
+      return;
+    }
 
     if (this.editMode !== EDIT_MODES.PAINT) {
       // 구역·개체 탭: 그리지 않고, 탭 지점용 표면(hit-test)만 계속 갱신한다
@@ -4718,6 +5617,7 @@ export class XRSessionController {
 
     const dt = this._frameDelta(time);
     this._updateFps(dt);
+    this._updateLongPressFrame(Date.now());
     if (this.walkState) {
       this._updateWalkFrame(dt);
       this._updateObjectFrame(dt);
@@ -4726,6 +5626,13 @@ export class XRSessionController {
       return;
     }
     this._updateObjectFrame(dt);
+
+    if (this.editMode === EDIT_MODES.PAINT && this.drawMode === DRAW_MODES.PILOT) {
+      this._updatePilotFrame(dt);
+      this.sceneManager.render();
+      this.previewRafId = requestAnimationFrame(this._onPreviewFrame);
+      return;
+    }
 
     if (this.editMode !== EDIT_MODES.PAINT) {
       this.sceneManager.setBrushTipVisible(false);
@@ -4781,6 +5688,12 @@ export class XRSessionController {
     this.sceneManager.renderer.setAnimationLoop(null);
     this._finishCurrentStrokeAndUnlock();
     this.strokeManager.resetSmoothingState();
+    this._gizmoDrag = null;
+    this._longPressActive = false;
+    this.longPress.reset();
+    this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+    this._strokeSelection = null;
+    this.pilotState = null;
     this.hitTestManager.dispose();
     this.pointerManager.reset();
     this.sceneManager.hideSlate();

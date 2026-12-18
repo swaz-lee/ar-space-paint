@@ -1,9 +1,11 @@
 // [MODULE] src/render/scene.js — Three.js 씬, 카메라, 렌더러, 조명, reticle, 붓끝 인디케이터, 선 그룹, 구역 박스와 개체 메시 관리
 
 import * as THREE from "three";
-import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG, ASSET_CONFIG, STAGE_CONFIG } from "../config.js";
+import { XR_CONFIG, HIT_TEST_CONFIG, ZONE_CONFIG, ENTITY_CONFIG, GEO_CONFIG, SLATE_CONFIG, UX_CONFIG, TEXT_CONFIG, GAZE_CONFIG, ASSET_CONFIG, STAGE_CONFIG, GIZMO_CONFIG, MODEL_CONFIG } from "../config.js";
 import { createLabelTexture, labelTextureKey } from "./text-texture.js";
 import { getImageTexture, imageTextureKey } from "./image-texture.js";
+import { GizmoView } from "./gizmo-view.js";
+import { getModelObject } from "./model-loader.js";
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const UNIT_BOX_EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
@@ -107,6 +109,9 @@ export class SceneManager {
     this._zoneMeshes = new Map();
     this._entityMeshes = new Map();
     this._pickRaycaster = new THREE.Raycaster();
+
+    // 3D 기즈모·인식 하이라이트 (0.23.0)
+    this.gizmoView = new GizmoView(this.scene);
   }
 
   ensureBrushTipIndicator() {
@@ -748,47 +753,63 @@ export class SceneManager {
     return true;
   }
 
-  ensureEntityMesh(entity) {
+  ensureEntityMesh(entity, model = null) {
     const existing = this._entityMeshes.get(entity.id);
     if (existing) return existing;
 
     const group = new THREE.Group();
     group.name = `entity_${entity.id}`;
 
-    const geometry = this.createEntityGeometry(entity.kind);
-    const isTextual = entity.kind === ENTITY_CONFIG.KINDS.BANNER || entity.kind === ENTITY_CONFIG.KINDS.STICKER;
-    const isFlat = isTextual || entity.kind === ENTITY_CONFIG.KINDS.IMAGE;
-    const material = isFlat
-      ? new THREE.MeshBasicMaterial({
-          color: new THREE.Color(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.banner),
-          transparent: true,
-          side: THREE.DoubleSide,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: makeZoneColor(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.cube),
-          roughness: 0.45,
-          metalness: 0.1,
-          emissive: new THREE.Color(0x000000),
-        });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.userData.entityId = entity.id;
-    mesh.userData.objectKind = "entity";
-    group.add(mesh);
+    const isModel = entity.kind === ENTITY_CONFIG.KINDS.MODEL;
+    let geometry = null;
+    let material = null;
+    let mesh = null;
+    let modelHolder = null;
+    if (isModel) {
+      // 3D 모델(0.23.0) — 파일 모델은 비동기 로드, 그 전에는 자리표시 상자를 유지한다
+      modelHolder = new THREE.Group();
+      modelHolder.name = `entityModel_${entity.id}`;
+      const loaded = getModelObject(model, THREE, (object) => this._onModelReady(entity.id, object));
+      if (loaded.object) modelHolder.add(loaded.object);
+      group.add(modelHolder);
+    } else {
+      geometry = this.createEntityGeometry(entity.kind);
+      const isTextual = entity.kind === ENTITY_CONFIG.KINDS.BANNER || entity.kind === ENTITY_CONFIG.KINDS.STICKER;
+      const isFlat = isTextual || entity.kind === ENTITY_CONFIG.KINDS.IMAGE;
+      material = isFlat
+        ? new THREE.MeshBasicMaterial({
+            color: new THREE.Color(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.banner),
+            transparent: true,
+            side: THREE.DoubleSide,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: makeZoneColor(ENTITY_CONFIG.colors[entity.kind] || ENTITY_CONFIG.colors.cube),
+            roughness: 0.45,
+            metalness: 0.1,
+            emissive: new THREE.Color(0x000000),
+          });
+      mesh = new THREE.Mesh(geometry, material);
+      mesh.userData.entityId = entity.id;
+      mesh.userData.objectKind = "entity";
+      group.add(mesh);
+    }
 
+    const outlineGeometry = isModel ? new THREE.BoxGeometry(1, 1, 1) : geometry;
     const outlineMaterial = new THREE.LineBasicMaterial({
       color: makeZoneColor(ENTITY_CONFIG.selectedColor),
       transparent: true,
       opacity: 0.95,
     });
-    const outline = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), outlineMaterial);
+    const outline = new THREE.LineSegments(new THREE.EdgesGeometry(outlineGeometry), outlineMaterial);
     outline.userData.entityId = entity.id;
     outline.userData.objectKind = "entity";
     outline.visible = false;
     group.add(outline);
 
-    // 글로우(활성·선택 강조) — 가산 혼합 판을 개체 뒤에 겹쳐 빛나 보이게 한다 (0.22.0)
+    // 글로우(활성·선택 강조) — 가산 혼합 판을 개체 뒤에 겹치게 빛나 보이게 한다 (0.22.0)
     let glow = null;
-    if (isFlat) {
+    const isFlat = entity.kind === ENTITY_CONFIG.KINDS.BANNER || entity.kind === ENTITY_CONFIG.KINDS.STICKER || entity.kind === ENTITY_CONFIG.KINDS.IMAGE;
+    if (isFlat && geometry) {
       const glowTexture = this.getGlowTexture();
       const glowMaterial = new THREE.MeshBasicMaterial({
         color: 0x5ce1e6,
@@ -809,10 +830,54 @@ export class SceneManager {
     }
 
     this.entityGroup.add(group);
-    const entry = { group, mesh, outline, glow, material, outlineMaterial, kind: entity.kind, textKey: null, imageKey: null };
+    const entry = {
+      group,
+      mesh,
+      outline,
+      glow,
+      material,
+      outlineMaterial,
+      kind: entity.kind,
+      textKey: null,
+      imageKey: null,
+      modelHolder,
+      modelId: isModel && model ? model.id : null,
+    };
     this._entityMeshes.set(entity.id, entry);
     this.updateTextMaterial(entry, entity);
     return entry;
+  }
+
+  /** 모델 로드 완료 — 자리표시를 실제 모델로 바꾼다 */
+  _onModelReady(entityId, object) {
+    const entry = this._entityMeshes.get(entityId);
+    if (!entry || !entry.modelHolder) return;
+    if (!object) return; // 실패하면 자리표시를 그대로 둔다
+    while (entry.modelHolder.children.length > 0) entry.modelHolder.remove(entry.modelHolder.children[0]);
+    entry.modelHolder.add(object);
+  }
+
+  /** 선택 개체 위에 기즈모를 세운다 (0.23.0) */
+  setGizmo({ visible = false, center = null, size = [0.25, 0.25, 0.25], mode = GIZMO_CONFIG.MODES.MOVE, length = null, activeAxis = null } = {}) {
+    if (!this.gizmoView) return;
+    this.gizmoView.setMode(mode);
+    this.gizmoView.setHandleActive(activeAxis);
+    this.gizmoView.setState({
+      visible,
+      center,
+      size,
+      length: length || Math.max(0.32, Math.max(size[0], size[1], size[2]) * 0.9 + 0.22),
+    });
+  }
+
+  /** 인식된 대상의 경계 하이라이트 */
+  setPickHighlight(info = null) {
+    if (!this.gizmoView) return;
+    if (!info) {
+      this.gizmoView.setHighlight({ visible: false });
+      return;
+    }
+    this.gizmoView.setHighlight({ visible: true, center: info.center, size: info.size });
   }
 
   /** 개체의 위치·크기·자세(회전/맥동/빌보드)를 적용한다 */
@@ -823,14 +888,18 @@ export class SceneManager {
     entry.group.position.set(center[0], center[1], center[2]);
     entry.group.scale.set(size[0] * scaleMul, size[1] * scaleMul, size[2] * scaleMul);
 
+    let rotationX = pose && Number.isFinite(pose.rotationX) ? pose.rotationX : 0;
     let rotationY = pose && Number.isFinite(pose.rotationY) ? pose.rotationY : 0;
+    let rotationZ = pose && Number.isFinite(pose.rotationZ) ? pose.rotationZ : 0;
     if (pose && pose.billboard && this.camera) {
-      // 카메라를 바라보게 — 위치 차이의 yaw 만 쓴다
+      // 카메라를 바라보게 — 위치 차이의 yaw 만 쓴다(기울임은 무시)
       const dx = this.camera.position.x - center[0];
       const dz = this.camera.position.z - center[2];
       rotationY = Math.atan2(dx, dz);
+      rotationX = 0;
+      rotationZ = 0;
     }
-    entry.group.rotation.set(0, rotationY, 0);
+    entry.group.rotation.set(rotationX, rotationY, rotationZ);
   }
 
   removeEntityMesh(id) {
@@ -839,13 +908,25 @@ export class SceneManager {
     this.entityGroup.remove(entry.group);
     entry.outline.geometry.dispose();
     entry.outlineMaterial.dispose();
-    if (entry.material.map) entry.material.map.dispose();
-    entry.material.dispose();
-    if (entry.mesh.geometry !== UNIT_BOX) entry.mesh.geometry.dispose();
+    if (entry.material && entry.material.map) entry.material.map.dispose();
+    if (entry.material) entry.material.dispose();
+    if (entry.mesh && entry.mesh.geometry && entry.mesh.geometry !== UNIT_BOX) entry.mesh.geometry.dispose();
+    if (entry.modelHolder) {
+      entry.modelHolder.traverse((node) => {
+        if (node.geometry) node.geometry.dispose();
+        if (node.material) {
+          const materials = Array.isArray(node.material) ? node.material : [node.material];
+          for (const material of materials) {
+            if (material.map) material.map.dispose();
+            material.dispose();
+          }
+        }
+      });
+    }
     this._entityMeshes.delete(id);
   }
 
-  syncEntities(entities, { selectedId = null, warningIds = [], activeIds = [], assets = [] } = {}) {
+  syncEntities(entities, { selectedId = null, warningIds = [], activeIds = [], assets = [], models = [] } = {}) {
     const alive = new Set(entities.map((e) => e.id));
     for (const id of [...this._entityMeshes.keys()]) {
       if (!alive.has(id)) this.removeEntityMesh(id);
@@ -854,9 +935,19 @@ export class SceneManager {
     for (const asset of assets || []) {
       if (asset && asset.id) assetById.set(asset.id, asset);
     }
+    const modelById = new Map();
+    for (const model of models || []) {
+      if (model && model.id) modelById.set(model.id, model);
+    }
 
     for (const entity of entities) {
-      const entry = this.ensureEntityMesh(entity);
+      const model = entity.kind === ENTITY_CONFIG.KINDS.MODEL && entity.modelId ? modelById.get(entity.modelId) || null : null;
+      const existing = this._entityMeshes.get(entity.id);
+      // 모델 참조가 바뀌었으면 메시를 새로 만든다
+      if (existing && entity.kind === ENTITY_CONFIG.KINDS.MODEL && existing.modelId !== (model ? model.id : null)) {
+        this.removeEntityMesh(entity.id);
+      }
+      const entry = this.ensureEntityMesh(entity, model);
       this.updateTextMaterial(entry, entity);
       if (entity.kind === ENTITY_CONFIG.KINDS.IMAGE) {
         this.updateImageMaterial(entry, entity, entity.imageId ? assetById.get(entity.imageId) || null : null);
@@ -885,7 +976,7 @@ export class SceneManager {
         entry.glow.material.color.setHex(active ? theme.glow : warning ? 0xff4d5e : theme.glow);
         entry.glow.material.opacity = active ? 0.7 : warning ? 0.5 : 0.35;
       }
-      if (entry.material.emissive) {
+      if (entry.material && entry.material.emissive) {
         entry.material.emissive.setHex(warning ? 0x5a0d13 : 0x000000);
         if (active) entry.material.emissive.setHex(0x1f3a12);
       }
@@ -1237,6 +1328,25 @@ export class SceneManager {
       }
     }
     return best ? { type: "zone", id: best.zoneId } : null;
+  }
+
+  /** 지우개·긴 누름 선택용 — 획 하나의 월드 경계 상자 { center, size } (0.23.0) */
+  getStrokeBounds(id) {
+    if (!id) return null;
+    const group = this.strokeGroup.children.find((child) => child.userData && child.userData.strokeId === id);
+    if (!group) return null;
+    const box = new THREE.Box3().setFromObject(group);
+    if (!box || box.isEmpty()) return null;
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    return {
+      center: [center.x, center.y, center.z],
+      size: [
+        Math.max(0.03, size.x),
+        Math.max(0.03, size.y),
+        Math.max(0.03, size.z),
+      ],
+    };
   }
 
   /** 지정한 높이의 수평면과 화면 광선의 교점 (개체 끌기 이동에 사용) */

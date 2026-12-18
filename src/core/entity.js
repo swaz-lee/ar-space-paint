@@ -24,7 +24,7 @@ import {
 import { solveMotionStep } from "./spatial-solver.js";
 import { normalizeTextSpec } from "./text-spec.js";
 
-const DEFAULT_POSE = { rotationY: 0, scaleMul: 1, billboard: false };
+const DEFAULT_POSE = { rotationX: 0, rotationY: 0, rotationZ: 0, scaleMul: 1, billboard: false };
 
 /** 저장·복원용 트리거 정규화 — 알 수 없는 값은 null 로 떨어뜨린다 */
 export function normalizeTrigger(raw) {
@@ -79,12 +79,15 @@ export class EntityManager {
       motionTime: e.motionTime,
       trigger: e.trigger ? { ...e.trigger } : null,
       rotationY: e.pose ? e.pose.rotationY : 0,
+      rotationX: e.pose ? e.pose.rotationX || 0 : 0,
+      rotationZ: e.pose ? e.pose.rotationZ || 0 : 0,
       scaleMul: e.pose ? e.pose.scaleMul : 1,
       billboard: Boolean(e.pose && e.pose.billboard),
       text: e.text ? { ...e.text } : null,
       hidden: Boolean(e.hidden),
       motionPolicy: e.motionPolicy || null,
       imageId: e.imageId || null,
+      modelId: e.modelId || null,
     }));
   }
 
@@ -134,6 +137,7 @@ export class EntityManager {
     text = null,
     rotationY = 0,
     imageId = null,
+    modelId = null,
   } = {}) {
     const baseSize = this.config.defaultSizes[kind] || this.config.defaultSizes.cube;
     const entitySize = size ? toVec3(size) : [...baseSize];
@@ -173,6 +177,7 @@ export class EntityManager {
       hidden: false,
       motionPolicy: null,
       imageId: kind === this.config.KINDS.IMAGE && typeof imageId === "string" && imageId ? imageId : null,
+      modelId: kind === this.config.KINDS.MODEL && typeof modelId === "string" && modelId ? modelId : null,
     };
     this.entities.push(entity);
     this.selectedId = entity.id;
@@ -185,6 +190,68 @@ export class EntityManager {
     if (!entity) return null;
     entity.imageId = typeof imageId === "string" && imageId ? imageId : null;
     return entity.imageId;
+  }
+
+  /** 3D 모델 참조 변경(0.23.0) — modelId 는 장면 models[] 의 id */
+  setModel(id, modelId) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.modelId = typeof modelId === "string" && modelId ? modelId : null;
+    return entity.modelId;
+  }
+
+  /** 자세(회전·배율·빌보드) 직접 설정 — 기즈모·원점 리셋이 쓴다 */
+  setPose(id, pose = {}) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    const current = entity.pose || { ...DEFAULT_POSE };
+    entity.pose = {
+      rotationX: Number.isFinite(pose.rotationX) ? pose.rotationX : current.rotationX || 0,
+      rotationY: Number.isFinite(pose.rotationY) ? pose.rotationY : current.rotationY || 0,
+      rotationZ: Number.isFinite(pose.rotationZ) ? pose.rotationZ : current.rotationZ || 0,
+      scaleMul: Number.isFinite(pose.scaleMul) ? pose.scaleMul : current.scaleMul || 1,
+      billboard: pose.billboard === undefined ? Boolean(current.billboard) : Boolean(pose.billboard),
+    };
+    return entity.pose;
+  }
+
+  /** 축별 크기 직접 설정(0.23.0 기즈모) — 충돌·구역 제한은 scale() 과 같은 규칙 */
+  resize(id, size, { container = null, extraObstacles = [] } = {}) {
+    const entity = this.get(id);
+    if (!entity) return { ok: false, reason: "missing", blockedBy: [], entity: null };
+    const next = [0, 1, 2].map((axis) =>
+      Math.min(
+        this.config.maxScale * (this.config.defaultSizes[entity.kind] || [1, 1, 1])[axis],
+        Math.max(
+          this.config.minScale * (this.config.defaultSizes[entity.kind] || [1, 1, 1])[axis] * 0.2,
+          Number(size[axis]) || entity.size[axis]
+        )
+      )
+    );
+    let center = [...entity.center];
+    let desired = boxFromCenterSize(center, next);
+    if (container) {
+      const clamped = clampBoxInside(desired, container);
+      center = boxCenter(clamped);
+      desired = clamped;
+      if (!boxFitsInside(desired, container, 1e-6)) {
+        return { ok: false, reason: "tooLarge", blockedBy: [], entity, box: desired };
+      }
+    }
+    const { boxes, ids } = this._obstacles(id, extraObstacles);
+    const result = resolvePlacement({ box: desired, obstacles: boxes, container, allowPush: false });
+    if (!result.ok) {
+      return {
+        ok: false,
+        reason: result.reason || "overlap",
+        blockedBy: result.blockedBy.map((i) => ids[i]).filter(Boolean),
+        box: desired,
+        entity,
+      };
+    }
+    entity.size = next;
+    entity.center = boxCenter(result.box);
+    return { ok: true, entity, box: result.box, blockedBy: [] };
   }
 
   /** 문구(배너·스티커) 설정 — 빈 문구는 null 로 두어 렌더가 색판으로 대체한다 */
@@ -330,7 +397,9 @@ export class EntityManager {
         motionBase: motion && !motion.path ? [e.center[0], e.center[1], e.center[2]] : null,
         trigger: normalizeTrigger(e.trigger),
         pose: {
+          rotationX: Number.isFinite(pose.rotationX) ? pose.rotationX : 0,
           rotationY: Number.isFinite(pose.rotationY) ? pose.rotationY : 0,
+          rotationZ: Number.isFinite(pose.rotationZ) ? pose.rotationZ : 0,
           scaleMul: Number.isFinite(pose.scaleMul) ? pose.scaleMul : 1,
           billboard: Boolean(pose.billboard),
         },
@@ -338,6 +407,7 @@ export class EntityManager {
         hidden: Boolean(e.hidden),
         motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
         imageId: e.kind === this.config.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
+        modelId: e.kind === this.config.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
       };
     });
     this.selectedId = null;
@@ -495,7 +565,9 @@ export class EntityManager {
       }
 
       const pose = {
+        rotationX: 0,
         rotationY: sample.rotationY || 0,
+        rotationZ: 0,
         scaleMul: sample.scaleMul || 1,
         billboard: Boolean(sample.billboard),
       };
@@ -506,6 +578,8 @@ export class EntityManager {
         Math.abs(solved.center[2] - entity.center[2]) > 1e-6;
       const poseChanged =
         Math.abs(pose.rotationY - entity.pose.rotationY) > 1e-6 ||
+        Math.abs(pose.rotationX - (entity.pose.rotationX || 0)) > 1e-6 ||
+        Math.abs(pose.rotationZ - (entity.pose.rotationZ || 0)) > 1e-6 ||
         Math.abs(pose.scaleMul - entity.pose.scaleMul) > 1e-6 ||
         pose.billboard !== entity.pose.billboard;
 
