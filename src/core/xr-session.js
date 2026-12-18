@@ -386,6 +386,8 @@ export class XRSessionController {
       shouldIgnorePointer: (event) => this.penTracker.shouldIgnoreTouch(event, Date.now()),
     });
     this.pointerManager.attach();
+    // 0.25.0 보완 — 저장된 펜 시뮬레이션 설정이 있으면 다음 실행에서도 포인터 시뮬레이터를 켜 둔다
+    if (this.penTracker.simulation) this.pointerManager.setSimulatePen(true);
 
     // 그래픽 장치를 잃었을 때(백그라운드 장시간·메모리 부족) 안내하고 복구를 기다린다 (0.12.0)
     this._onContextLost = (event) => {
