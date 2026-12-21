@@ -252,6 +252,7 @@ export class XRSessionController {
     // 기즈모·선택 상태(0.23.0)
     this.gizmoMode = GIZMO_CONFIG.MODES.MOVE;
     this.gizmoSnap = true;
+    this.gizmoFineSnap = false; // 0.32.0 — 정밀 스냅(1cm·5°) 토글
     this._gizmoDrag = null;
     this._selection = { kind: null, id: null };
     this._strokeSelection = null; // { id, center, size }
@@ -279,6 +280,7 @@ export class XRSessionController {
     this.gridSnap = false;
     this.sceneTemplate = null;
     this._pendingTemplate = null;
+    this._pendingClearZonesUntil = 0; // 0.32.0 — [전체 삭제] 2단계 확인
     // QR 즉시 공유(0.17.0)
     this._qr = null;
     // 서버 없는 협업(0.17.0)
@@ -585,6 +587,7 @@ export class XRSessionController {
       gizmo: {
         mode: this.gizmoMode,
         snap: Boolean(this.gizmoSnap),
+        fine: Boolean(this.gizmoSnap && this.gizmoFineSnap),
         visible: Boolean(selectedEntity && this.isRunning),
         activeAxis: this._gizmoDrag ? this._gizmoDrag.axis : null,
       },
@@ -632,6 +635,7 @@ export class XRSessionController {
       walk: { active: Boolean(this.walkState), eyeHeight: WALK_CONFIG.eyeHeightMeters },
       perf: { fps: Math.round(this._fps.value), adjusted: Boolean(this._fps.adjusted) },
       diagnostics: this._lastDiagnostics ? { text: this._lastDiagnostics.text, copied: Boolean(this._lastDiagnostics.copied) } : null,
+      clearZonesArmed: Boolean(this._pendingClearZonesUntil && Date.now() < this._pendingClearZonesUntil),
     };
   }
 
@@ -695,6 +699,18 @@ export class XRSessionController {
       // 0.30.0 — 이 공간에 콘텐츠가 아예 없는 '빈 화면'인지(필터로 가려진 것과 다르다)
       empty: viewerIsEmpty(entities, this.strokeManager.getStrokeCount()),
       sampleTemplate: "popup",
+      // 0.32.0 — 뷰어 '콘텐츠 목록'에 보여 줄 지금 보이는 항목들
+      list: entities.filter((entity) => this._isEntityVisibleInViewer(entity)).map((entity) => {
+        const category = normalizeCategory(entity.category, entity.kind);
+        return {
+          id: entity.id,
+          label: this._entityLabel(entity),
+          category,
+          categoryIcon: categoryIcon(category),
+          categoryLabel: categoryLabel(category),
+          focused: Boolean(this._viewerFocus && this._viewerFocus.id === entity.id),
+        };
+      }),
       focus: this._viewerFocusInfo(),
     };
   }
@@ -869,6 +885,22 @@ export class XRSessionController {
     return true;
   }
 
+  /** 0.32.0 — 뷰어 콘텐츠 목록에서 항목을 눌러 그 콘텐츠를 불러 온다(카드 표시·강조) */
+  focusViewerEntity(id) {
+    const entity = this.entityManager.get(id);
+    if (!entity || !this._isEntityVisibleInViewer(entity)) {
+      this._status("지금 필터에서 가려진 콘텐츠입니다 — 카테고리를 켜면 볼 수 있습니다.");
+      return null;
+    }
+    this._viewerFocus = { id };
+    this._highlightUntil.set(id, Date.now() + TRIGGER_CONFIG.highlightMs);
+    this._syncObjects();
+    this._emitState();
+    const category = normalizeCategory(entity.category, entity.kind);
+    this._status(`${categoryIcon(category)} ${categoryLabel(category)} · ${this._entityLabel(entity)} — 목록에서 불러왔습니다.`);
+    return id;
+  }
+
   /**
    * 0.30.0 — 일반 사용자 모드의 빈 장면에서 [예시 장면으로 둘러보기].
    * 템플릿을 그대로 불러와(검증 경로 동일) 뷰어가 카테고리·레이어·반응을 바로 체감하게 한다.
@@ -916,7 +948,15 @@ export class XRSessionController {
     this._syncObjects();
     this._emitState();
     if (this.platformMode === PLATFORM_MODES.VIEWER) {
-      this._status(`뷰어 필터 — ${viewerSummary(this.entityManager.list(), this.strokeManager.getStrokeCount(), this._viewerFilter())}`);
+      const entities = this.entityManager.list();
+      const visible = entities.filter((entity) => this._isEntityVisibleInViewer(entity)).length;
+      const strokesVisible = this.viewerLayers.strokes && this.strokeManager.getStrokeCount() > 0;
+      if (entities.length > 0 && visible === 0 && !strokesVisible) {
+        // 0.32.0 — 필터 때문에 아무것도 안 보일 때 '고장'이 아니라 '가려짐'이라고 알려 준다
+        this._status("필터 때문에 표시되는 콘텐츠가 없습니다 — [전체]로 되돌리거나 다른 카테고리·레이어를 켜 보세요.");
+      } else {
+        this._status(`뷰어 필터 — ${viewerSummary(entities, this.strokeManager.getStrokeCount(), this._viewerFilter())}`);
+      }
     }
   }
 
@@ -1262,12 +1302,37 @@ export class XRSessionController {
   toggleGizmoSnap(force = null) {
     this.gizmoSnap = force === null ? !this.gizmoSnap : Boolean(force);
     this._emitState();
+    const fine = this.gizmoSnap && this.gizmoFineSnap;
     this._status(
       this.gizmoSnap
-        ? `스냅 켜짐 — 이동 ${GIZMO_CONFIG.snapMeters * 100}cm·회전 ${GIZMO_CONFIG.snapDegrees}° 단위로 맞춰집니다.`
+        ? fine
+          ? `스냅 켜짐(정밀) — 이동 ${GIZMO_CONFIG.fineSnapMeters * 100}cm·회전 ${GIZMO_CONFIG.fineSnapDegrees}° 단위로 맞춰집니다.`
+          : `스냅 켜짐 — 이동 ${GIZMO_CONFIG.snapMeters * 100}cm·회전 ${GIZMO_CONFIG.snapDegrees}° 단위로 맞춰집니다.`
         : "스냅 꺼짐 — 손가락 움직임 그대로 미세하게 다룰 수 있습니다."
     );
     return this.gizmoSnap;
+  }
+
+  /** 0.32.0 — 정밀 스냅(이동 1cm·회전 5°): 현장 기술자가 cm 단위로 개체를 맞춘다 */
+  toggleGizmoFineSnap(force = null) {
+    const next = force === null ? !this.gizmoFineSnap : Boolean(force);
+    this.gizmoFineSnap = next;
+    if (next && !this.gizmoSnap) this.gizmoSnap = true;
+    this._emitState();
+    this._status(
+      next
+        ? `정밀 스냅 켜짐 — 이동 ${GIZMO_CONFIG.fineSnapMeters * 100}cm·회전 ${GIZMO_CONFIG.fineSnapDegrees}° 단위로 맞춰집니다.`
+        : `정밀 스냅 꺼짐 — 기본 스냅 ${GIZMO_CONFIG.snapMeters * 100}cm·회전 ${GIZMO_CONFIG.snapDegrees}°로 돌아갑니다.`
+    );
+    return next;
+  }
+
+  /** 지금 기즈모 드래그에 쓸 스냅 설정 — 정밀 스냅이면 1cm·5° */
+  _gizmoSnapConfig() {
+    if (this.gizmoSnap && this.gizmoFineSnap) {
+      return { ...GIZMO_CONFIG, snapMeters: GIZMO_CONFIG.fineSnapMeters, snapDegrees: GIZMO_CONFIG.fineSnapDegrees };
+    }
+    return GIZMO_CONFIG;
   }
 
   /** 화면 좌표 → 광선(배열) — 기즈모·길게 누름 판정 공통 */
@@ -1333,6 +1398,7 @@ export class XRSessionController {
       },
       ray,
       snap: this.gizmoSnap,
+      config: this._gizmoSnapConfig(),
     });
     if (!result) return false;
 
@@ -5175,6 +5241,18 @@ export class XRSessionController {
   }
 
   clearZones() {
+    // 0.32.0 — 구역·개체 전체 삭제는 2단계 확인(3초 안에 두 번째 탭) — 운영자의 실수로 전부 날리지 않게
+    const now = Date.now();
+    const hasContent = this.zoneManager.count() > 0 || this.entityManager.count() > 0;
+    if (hasContent && !(this._pendingClearZonesUntil && now < this._pendingClearZonesUntil)) {
+      this._pendingClearZonesUntil = now + UX_CONFIG.clearConfirmMs;
+      this._status(
+        `구역·개체 전체 삭제 — ${Math.round(UX_CONFIG.clearConfirmMs / 1000)}초 안에 한 번 더 누르면 모두 지워집니다.`
+      );
+      this._emitState();
+      return { ok: false, reason: "confirm" };
+    }
+    this._pendingClearZonesUntil = 0;
     // 다른 작성자의 구역은 남긴다(0.21.0) — 내 구역·공용 구역만 지운다
     const foreignZones = this.zoneManager.list().filter((zone) => this._isForeignZone(zone));
     if (foreignZones.length > 0) {

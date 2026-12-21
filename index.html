@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.31.0)</title>
+    <title>AR 공간 플랫폼 (v0.32.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1191,6 +1191,64 @@
         pointer-events: auto;
         align-self: center;
       }
+      /* 0.32.0 — 뷰어 목록·필터 토글 줄, 콘텐츠 목록, [전체 삭제] 무장 표시, 뷰어 보기 바로가기 */
+      .viewer-toggle-row {
+        display: flex;
+        gap: 6px;
+        justify-content: center;
+        pointer-events: auto;
+      }
+      .viewer-toggle-btn {
+        pointer-events: auto;
+      }
+      .viewer-list {
+        width: 100%;
+        max-width: 620px;
+        align-self: center;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 8px 9px;
+        border-radius: 14px;
+        background: rgba(20, 24, 33, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        pointer-events: auto;
+      }
+      .viewer-list[hidden],
+      .viewer-list.is-hidden {
+        display: none;
+      }
+      .viewer-list-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .viewer-list-title {
+        font-size: 11px;
+        font-weight: 800;
+        color: #cfe3f1;
+      }
+      .viewer-list-items {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        max-height: 96px;
+        overflow-y: auto;
+      }
+      .viewer-list-row {
+        pointer-events: auto;
+      }
+      .chip-btn.armed {
+        background: #ffd166;
+        color: #1b1204;
+        border-color: #ffe3a3;
+      }
+      .mode-peek-btn {
+        pointer-events: auto;
+        background: rgba(92, 225, 230, 0.16);
+        border-color: rgba(92, 225, 230, 0.5);
+      }
       .viewer-info-reaction {
         align-self: stretch;
         max-width: 100%;
@@ -1367,8 +1425,9 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.31.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.32.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
+            <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인">👀 뷰어 보기</button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
           </div>
 
@@ -1429,6 +1488,7 @@
               <button id="btn-gizmo-rotate" class="chip-btn" type="button">회전</button>
               <button id="btn-gizmo-scale" class="chip-btn" type="button">크기</button>
               <button id="btn-gizmo-snap" class="chip-btn active" type="button">스냅 5cm·15°</button>
+              <button id="btn-gizmo-snap-fine" class="chip-btn" type="button" title="이동 1cm·회전 5° 정밀 스냅">정밀 1cm·5°</button>
             </div>
             <div class="chip-group" role="group" aria-label="빠른 수정">
               <button id="btn-drop-floor" class="chip-btn" type="button">바닥에 붙이기</button>
@@ -1842,7 +1902,17 @@
             <div id="viewer-info-meta" class="hud-note">—</div>
             <div id="viewer-info-reaction" class="hud-note viewer-info-reaction">—</div>
           </div>
-          <button id="btn-viewer-filter-toggle" class="chip-btn viewer-filter-toggle" type="button" aria-expanded="true">⌃ 필터 접기</button>
+          <div class="viewer-toggle-row">
+            <button id="btn-viewer-list" class="chip-btn viewer-toggle-btn" type="button" aria-expanded="false">☰ 목록</button>
+            <button id="btn-viewer-filter-toggle" class="chip-btn viewer-toggle-btn" type="button" aria-expanded="true">⌃ 필터 접기</button>
+          </div>
+          <div id="viewer-list" class="viewer-list" hidden data-ui-control="true">
+            <div class="viewer-list-head">
+              <span class="viewer-list-title">이 공간의 콘텐츠</span>
+              <span id="viewer-list-count" class="hud-note">0개</span>
+            </div>
+            <div id="viewer-list-items" class="viewer-list-items"></div>
+          </div>
           <div id="viewer-filters" class="viewer-filters">
             <div class="viewer-filter-row" role="group" aria-label="콘텐츠 카테고리">
               <span class="viewer-filter-label">카테고리</span>
@@ -2273,6 +2343,12 @@
         },
         onCopyDiagnostics: () => {
           if (controller) controller.copyDiagnostics();
+        },
+        onViewerSelect: (id) => {
+          if (controller) controller.focusViewerEntity(id);
+        },
+        onToggleGizmoFineSnap: () => {
+          if (controller) controller.toggleGizmoFineSnap();
         },
       });
 

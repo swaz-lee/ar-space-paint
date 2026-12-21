@@ -140,8 +140,11 @@ export class HudController {
     onToggleAllEntitiesHidden,
     onToggleCategoryHidden,
     onCopyDiagnostics,
+    onViewerSelect,
+    onToggleGizmoFineSnap,
   } = {}) {
     this._onSelectPlatformMode = onSelectPlatformMode || null;
+    this._onViewerSelect = onViewerSelect || null;
     this.appEl = document.getElementById("app");
     this.hudRoot = document.getElementById("hud");
     this.versionEl = document.getElementById("version-label");
@@ -339,6 +342,13 @@ export class HudController {
     this.viewerInfoReaction = document.getElementById("viewer-info-reaction");
     this.viewerFilters = document.getElementById("viewer-filters");
     this.btnViewerFilterToggle = document.getElementById("btn-viewer-filter-toggle");
+    this.btnViewerList = document.getElementById("btn-viewer-list");
+    this.viewerList = document.getElementById("viewer-list");
+    this.viewerListItems = document.getElementById("viewer-list-items");
+    this.viewerListCount = document.getElementById("viewer-list-count");
+    this.btnPeekViewer = document.getElementById("btn-peek-viewer");
+    this._viewerListOpen = false;
+    this._lastViewerListSig = "";
     this.entityHideCategoryButtons = queryAll("[data-entity-hide-category]");
     this.btnCopyDiagnostics = document.getElementById("btn-copy-diagnostics");
     this.diagnosticsSummaryEl = document.getElementById("diagnostics-summary");
@@ -426,6 +436,7 @@ export class HudController {
     this.btnGizmoRotate = document.getElementById("btn-gizmo-rotate");
     this.btnGizmoScale = document.getElementById("btn-gizmo-scale");
     this.btnGizmoSnap = document.getElementById("btn-gizmo-snap");
+    this.btnGizmoSnapFine = document.getElementById("btn-gizmo-snap-fine");
     this.btnDropFloor = document.getElementById("btn-drop-floor");
     this.btnResetPivot = document.getElementById("btn-reset-pivot");
     this.btnDeleteStroke = document.getElementById("btn-delete-stroke");
@@ -807,6 +818,9 @@ export class HudController {
     this._bind(this.btnViewerInfoClose, () => onViewerCloseInfo && onViewerCloseInfo());
     this._bind(this.btnViewerSample, () => onViewerSample && onViewerSample());
     this._bind(this.btnViewerFilterToggle, () => this._toggleViewerFilters());
+    this._bind(this.btnViewerList, () => this._toggleViewerList());
+    this._bind(this.btnPeekViewer, () => onSelectPlatformMode && onSelectPlatformMode(PLATFORM_MODES.VIEWER));
+    this._bind(this.btnGizmoSnapFine, () => onToggleGizmoFineSnap && onToggleGizmoFineSnap());
     for (const btn of this.entityHideCategoryButtons) {
       this._bind(btn, () => onToggleCategoryHidden && onToggleCategoryHidden(btn.dataset.entityHideCategory));
     }
@@ -1031,6 +1045,55 @@ export class HudController {
       if (this.btnViewerFilterToggle.setAttribute) {
         this.btnViewerFilterToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
       }
+    }
+  }
+
+  /** 0.32.0 — 뷰어 콘텐츠 목록 펼치기/접기 */
+  _toggleViewerList(force = undefined) {
+    this._viewerListOpen = force === undefined ? !this._viewerListOpen : Boolean(force);
+    this._applyViewerListVisibility();
+    return this._viewerListOpen;
+  }
+
+  _applyViewerListVisibility() {
+    const open = Boolean(this._viewerListOpen);
+    this._setHidden(this.viewerList, !open);
+    if (this.btnViewerList) {
+      const text = open ? "☰ 목록 닫기" : "☰ 목록";
+      if (this.btnViewerList.textContent !== text) this.btnViewerList.textContent = text;
+      if (this.btnViewerList.classList) this.btnViewerList.classList.toggle("active", open);
+      if (this.btnViewerList.setAttribute) {
+        this.btnViewerList.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+    }
+  }
+
+  /** 뷰어 콘텐츠 목록 — 지금 보이는 개체를 한 줄씩, 누르면 그 콘텐츠를 연다 */
+  renderViewerList(list = []) {
+    const items = Array.isArray(list) ? list : [];
+    if (this.viewerListCount) {
+      const text = `${items.length}개`;
+      if (this.viewerListCount.textContent !== text) this.viewerListCount.textContent = text;
+    }
+    const signature = JSON.stringify(items.map((item) => `${item.id}:${item.label}:${item.focused ? 1 : 0}`));
+    if (signature === this._lastViewerListSig) return;
+    this._lastViewerListSig = signature;
+    if (!this.viewerListItems) return;
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return;
+    while (this.viewerListItems.firstChild && typeof this.viewerListItems.removeChild === "function") {
+      this.viewerListItems.removeChild(this.viewerListItems.firstChild);
+    }
+    for (const item of items) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `outline-row viewer-list-row${item.focused ? " active" : ""}`;
+      row.dataset.viewerListId = item.id;
+      row.textContent = `${item.categoryIcon || "🎨"} ${item.label || item.id}`;
+      row.title = `${item.categoryLabel || "아트"} · ${item.label || item.id}`;
+      if (typeof row.addEventListener === "function") {
+        row.addEventListener("click", () => this._onViewerSelect && this._onViewerSelect(item.id));
+      }
+      this.viewerListItems.appendChild(row);
     }
   }
 
@@ -1555,6 +1618,7 @@ export class HudController {
     collisionPolicyLabel = null,
     consoleSummary = "",
     diagnostics = null,
+    clearZonesArmed = false,
   } = {}) {
     // ===== 0.29.0 — 플랫폼 2축: 일반 사용자 뷰 / 관리자·설계자·기술자 콘솔 =====
     const isViewer = platformMode === PLATFORM_MODES.VIEWER;
@@ -1669,6 +1733,12 @@ export class HudController {
     this._setDisabled(this.btnZoneLower, !running || !hasZoneSelection || zoneLockedForButtons);
     this._setDisabled(this.btnZoneDelete, !running || !hasZoneSelection || zoneLockedForButtons);
     this._setDisabled(this.btnZoneClear, !running || (zoneCount === 0 && entityCount === 0));
+    // 0.32.0 — [전체 삭제] 2단계 확인 상태를 버튼에 보여 준다
+    if (this.btnZoneClear) {
+      const label = clearZonesArmed ? "한 번 더 누르면 삭제" : "전체 삭제";
+      if (this.btnZoneClear.textContent !== label) this.btnZoneClear.textContent = label;
+      if (this.btnZoneClear.classList) this.btnZoneClear.classList.toggle("armed", Boolean(clearZonesArmed));
+    }
 
     // 구역 회전·스타일 — 선택한 구역이 있을 때만, 잠긴 구역·남의 구역은 보기만 된다(0.21.0)
     const zoneInfo = selectedZone || null;
@@ -1961,6 +2031,12 @@ export class HudController {
       const text = gizmo && gizmo.snap ? "스냅 5cm·15°" : "스냅 없음";
       if (this.btnGizmoSnap.textContent !== text) this.btnGizmoSnap.textContent = text;
     }
+    // 0.32.0 — 정밀 스냅(1cm·5°) 칩
+    if (this.btnGizmoSnapFine) {
+      const fine = Boolean(gizmo && gizmo.fine);
+      this._setActive(this.btnGizmoSnapFine, fine);
+      this._setDisabled(this.btnGizmoSnapFine, !(gizmo && gizmo.visible && gizmo.snap));
+    }
     const gizmoVisible = Boolean(gizmo && gizmo.visible);
     for (const el of [this.btnGizmoMove, this.btnGizmoRotate, this.btnGizmoScale]) {
       this._setDisabled(el, !gizmoVisible);
@@ -2044,6 +2120,8 @@ export class HudController {
         }
       }
       this._applyViewerFiltersCollapse();
+      this._applyViewerListVisibility();
+      this.renderViewerList(viewer.list || []);
     } else if (this.viewerInfo) {
       this._setHidden(this.viewerInfo, true);
       this._setHidden(this.viewerEmpty, true);
