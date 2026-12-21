@@ -244,3 +244,58 @@ export function adminConsoleSummaryLine(state = {}) {
     modeLabel: platformModeLabel(state.platformMode || "admin"),
   });
 }
+
+// ===================== 0.31.0 — 반응의 이유·진단 리포트 =====================
+
+/**
+ * 뷰어 카드의 '방금 반응' 한 줄 — 탭해서 무엇이 일어났는지(또는 왜 안 일어났는지), 지금 근접·시선 반응 중인지.
+ * focus: { reaction: { actionLabel, chainCount } | null, activeReason, triggerKind, triggerLabel, hasTrigger }
+ */
+export function describeViewerReaction(focus) {
+  if (!focus) return "";
+  const parts = [];
+  if (focus.activeReason) parts.push(focus.activeReason);
+  const reaction = focus.reaction || null;
+  if (reaction) {
+    if (reaction.actionLabel) {
+      parts.push(
+        `방금 탭 → ${reaction.actionLabel}${reaction.chainCount > 0 ? ` · 연쇄 ${reaction.chainCount}개 실행` : ""}`
+      );
+    } else if (reaction.chainCount > 0) {
+      parts.push(`방금 탭 → 연쇄 ${reaction.chainCount}개 실행`);
+    } else if (focus.triggerKind === "gaze") {
+      parts.push("탭 반응 없음 — 화면 가운데로 1.2초 바라보면 반응합니다");
+    } else if (focus.triggerKind === "proximity") {
+      parts.push("탭 반응 없음 — 가까이 다가가면 반응합니다");
+    } else if (focus.hasTrigger) {
+      parts.push("지금은 탭 반응이 없습니다 — 잠시 뒤 다시 눌러 보세요");
+    } else {
+      parts.push("탭 반응 없음 — 보기 전용 콘텐츠입니다");
+    }
+  }
+  if (parts.length === 0) {
+    return focus.hasTrigger
+      ? `탭하거나 ${focus.triggerLabel || "반응"}으로 깨어나요.`
+      : "반응 없음 — 보기 전용 콘텐츠입니다.";
+  }
+  return parts.join(" · ");
+}
+
+/** 현장 기술자용 진단 리포트 한 줄 — 좌표·보정·개체 수·성능·지원 여부 */
+export function buildDiagnosticsReport(input = {}) {
+  const parts = [];
+  if (input.version) parts.push(`v${input.version}${input.schema ? ` (schema ${input.schema})` : ""}`);
+  if (input.platformMode) parts.push(input.platformMode);
+  if (input.editMode) parts.push(`탭 ${input.editMode}`);
+  parts.push(`구역 ${Number(input.zoneCount) || 0} · 개체 ${Number(input.entityCount) || 0} · 선 ${Number(input.strokeCount) || 0}`);
+  if (input.anchorLabel) {
+    const anchorBits = [input.anchorLabel];
+    if (Number.isFinite(input.anchorAccuracyM)) anchorBits.push(`±${input.anchorAccuracyM.toFixed(1)}m`);
+    if (Number.isFinite(input.anchorCorrectionMeters)) anchorBits.push(`보정 ${input.anchorCorrectionMeters.toFixed(2)}m`);
+    parts.push(`기준점 ${anchorBits.join(" ")}`);
+  }
+  if (Number.isFinite(input.fps) && input.fps > 0) parts.push(`${Math.round(input.fps)}fps`);
+  if (typeof input.xrSupported === "boolean") parts.push(input.xrSupported ? "AR 지원" : "AR 미지원");
+  if (input.saveState) parts.push(`저장 ${input.saveState}${input.revision ? ` r${input.revision}` : ""}`);
+  return parts.join(" · ");
+}

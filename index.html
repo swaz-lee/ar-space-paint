@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.30.0)</title>
+    <title>AR 공간 플랫폼 (v0.31.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1182,6 +1182,22 @@
         background: rgba(20, 24, 33, 0.9);
         border: 1px solid rgba(255, 255, 255, 0.14);
       }
+      /* 0.31.0 — 필터 줄 접기(한 손 조작)와 카드의 '방금 반응' 줄 */
+      .viewer-filters[hidden],
+      .viewer-filters.is-hidden {
+        display: none;
+      }
+      .viewer-filter-toggle {
+        pointer-events: auto;
+        align-self: center;
+      }
+      .viewer-info-reaction {
+        align-self: stretch;
+        max-width: 100%;
+        white-space: normal;
+        color: #b9f3d0;
+        border-color: rgba(124, 242, 156, 0.35);
+      }
       .viewer-filter-row {
         display: flex;
         flex-wrap: wrap;
@@ -1351,7 +1367,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.30.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.31.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
           </div>
@@ -1586,6 +1602,13 @@
               <button class="chip-btn category-chip" type="button" data-entity-category="art">🎨 아트</button>
             </div>
             <div id="category-summary" class="hud-note">개체를 선택하면 카테고리 레이어(광고·안내·위젯·아트)를 옮길 수 있습니다</div>
+            <div class="drawer-section-title">카테고리 일괄 노출 제어 — 레이어 통째로 숨기기/보이기</div>
+            <div class="chip-group" role="group" aria-label="카테고리 일괄 숨김">
+              <button class="chip-btn" type="button" data-entity-hide-category="ad">📣 광고 모두 숨기기</button>
+              <button class="chip-btn" type="button" data-entity-hide-category="guide">🧭 안내 모두 숨기기</button>
+              <button class="chip-btn" type="button" data-entity-hide-category="widget">🧩 위젯 모두 숨기기</button>
+              <button class="chip-btn" type="button" data-entity-hide-category="art">🎨 아트 모두 숨기기</button>
+            </div>
             <div data-entity-section="model">
             <div class="drawer-section-title">3D 모델 — 다른 툴에서 만든 모델을 가져와 다듬기</div>
             <div class="chip-group" role="group" aria-label="3D 모델">
@@ -1677,6 +1700,11 @@
               <button id="btn-geo-reset" class="chip-btn" type="button">수동 0</button>
             </div>
             <div id="anchor-detail" class="hud-note">기준점 진단 — 꺼짐 · [GPS 켜기]나 [시뮬레이션]으로 시작하면 위도·경도·정확도·보정량을 표시합니다</div>
+            <div class="drawer-section-title">현장 진단 — 좌표·성능·개체 수</div>
+            <div class="chip-group" role="group" aria-label="현장 진단">
+              <button id="btn-copy-diagnostics" class="chip-btn" type="button">진단 정보 복사</button>
+            </div>
+            <div id="diagnostics-summary" class="hud-note">진단 — [진단 정보 복사]로 현재 상태를 한 줄로 복사합니다</div>
             <div class="drawer-section-title">전체 지우기 (두 번 눌러 확인)</div>            <div class="chip-group" role="group" aria-label="전체 지우기">
               <button id="btn-clear" class="chip-btn danger-chip" type="button" disabled>전체 지우기</button>
             </div>
@@ -1812,8 +1840,10 @@
               <button id="btn-viewer-info-close" class="chip-btn" type="button">닫기</button>
             </div>
             <div id="viewer-info-meta" class="hud-note">—</div>
+            <div id="viewer-info-reaction" class="hud-note viewer-info-reaction">—</div>
           </div>
-          <div class="viewer-filters">
+          <button id="btn-viewer-filter-toggle" class="chip-btn viewer-filter-toggle" type="button" aria-expanded="true">⌃ 필터 접기</button>
+          <div id="viewer-filters" class="viewer-filters">
             <div class="viewer-filter-row" role="group" aria-label="콘텐츠 카테고리">
               <span class="viewer-filter-label">카테고리</span>
               <button id="btn-viewer-all" class="chip-btn active" type="button">전체</button>
@@ -2237,6 +2267,12 @@
         },
         onToggleAllEntitiesHidden: () => {
           if (controller) controller.toggleAllEntitiesHidden();
+        },
+        onToggleCategoryHidden: (category) => {
+          if (controller) controller.toggleCategoryHidden(category);
+        },
+        onCopyDiagnostics: () => {
+          if (controller) controller.copyDiagnostics();
         },
       });
 

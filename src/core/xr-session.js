@@ -42,6 +42,8 @@ import {
   DOCK_FAVORITE_CONFIG,
   MODEL_OPTIMIZE_CONFIG,
   ROOM_CONFIG,
+  APP_VERSION,
+  SCHEMA_VERSION,
 } from "../config.js";
 import { HitTestManager } from "./hit-test.js";
 import { AnchorManager } from "./anchor.js";
@@ -174,8 +176,10 @@ import {
   viewerSummary,
   viewerIsEmpty,
   categoryEmptyNotice,
+  categoryIds,
   platformModeLabel,
   consoleSummary,
+  buildDiagnosticsReport,
 } from "./platform.js";
 import { zoneToObb, obbAabb, normalizeAngle } from "./obb.js";
 import { intersectZones, shouldSplitSnapStroke, zoneFaces } from "./surface-snap.js";
@@ -627,6 +631,7 @@ export class XRSessionController {
         : { active: false, targetId: null, progress: 0, label: "" },
       walk: { active: Boolean(this.walkState), eyeHeight: WALK_CONFIG.eyeHeightMeters },
       perf: { fps: Math.round(this._fps.value), adjusted: Boolean(this._fps.adjusted) },
+      diagnostics: this._lastDiagnostics ? { text: this._lastDiagnostics.text, copied: Boolean(this._lastDiagnostics.copied) } : null,
     };
   }
 
@@ -702,6 +707,7 @@ export class XRSessionController {
     if (this.platformMode === PLATFORM_MODES.VIEWER && !this._isEntityVisibleInViewer(entity)) return null;
     const category = normalizeCategory(entity.category, entity.kind);
     // 직접 트리거가 없어도 연쇄 규칙으로 탭·시선 반응이 붙은 개체는 그 반응을 안내한다
+    let triggerKindRaw = entity.trigger ? entity.trigger.kind : null;
     let triggerKind = entity.trigger ? TRIGGER_CONFIG.kindLabels[entity.trigger.kind] || "반응" : null;
     if (!triggerKind) {
       const chainRule = (this.chains || []).find(
@@ -713,11 +719,18 @@ export class XRSessionController {
           (rule.when.type === CHAIN_CONFIG.EVENTS.TAP || rule.when.type === CHAIN_CONFIG.EVENTS.GAZE)
       );
       if (chainRule) {
+        triggerKindRaw = chainRule.when.type === CHAIN_CONFIG.EVENTS.TAP ? TRIGGER_CONFIG.KINDS.TAP : CHAIN_CONFIG.EVENTS.GAZE;
         triggerKind =
           chainRule.when.type === CHAIN_CONFIG.EVENTS.TAP
             ? TRIGGER_CONFIG.kindLabels.tap || "탭 반응"
             : TRIGGER_CONFIG.kindLabels.gaze || "시선 반응";
       }
+    }
+    // 0.31.0 — 지금 왜 반응 중인지(근접/시선 응시)를 카드에 적는다
+    let activeReason = null;
+    if (this.interactionManager.isActive(entity.id)) activeReason = "지금 근접 반응 중";
+    else if (this._gazeProgress && this._gazeProgress.entityId === entity.id) {
+      activeReason = `시선 응시 중 ${Math.round((this._gazeProgress.progress || 0) * 100)}%`;
     }
     return {
       id: entity.id,
@@ -727,8 +740,12 @@ export class XRSessionController {
       categoryIcon: categoryIcon(category),
       kindLabel: ENTITY_CONFIG.labels[entity.kind] || "개체",
       triggerLabel: triggerKind || "반응 없음",
+      triggerKind: triggerKindRaw,
       motionLabel: entity.motion ? describeMotion(entity.motion) : "정지",
       hasTrigger: Boolean(entity.trigger || triggerKind),
+      // 0.31.0 — 방금 탭해서 일어난 일과 지금 반응 중인 이유
+      reaction: this._viewerFocus.reaction || null,
+      activeReason,
     };
   }
 
@@ -736,9 +753,23 @@ export class XRSessionController {
   _inventoryInfo() {
     const entities = this.entityManager.list();
     const counts = countEntitiesByCategory(entities);
+    // 0.31.0 — 카테고리별 일괄 숨김 상태 (운영자가 레이어 단위로 노출을 제어)
+    const categoryStates = {};
+    for (const id of categoryIds()) categoryStates[id] = { total: 0, hidden: 0, allHidden: false };
+    for (const entity of entities) {
+      const id = normalizeCategory(entity.category, entity.kind);
+      if (!categoryStates[id]) categoryStates[id] = { total: 0, hidden: 0, allHidden: false };
+      categoryStates[id].total += 1;
+      if (entity.hidden) categoryStates[id].hidden += 1;
+    }
+    for (const id of Object.keys(categoryStates)) {
+      const state = categoryStates[id];
+      state.allHidden = state.total > 0 && state.hidden === state.total;
+    }
     return {
       counts,
       summary: inventorySummary(entities),
+      categoryStates,
       // 0.30.0 — 전체 숨김 상태이면 HUD 버튼이 [전체 보이기]로 바뀐다
       allHidden: counts.total > 0 && counts.hidden === counts.total,
     };
@@ -907,15 +938,93 @@ export class XRSessionController {
     const nowMs = Date.now();
     const tapEvent = this.interactionManager.evaluateTap(entity, nowMs);
     if (tapEvent) this._applyTriggerEvent(tapEvent);
-    this._fireChainEvent({ type: CHAIN_CONFIG.EVENTS.TAP, entityId: entity.id, phase: "tap", nowMs });
+    const chainCount = this._fireChainEvent({ type: CHAIN_CONFIG.EVENTS.TAP, entityId: entity.id, phase: "tap", nowMs });
     this._highlightUntil.set(entity.id, nowMs + TRIGGER_CONFIG.highlightMs);
-    this._viewerFocus = { id: entity.id };
+    // 0.31.0 — 탭해서 무엇이 일어났는지(또는 왜 아무 일이 없는지)를 카드에 남긴다
+    const actionLabel = tapEvent ? TRIGGER_CONFIG.actionLabels[tapEvent.action] || tapEvent.action : null;
+    this._viewerFocus = {
+      id: entity.id,
+      reaction: { phaseLabel: "탭", actionLabel, chainCount: Number(chainCount) || 0 },
+    };
     this._syncObjects();
     this._emitState();
     const category = normalizeCategory(entity.category, entity.kind);
     const triggerText = entity.trigger ? ` · ${TRIGGER_CONFIG.kindLabels[entity.trigger.kind] || "반응"}` : "";
-    this._status(`${categoryIcon(category)} ${categoryLabel(category)} · ${this._entityLabel(entity)}${triggerText}`);
+    const reactionText = actionLabel
+      ? ` — ${actionLabel}${chainCount > 0 ? ` + 연쇄 ${chainCount}개` : ""}`
+      : chainCount > 0
+        ? ` — 연쇄 ${chainCount}개 실행`
+        : " — 탭 반응 없음";
+    this._status(`${categoryIcon(category)} ${categoryLabel(category)} · ${this._entityLabel(entity)}${triggerText}${reactionText}`);
     return entity.id;
+  }
+
+  /**
+   * 0.31.0 — 관리 콘솔: 카테고리(광고·안내·위젯·아트) 하나를 통째로 숨기거나 다시 보이게 한다.
+   * 운영자가 "광고 레이어만 잠시 내리기" 같은 노출 제어를 한 번에 하도록.
+   */
+  toggleCategoryHidden(categoryId) {
+    const label = categoryLabel(categoryId);
+    const targets = this.entityManager
+      .list()
+      .filter((entity) => normalizeCategory(entity.category, entity.kind) === categoryId);
+    if (targets.length === 0) {
+      this._status(`${categoryIcon(categoryId)} ${label} — 이 카테고리에 개체가 없습니다.`);
+      return null;
+    }
+    const allHidden = targets.every((entity) => entity.hidden);
+    const nextHidden = !allHidden;
+    for (const entity of targets) this.entityManager.setHidden(entity.id, nextHidden);
+    this._recordHistory(`${label} ${nextHidden ? "숨김" : "표시"}`);
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    this._status(
+      nextHidden
+        ? `${categoryIcon(categoryId)} ${label} 개체 ${targets.length}개를 모두 숨겼습니다 — 일반 사용자 뷰의 [${label}]에서 바로 사라집니다.`
+        : `${categoryIcon(categoryId)} ${label} 개체 ${targets.length}개를 모두 다시 보이게 했습니다.`
+    );
+    return nextHidden;
+  }
+
+  /** 0.31.0 — 현장 기술자용 진단 리포트 한 줄 (좌표·보정·개체 수·성능·지원 여부) */
+  buildDiagnosticsText() {
+    const anchor = this.geoManager.snapshot();
+    const sceneInfo = this._sceneInfo();
+    return buildDiagnosticsReport({
+      version: APP_VERSION,
+      schema: SCHEMA_VERSION,
+      platformMode: platformModeLabel(this.platformMode),
+      editMode: this.editMode,
+      zoneCount: this.zoneManager.count(),
+      entityCount: this.entityManager.count(),
+      strokeCount: this.strokeManager.getStrokeCount(),
+      anchorLabel: anchor.statusLabel,
+      anchorAccuracyM: anchor.accuracyM,
+      anchorCorrectionMeters: anchor.correctionMeters,
+      fps: Math.round(this._fps.value),
+      xrSupported: this._xrSupported,
+      saveState: sceneInfo.saveState,
+      revision: sceneInfo.revision,
+    });
+  }
+
+  /** 진단 리포트를 클립보드에 복사하고 상태줄・저장본에 남긴다 (클립보드가 없으면 상태줄에 표시) */
+  async copyDiagnostics() {
+    const text = this.buildDiagnosticsText();
+    let copied = false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch (_) {
+      copied = false;
+    }
+    this._lastDiagnostics = { text, copied };
+    this._emitState();
+    this._status(copied ? `진단 정보를 클립보드에 복사했습니다 — ${text}` : `진단 정보 — ${text}`);
+    return { text, copied };
   }
 
   /** 선택 개체의 카테고리(광고·안내·위젯·아트) 변경 — 뷰어 카테고리 필터의 축 */
@@ -3175,12 +3284,15 @@ export class XRSessionController {
 
   async checkSupport() {
     if (!("xr" in navigator) || typeof navigator.xr.isSessionSupported !== "function") {
+      this._xrSupported = false;
       return { arSupported: false, reason: "NO_NAVIGATOR_XR" };
     }
     try {
       const supported = await navigator.xr.isSessionSupported(XR_CONFIG.sessionMode);
+      this._xrSupported = Boolean(supported);
       return { arSupported: Boolean(supported), reason: supported ? "OK" : "NOT_SUPPORTED" };
     } catch (err) {
+      this._xrSupported = false;
       return { arSupported: false, reason: err?.message || "CHECK_ERROR" };
     }
   }

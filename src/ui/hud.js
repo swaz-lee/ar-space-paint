@@ -1,7 +1,7 @@
 // [MODULE] src/ui/hud.js — AR 공간 플랫폼 2축 구조(일반 사용자 뷰/관리자·설계자·기술자 콘솔), 허브 모드 선택, 편집 탭(공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
 
 import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG } from "../config.js";
-import { PLATFORM_MODES, categoryChipLabel, categoryLabel, describeAnchorDetail, adminConsoleSummaryLine } from "../core/platform.js";
+import { PLATFORM_MODES, categoryChipLabel, categoryLabel, categoryIcon, describeAnchorDetail, adminConsoleSummaryLine, describeViewerReaction } from "../core/platform.js";
 
 const LAYER_ORDER = [
   MOTION_CONFIG.LAYERS.SPIN,
@@ -138,6 +138,8 @@ export class HudController {
     onCycleCollisionPolicy,
     onViewerSample,
     onToggleAllEntitiesHidden,
+    onToggleCategoryHidden,
+    onCopyDiagnostics,
   } = {}) {
     this._onSelectPlatformMode = onSelectPlatformMode || null;
     this.appEl = document.getElementById("app");
@@ -334,6 +336,14 @@ export class HudController {
     this.viewerInfo = document.getElementById("viewer-info");
     this.viewerInfoTitle = document.getElementById("viewer-info-title");
     this.viewerInfoMeta = document.getElementById("viewer-info-meta");
+    this.viewerInfoReaction = document.getElementById("viewer-info-reaction");
+    this.viewerFilters = document.getElementById("viewer-filters");
+    this.btnViewerFilterToggle = document.getElementById("btn-viewer-filter-toggle");
+    this.entityHideCategoryButtons = queryAll("[data-entity-hide-category]");
+    this.btnCopyDiagnostics = document.getElementById("btn-copy-diagnostics");
+    this.diagnosticsSummaryEl = document.getElementById("diagnostics-summary");
+    this._viewerFiltersCollapsed = false;
+    this._lastDiagnosticsText = "";
     this.btnViewerInfoClose = document.getElementById("btn-viewer-info-close");
     this.btnViewerAll = document.getElementById("btn-viewer-all");
     this.btnViewerSwitch = document.getElementById("btn-viewer-switch");
@@ -796,6 +806,11 @@ export class HudController {
     }
     this._bind(this.btnViewerInfoClose, () => onViewerCloseInfo && onViewerCloseInfo());
     this._bind(this.btnViewerSample, () => onViewerSample && onViewerSample());
+    this._bind(this.btnViewerFilterToggle, () => this._toggleViewerFilters());
+    for (const btn of this.entityHideCategoryButtons) {
+      this._bind(btn, () => onToggleCategoryHidden && onToggleCategoryHidden(btn.dataset.entityHideCategory));
+    }
+    this._bind(this.btnCopyDiagnostics, () => onCopyDiagnostics && onCopyDiagnostics());
     this._bind(this.btnViewerStartAr, () => onStartAR && onStartAR());
     this._bind(this.btnViewerPreview, () => onStartPreview && onStartPreview());
     this._bind(this.btnViewerStop, () => onStop && onStop());
@@ -997,6 +1012,26 @@ export class HudController {
 
   get isPanelCollapsed() {
     return this._collapsed;
+  }
+
+  /** 0.31.0 — 일반 사용자 뷰: 카테고리·레이어 필터 줄을 접어 화면을 넓게 (한 손 조작) */
+  _toggleViewerFilters(force = undefined) {
+    this._viewerFiltersCollapsed = force === undefined ? !this._viewerFiltersCollapsed : Boolean(force);
+    this._applyViewerFiltersCollapse();
+    return this._viewerFiltersCollapsed;
+  }
+
+  _applyViewerFiltersCollapse() {
+    const collapsed = Boolean(this._viewerFiltersCollapsed);
+    this._setHidden(this.viewerFilters, collapsed);
+    if (this.btnViewerFilterToggle) {
+      const text = collapsed ? "⌄ 필터 펼치기" : "⌃ 필터 접기";
+      if (this.btnViewerFilterToggle.textContent !== text) this.btnViewerFilterToggle.textContent = text;
+      if (this.btnViewerFilterToggle.classList) this.btnViewerFilterToggle.classList.toggle("active", collapsed);
+      if (this.btnViewerFilterToggle.setAttribute) {
+        this.btnViewerFilterToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      }
+    }
   }
 
   // ===================== 도구함(Drawer) 0.23.0 =====================
@@ -1519,6 +1554,7 @@ export class HudController {
     selectedEntityCategory = null,
     collisionPolicyLabel = null,
     consoleSummary = "",
+    diagnostics = null,
   } = {}) {
     // ===== 0.29.0 — 플랫폼 2축: 일반 사용자 뷰 / 관리자·설계자·기술자 콘솔 =====
     const isViewer = platformMode === PLATFORM_MODES.VIEWER;
@@ -2000,8 +2036,14 @@ export class HudController {
           if (this.viewerInfoMeta) {
             this.viewerInfoMeta.textContent = `${focus.kindLabel || "개체"} · ${focus.triggerLabel || "반응 없음"} · 움직임 ${focus.motionLabel || "정지"}`;
           }
+          // 0.31.0 — 방금 탭해서 무엇이 일어났는지(또는 왜 반응이 없는지)·지금 반응 중인 이유
+          if (this.viewerInfoReaction) {
+            const reactionText = describeViewerReaction(focus);
+            if (this.viewerInfoReaction.textContent !== reactionText) this.viewerInfoReaction.textContent = reactionText;
+          }
         }
       }
+      this._applyViewerFiltersCollapse();
     } else if (this.viewerInfo) {
       this._setHidden(this.viewerInfo, true);
       this._setHidden(this.viewerEmpty, true);
@@ -2030,6 +2072,29 @@ export class HudController {
       const text = allHidden ? "전체 보이기" : "전체 숨기기";
       if (this.btnEntityHideAll.textContent !== text) this.btnEntityHideAll.textContent = text;
       this._setActive(this.btnEntityHideAll, allHidden);
+    }
+    // 0.31.0 — 카테고리별 일괄 숨김/보이기 칩
+    if (this.entityHideCategoryButtons && this.entityHideCategoryButtons.length > 0) {
+      for (const btn of this.entityHideCategoryButtons) {
+        const id = btn.dataset.entityHideCategory;
+        const state = inventory && inventory.categoryStates ? inventory.categoryStates[id] : null;
+        const total = state ? state.total : 0;
+        const allHidden = Boolean(state && state.allHidden);
+        this._setDisabled(btn, !running || total === 0);
+        this._setActive(btn, allHidden);
+        const text = `${categoryIcon(id)} ${categoryLabel(id)} ${allHidden ? "모두 보이기" : "모두 숨기기"}${total ? ` (${state.hidden}/${total})` : ""}`;
+        if (btn.textContent !== text) btn.textContent = text;
+      }
+    }
+    // 0.31.0 — 현장 진단 한 줄
+    if (this.diagnosticsSummaryEl) {
+      const text = diagnostics && diagnostics.text
+        ? `${diagnostics.copied ? "복사됨" : "생성됨"} · ${diagnostics.text}`
+        : "진단 — [진단 정보 복사]로 현재 상태를 한 줄로 복사합니다";
+      if (text !== this._lastDiagnosticsText) {
+        this.diagnosticsSummaryEl.textContent = text;
+        this._lastDiagnosticsText = text;
+      }
     }
 
     // 0.29.0 — 관리 콘솔: 개체·레이어 인벤토리, 선택 개체 카테고리, 충돌 정책

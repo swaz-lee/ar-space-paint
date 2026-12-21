@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.30.0";
+export const APP_VERSION = "0.31.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
