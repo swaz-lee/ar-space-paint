@@ -707,7 +707,12 @@ export class XRSessionController {
           rule.when.entityId === entity.id &&
           (rule.when.type === CHAIN_CONFIG.EVENTS.TAP || rule.when.type === CHAIN_CONFIG.EVENTS.GAZE)
       );
-      if (chainRule) triggerKind = chainRule.when.type === CHAIN_CONFIG.EVENTS.TAP ? "탭" : "시선";
+      if (chainRule) {
+        triggerKind =
+          chainRule.when.type === CHAIN_CONFIG.EVENTS.TAP
+            ? TRIGGER_CONFIG.kindLabels.tap || "탭 반응"
+            : TRIGGER_CONFIG.kindLabels.gaze || "시선 반응";
+      }
     }
     return {
       id: entity.id,
@@ -842,7 +847,7 @@ export class XRSessionController {
     this._syncObjects();
     this._emitState();
     const category = normalizeCategory(entity.category, entity.kind);
-    const triggerText = entity.trigger ? ` · ${TRIGGER_CONFIG.kindLabels[entity.trigger.kind] || "반응"} 반응` : "";
+    const triggerText = entity.trigger ? ` · ${TRIGGER_CONFIG.kindLabels[entity.trigger.kind] || "반응"}` : "";
     this._status(`${categoryIcon(category)} ${categoryLabel(category)} · ${this._entityLabel(entity)}${triggerText}`);
     return entity.id;
   }

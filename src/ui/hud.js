@@ -1975,7 +1975,7 @@ export class HudController {
             this.viewerInfoTitle.textContent = `${focus.categoryIcon || "🎨"} ${focus.categoryLabel || "아트"} · ${focus.label || ""}`;
           }
           if (this.viewerInfoMeta) {
-            this.viewerInfoMeta.textContent = `${focus.kindLabel || "개체"} · 반응 ${focus.triggerLabel || "반응 없음"} · 움직임 ${focus.motionLabel || "정지"}`;
+            this.viewerInfoMeta.textContent = `${focus.kindLabel || "개체"} · ${focus.triggerLabel || "반응 없음"} · 움직임 ${focus.motionLabel || "정지"}`;
           }
         }
       }
