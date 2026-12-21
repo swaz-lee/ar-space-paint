@@ -1,7 +1,7 @@
 // [MODULE] src/ui/hud.js — AR 공간 플랫폼 2축 구조(일반 사용자 뷰/관리자·설계자·기술자 콘솔), 허브 모드 선택, 편집 탭(공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
 
 import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG } from "../config.js";
-import { PLATFORM_MODES, categoryChipLabel, categoryLabel } from "../core/platform.js";
+import { PLATFORM_MODES, categoryChipLabel, categoryLabel, describeAnchorDetail, adminConsoleSummaryLine } from "../core/platform.js";
 
 const LAYER_ORDER = [
   MOTION_CONFIG.LAYERS.SPIN,
@@ -136,6 +136,8 @@ export class HudController {
     onViewerCloseInfo,
     onSetEntityCategory,
     onCycleCollisionPolicy,
+    onViewerSample,
+    onToggleAllEntitiesHidden,
   } = {}) {
     this._onSelectPlatformMode = onSelectPlatformMode || null;
     this.appEl = document.getElementById("app");
@@ -254,6 +256,7 @@ export class HudController {
     this.entityTextInput = document.getElementById("entity-text-input");
     this.btnTextColor = document.getElementById("btn-text-color");
     this.btnEntityHide = document.getElementById("btn-entity-hide");
+    this.btnEntityHideAll = document.getElementById("btn-entity-hide-all");
     this.textSummaryEl = document.getElementById("text-summary");
     this.glyphButtons =
       typeof document.querySelectorAll === "function"
@@ -337,6 +340,13 @@ export class HudController {
     this.btnViewerStartAr = document.getElementById("btn-viewer-start-ar");
     this.btnViewerPreview = document.getElementById("btn-viewer-preview");
     this.btnViewerStop = document.getElementById("btn-viewer-stop");
+    // 0.30.0 — 빈 일반 사용자 뷰 안내 + 예시 장면으로 둘러보기 · 관리 상단 요약·기준점 진단
+    this.viewerEmpty = document.getElementById("viewer-empty");
+    this.btnViewerSample = document.getElementById("btn-viewer-sample");
+    this.consoleSummaryEl = document.getElementById("console-summary");
+    this.anchorDetailEl = document.getElementById("anchor-detail");
+    this._lastConsoleSummary = "";
+    this._lastAnchorDetail = "";
     this.viewerCategoryButtons = queryAll("[data-viewer-category]");
     this.viewerLayerButtons = queryAll("[data-viewer-layer]");
     this._lastViewerSummary = "";
@@ -745,6 +755,7 @@ export class HudController {
     this._bind(this.btnEntitySticker, () => onPlaceEntity && onPlaceEntity("sticker"));
     this._bind(this.btnTextColor, () => onCycleTextColor && onCycleTextColor());
     this._bind(this.btnEntityHide, () => onToggleEntityHidden && onToggleEntityHidden());
+    this._bind(this.btnEntityHideAll, () => onToggleAllEntitiesHidden && onToggleAllEntitiesHidden());
     this._bind(this.btnChainAdd, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainAddEntity, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainClear, () => onChainClear && onChainClear());
@@ -784,6 +795,7 @@ export class HudController {
       this._bind(btn, () => onToggleViewerLayer && onToggleViewerLayer(btn.dataset.viewerLayer));
     }
     this._bind(this.btnViewerInfoClose, () => onViewerCloseInfo && onViewerCloseInfo());
+    this._bind(this.btnViewerSample, () => onViewerSample && onViewerSample());
     this._bind(this.btnViewerStartAr, () => onStartAR && onStartAR());
     this._bind(this.btnViewerPreview, () => onStartPreview && onStartPreview());
     this._bind(this.btnViewerStop, () => onStop && onStop());
@@ -1506,6 +1518,7 @@ export class HudController {
     inventory = null,
     selectedEntityCategory = null,
     collisionPolicyLabel = null,
+    consoleSummary = "",
   } = {}) {
     // ===== 0.29.0 — 플랫폼 2축: 일반 사용자 뷰 / 관리자·설계자·기술자 콘솔 =====
     const isViewer = platformMode === PLATFORM_MODES.VIEWER;
@@ -1955,6 +1968,7 @@ export class HudController {
     }
 
     // 0.29.0 — 일반 사용자 뷰: 카테고리·레이어 필터, 상태줄, 탭한 콘텐츠 카드
+    // 0.30.0 — 빈 공간이면 첫 방문 안내 + 예시 장면 버튼, 콘텐츠 0개 카테고리 칩은 흐리게
     if (viewer) {
       for (const btn of this.viewerCategoryButtons) {
         const id = btn.dataset.viewerCategory;
@@ -1962,7 +1976,12 @@ export class HudController {
         const count = viewer.counts && Number.isFinite(viewer.counts[id]) ? viewer.counts[id] : null;
         const text = categoryChipLabel(id, count);
         if (btn.textContent !== text) btn.textContent = text;
+        if (btn.classList) btn.classList.toggle("is-empty", count === 0);
+        if (btn.setAttribute) btn.setAttribute("aria-disabled", count === 0 ? "true" : "false");
       }
+      const showEmpty = Boolean(isViewer && viewer.empty);
+      this._setHidden(this.viewerEmpty, !showEmpty);
+      this._setDisabled(this.btnViewerSample, !isViewer);
       this._setActive(this.btnViewerAll, Boolean(viewer.allCategoriesOn));
       for (const btn of this.viewerLayerButtons) {
         const id = btn.dataset.viewerLayer;
@@ -1985,6 +2004,32 @@ export class HudController {
       }
     } else if (this.viewerInfo) {
       this._setHidden(this.viewerInfo, true);
+      this._setHidden(this.viewerEmpty, true);
+    }
+
+    // 0.30.0 — 관리 콘솔 상단 요약(기술자 진단) · 좌표 보정 상세 진단
+    if (this.consoleSummaryEl) {
+      const text = adminConsoleSummaryLine({ consoleSummary, zoneCount, entityCount, strokeCount, platformMode });
+      if (text !== this._lastConsoleSummary) {
+        this.consoleSummaryEl.textContent = text;
+        this._lastConsoleSummary = text;
+      }
+    }
+    if (this.anchorDetailEl) {
+      const text = describeAnchorDetail(anchor);
+      if (text !== this._lastAnchorDetail) {
+        this.anchorDetailEl.textContent = text;
+        this._lastAnchorDetail = text;
+      }
+    }
+    // 0.30.0 — 인벤토리 전체 숨김/보이기 버튼
+    if (this.btnEntityHideAll) {
+      const total = inventory && inventory.counts ? inventory.counts.total : 0;
+      const allHidden = Boolean(inventory && inventory.allHidden);
+      this._setDisabled(this.btnEntityHideAll, !running || total === 0);
+      const text = allHidden ? "전체 보이기" : "전체 숨기기";
+      if (this.btnEntityHideAll.textContent !== text) this.btnEntityHideAll.textContent = text;
+      this._setActive(this.btnEntityHideAll, allHidden);
     }
 
     // 0.29.0 — 관리 콘솔: 개체·레이어 인벤토리, 선택 개체 카테고리, 충돌 정책

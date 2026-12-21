@@ -186,3 +186,61 @@ export function consoleSummary({ zones = 0, entities = 0, strokes = 0, modeLabel
 export function entityKindLabel(kind) {
   return ENTITY_CONFIG.labels[kind] || "개체";
 }
+
+// ===================== 0.30.0 — 첫 방문·빈 화면·진단 안내 =====================
+
+/**
+ * 일반 사용자 뷰가 텅 비었는지 — 이 공간(장면)에 개체도 획도 하나도 없을 때.
+ * 필터로 가려진 것과 다르다(필터 때문에 안 보이는 것과 콘텐츠가 아예 없는 것은 다른 안내가 필요하다).
+ */
+export function viewerIsEmpty(entities = [], strokeCount = 0) {
+  const list = Array.isArray(entities) ? entities.filter(Boolean) : [];
+  return list.length === 0 && !(Number(strokeCount) > 0);
+}
+
+/** 빈 일반 사용자 뷰 안내 — 첫 방문자가 무엇을 하면 되는지 한 줄로 */
+export function viewerEmptyNotice() {
+  return "이 공간에는 아직 배치된 콘텐츠가 없습니다 — [예시 장면으로 둘러보기]로 구경하거나, 관리자 모드에서 광고·안내·위젯·아트를 배치하세요.";
+}
+
+/** 콘텐츠가 0개인 카테고리 칩을 눌렀을 때의 안내 */
+export function categoryEmptyNotice(categoryId) {
+  const meta = categoryMeta(categoryId) || { icon: "🎨", label: "아트" };
+  return `${meta.icon} ${meta.label} — 지금 이 공간에는 ${meta.label} 콘텐츠가 없습니다. 다른 카테고리를 켜 두고 둘러보세요.`;
+}
+
+function signedMeters(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "+0.00";
+  const rounded = Math.abs(number).toFixed(2);
+  return `${number < 0 ? "-" : "+"}${rounded}`;
+}
+
+/**
+ * 좌표 보정(기준점) 상세 진단 한 줄 — 현장 기술자가 위도·경도·정확도·고도·보정량·수동 오프셋을
+ * 한눈에 읽도록 한다. 상단 요약에는 상태만 두고, 좌표 보정 패널에 이 상세를 보여 준다.
+ */
+export function describeAnchorDetail(snapshot) {
+  if (!snapshot || !Number.isFinite(snapshot.latitude)) {
+    return "기준점 진단 — 꺼짐 · [GPS 켜기]나 [시뮬레이션]으로 시작하면 위도·경도·정확도·보정량을 표시합니다";
+  }
+  const parts = [`위도 ${snapshot.latitude.toFixed(5)} · 경도 ${snapshot.longitude.toFixed(5)}`];
+  if (Number.isFinite(snapshot.accuracyM)) parts.push(`정확도 ±${snapshot.accuracyM.toFixed(1)}m`);
+  if (snapshot.altitudeUsable && Number.isFinite(snapshot.altitude)) parts.push(`고도 ${snapshot.altitude.toFixed(1)}m`);
+  else parts.push("고도 미신뢰");
+  const correction = Number.isFinite(snapshot.correctionMeters) ? snapshot.correctionMeters : 0;
+  parts.push(`보정 ${correction.toFixed(2)}m`);
+  const manual = Array.isArray(snapshot.manualOffset) ? snapshot.manualOffset : [0, 0, 0];
+  parts.push(`수동 X${signedMeters(manual[0])} Y${signedMeters(manual[1])} Z${signedMeters(manual[2])}m`);
+  return `기준점 진단 — ${snapshot.statusLabel || "켜짐"} · ${parts.join(" · ")}`;
+}
+
+/** 관리 콘솔 상단 요약 — 지금 몇 개의 구역·개체·선이 있는지 한 줄로 (기술자 진단용) */
+export function adminConsoleSummaryLine(state = {}) {
+  return state.consoleSummary || consoleSummary({
+    zones: Number(state.zoneCount) || 0,
+    entities: Number(state.entityCount) || 0,
+    strokes: Number(state.strokeCount) || 0,
+    modeLabel: platformModeLabel(state.platformMode || "admin"),
+  });
+}

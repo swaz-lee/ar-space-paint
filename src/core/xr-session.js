@@ -172,6 +172,8 @@ import {
   allCategoriesOn,
   isEntityVisibleInViewer as isEntityVisibleInViewerRule,
   viewerSummary,
+  viewerIsEmpty,
+  categoryEmptyNotice,
   platformModeLabel,
   consoleSummary,
 } from "./platform.js";
@@ -685,6 +687,9 @@ export class XRSessionController {
       counts,
       allCategoriesOn: allCategoriesOn(filter),
       summary: viewerSummary(entities, this.strokeManager.getStrokeCount(), filter),
+      // 0.30.0 — 이 공간에 콘텐츠가 아예 없는 '빈 화면'인지(필터로 가려진 것과 다르다)
+      empty: viewerIsEmpty(entities, this.strokeManager.getStrokeCount()),
+      sampleTemplate: "popup",
       focus: this._viewerFocusInfo(),
     };
   }
@@ -730,7 +735,13 @@ export class XRSessionController {
   /** 관리 콘솔 인벤토리 — 카테고리별 개체 수와 숨김 수 */
   _inventoryInfo() {
     const entities = this.entityManager.list();
-    return { counts: countEntitiesByCategory(entities), summary: inventorySummary(entities) };
+    const counts = countEntitiesByCategory(entities);
+    return {
+      counts,
+      summary: inventorySummary(entities),
+      // 0.30.0 — 전체 숨김 상태이면 HUD 버튼이 [전체 보이기]로 바뀐다
+      allHidden: counts.total > 0 && counts.hidden === counts.total,
+    };
   }
 
   /**
@@ -771,6 +782,15 @@ export class XRSessionController {
       );
     } else {
       this._viewerFocus = null;
+      // 0.30.0 — 뷰어에서 관리자 모드로 돌아오면 그리기(붓)가 아니라 관리 첫 탭(공간·구역)으로 착지한다
+      // (뷰어에 머물다가 돌아온 사람이 모르는 사이 선을 그어 버리지 않도록)
+      if (this.editMode === EDIT_MODES.PAINT) {
+        this.editMode = EDIT_MODES.ZONE;
+        this._pendingPick = null;
+        this._pickState = null;
+        this.sceneManager.setBrushTipVisible(false);
+        this.sceneManager.hideReticle();
+      }
       this._syncBrushTipIndicatorVisibility();
       this._syncObjects();
       this._emitState();
@@ -786,6 +806,11 @@ export class XRSessionController {
     this.viewerCategories = next.categories;
     this.viewerLayers = next.layers;
     this._afterViewerFilterChange();
+    // 0.30.0 — 콘텐츠가 0개인 카테고리를 눌렀다면 왜 화면이 그대로인지 바로 알려 준다
+    const counts = countEntitiesByCategory(this.entityManager.list());
+    if ((counts[categoryId] || 0) === 0) {
+      this._status(categoryEmptyNotice(categoryId));
+    }
     return Boolean(this.viewerCategories[categoryId]);
   }
 
@@ -811,6 +836,47 @@ export class XRSessionController {
     this._syncObjects();
     this._emitState();
     return true;
+  }
+
+  /**
+   * 0.30.0 — 일반 사용자 모드의 빈 장면에서 [예시 장면으로 둘러보기].
+   * 템플릿을 그대로 불러와(검증 경로 동일) 뷰어가 카테고리·레이어·반응을 바로 체감하게 한다.
+   */
+  loadViewerSample(templateId = "popup") {
+    if (!this.isRunning) this.startPreview();
+    const result = this.applyTemplate(templateId, { force: true });
+    if (result && result.ok) {
+      if (this.platformMode === PLATFORM_MODES.VIEWER) {
+        this.editMode = EDIT_MODES.ZONE;
+        this._status(
+          "예시 장면을 열었습니다 — 광고·안내·위젯·아트를 켜고 끄며 보고, 개체를 탭하거나 다가가거나 바라보면 반응합니다."
+        );
+        this._emitState();
+      }
+    }
+    return result;
+  }
+
+  /** 관리 콘솔 — 모든 개체를 한 번에 숨기기/보이기 (잘못 올라간 콘텐츠 즉시 차단·복구) */
+  toggleAllEntitiesHidden() {
+    const entities = this.entityManager.list();
+    if (entities.length === 0) {
+      this._status("숨길 개체가 없습니다 — 먼저 개체를 배치해 주세요.");
+      return null;
+    }
+    const allHidden = entities.every((entity) => entity.hidden);
+    const nextHidden = !allHidden;
+    for (const entity of entities) this.entityManager.setHidden(entity.id, nextHidden);
+    this._recordHistory(nextHidden ? "전체 개체 숨김" : "전체 개체 보이기");
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    this._status(
+      nextHidden
+        ? `개체 ${entities.length}개를 모두 숨겼습니다 — 일반 사용자 뷰에서 바로 사라지고, [전체 보이기]로 되돌립니다.`
+        : `개체 ${entities.length}개를 모두 다시 보이게 했습니다.`
+    );
+    return nextHidden;
   }
 
   _afterViewerFilterChange() {
@@ -2405,7 +2471,8 @@ export class XRSessionController {
   _getModePrefix() {
     if (this.platformMode === PLATFORM_MODES.VIEWER) {
       const visible = this._viewerInfo().counts;
-      return `일반 사용자 뷰 ${visible.visible}/${visible.total}`;
+      // 0.30.0 — 배지가 "👀 일반 사용자 · 일반 사용자 뷰 4/5"처럼 같은 말을 되풀이하지 않게
+      return `표시 ${visible.visible}/${visible.total}`;
     }
     if (this.editMode === EDIT_MODES.ZONE) {
       return `구역 ${this.zoneManager.count()}`;
@@ -6039,7 +6106,12 @@ export class XRSessionController {
       if (!this._fps.adjusted && this._fps.value < 45 && this._fps.value > 0) {
         this._fps.adjusted = true;
         this.sceneManager.setPixelRatioScale(0.75);
-        this._status(`화면이 무거워 해상도를 한 단계 낮췄습니다(약 ${Math.round(this._fps.value)}fps) — 선 수를 줄이면 더 부드러워집니다.`);
+        // 0.30.0 — 일반 사용자는 선을 줄일 수 없으므로 기술 문구 대신 부드러운 안내만 보여 준다
+        this._status(
+          this.platformMode === PLATFORM_MODES.VIEWER
+            ? "화면이 부드럽게 보이도록 해상도를 자동으로 조절했습니다."
+            : `화면이 무거워 해상도를 한 단계 낮췄습니다(약 ${Math.round(this._fps.value)}fps) — 선 수를 줄이면 더 부드러워집니다.`
+        );
       }
     }
     return this._fps.value;
