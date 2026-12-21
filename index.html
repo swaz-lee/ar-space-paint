@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.33.0)</title>
+    <title>AR 공간 플랫폼 (v0.34.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1430,7 +1430,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.33.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.34.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인">👀 뷰어 보기</button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -1481,12 +1481,12 @@
             <div id="context-meta" class="hud-note">—</div>
             <input id="context-name-input" class="text-input" type="text" maxlength="24" placeholder="이름" />
             <div class="context-grid">
-              <label class="ctx-field"><span>X</span><input id="ctx-pos-x" type="number" step="0.05" inputmode="decimal" /></label>
-              <label class="ctx-field"><span>Y</span><input id="ctx-pos-y" type="number" step="0.05" inputmode="decimal" /></label>
-              <label class="ctx-field"><span>Z</span><input id="ctx-pos-z" type="number" step="0.05" inputmode="decimal" /></label>
-              <label class="ctx-field"><span>W</span><input id="ctx-size-x" type="number" step="0.05" inputmode="decimal" /></label>
-              <label class="ctx-field"><span>H</span><input id="ctx-size-y" type="number" step="0.05" inputmode="decimal" /></label>
-              <label class="ctx-field"><span>D</span><input id="ctx-size-z" type="number" step="0.05" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>X</span><input id="ctx-pos-x" type="number" step="0.01" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>Y</span><input id="ctx-pos-y" type="number" step="0.01" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>Z</span><input id="ctx-pos-z" type="number" step="0.01" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>W</span><input id="ctx-size-x" type="number" step="0.01" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>H</span><input id="ctx-size-y" type="number" step="0.01" inputmode="decimal" /></label>
+              <label class="ctx-field"><span>D</span><input id="ctx-size-z" type="number" step="0.01" inputmode="decimal" /></label>
             </div>
             <div class="chip-group" role="group" aria-label="기즈모">
               <button id="btn-gizmo-move" class="chip-btn active" type="button">이동</button>

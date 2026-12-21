@@ -705,6 +705,7 @@ export class XRSessionController {
       empty: viewerIsEmpty(entities, this.strokeManager.getStrokeCount()),
       sampleTemplate: "popup",
       // 0.32.0 — 뷰어 '콘텐츠 목록'에 보여 줄 지금 보이는 항목들
+      // 0.34.0 — 반응하는 콘텐츠는 hasTrigger로 표시(LED ⚡)
       list: entities.filter((entity) => this._isEntityVisibleInViewer(entity)).map((entity) => {
         const category = normalizeCategory(entity.category, entity.kind);
         return {
@@ -713,6 +714,7 @@ export class XRSessionController {
           category,
           categoryIcon: categoryIcon(category),
           categoryLabel: categoryLabel(category),
+          hasTrigger: this._entityHasViewerReaction(entity),
           focused: Boolean(this._viewerFocus && this._viewerFocus.id === entity.id),
         };
       }),
@@ -794,6 +796,20 @@ export class XRSessionController {
       // 0.30.0 — 전체 숨김 상태이면 HUD 버튼이 [전체 보이기]로 바뀐다
       allHidden: counts.total > 0 && counts.hidden === counts.total,
     };
+  }
+
+  /** 개체에 직접 트리거나 탭·시선 연쇄가 붙어 있어 뷰어에서 반응하는지 */
+  _entityHasViewerReaction(entity) {
+    if (!entity) return false;
+    if (entity.trigger) return true;
+    return (this.chains || []).some(
+      (rule) =>
+        rule &&
+        rule.enabled !== false &&
+        rule.when &&
+        rule.when.entityId === entity.id &&
+        (rule.when.type === CHAIN_CONFIG.EVENTS.TAP || rule.when.type === CHAIN_CONFIG.EVENTS.GAZE)
+    );
   }
 
   /**
@@ -1050,6 +1066,7 @@ export class XRSessionController {
       anchorAccuracyM: anchor.accuracyM,
       anchorCorrectionMeters: anchor.correctionMeters,
       fps: Math.round(this._fps.value),
+      snapLabel: !this.gizmoSnap ? "스냅 없음" : this.gizmoFineSnap ? "정밀 스냅 1cm·5°" : "스냅 5cm·15°",
       xrSupported: this._xrSupported,
       saveState: sceneInfo.saveState,
       revision: sceneInfo.revision,

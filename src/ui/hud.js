@@ -1087,16 +1087,22 @@ export class HudController {
     this._lastViewerListSig = signature;
     if (!this.viewerListItems) return;
     if (typeof document === "undefined" || typeof document.createElement !== "function") return;
-    while (this.viewerListItems.firstChild && typeof this.viewerListItems.removeChild === "function") {
-      this.viewerListItems.removeChild(this.viewerListItems.firstChild);
+    if (Array.isArray(this.viewerListItems.children)) {
+      while (this.viewerListItems.children.length > 0 && typeof this.viewerListItems.removeChild === "function") {
+        this.viewerListItems.removeChild(this.viewerListItems.children[0]);
+      }
+    } else {
+      while (this.viewerListItems.firstChild && typeof this.viewerListItems.removeChild === "function") {
+        this.viewerListItems.removeChild(this.viewerListItems.firstChild);
+      }
     }
     for (const item of items) {
       const row = document.createElement("button");
       row.type = "button";
       row.className = `outline-row viewer-list-row${item.focused ? " active" : ""}`;
       row.dataset.viewerListId = item.id;
-      row.textContent = `${item.categoryIcon || "🎨"} ${item.label || item.id}`;
-      row.title = `${item.categoryLabel || "아트"} · ${item.label || item.id}`;
+      row.textContent = `${item.categoryIcon || "🎨"} ${item.label || item.id}${item.hasTrigger ? " ⚡" : ""}`;
+      row.title = `${item.categoryLabel || "아트"} · ${item.label || item.id}${item.hasTrigger ? " · 반응하는 콘텐츠" : ""}`;
       if (typeof row.addEventListener === "function") {
         row.addEventListener("click", () => this._onViewerSelect && this._onViewerSelect(item.id));
       }
@@ -1853,7 +1859,19 @@ export class HudController {
     const hasText = Boolean(selectedEntityText && selectedEntityText.content);
     this._setDisabled(this.btnTextColor, !running || !hasText);
     this._setDisabled(this.btnEntityHide, !running || !hasEntitySelection);
-    if (this.btnEntityHide) this.btnEntityHide.textContent = hasEntitySelection && hasText ? "숨기기/보이기" : "보이기/숨기기";
+    // 0.34.0 — 숨기기/보이기 버튼이 선택 개체의 현재 상태를 말하게 한다
+    if (this.btnEntityHide) {
+      const selectedHidden = Boolean(selection && selection.hidden);
+      const text = hasEntitySelection
+        ? selectedHidden
+          ? "개체 보이기"
+          : "개체 숨기기"
+        : hasText
+          ? "숨기기/보이기"
+          : "보이기/숨기기";
+      if (this.btnEntityHide.textContent !== text) this.btnEntityHide.textContent = text;
+      if (this.btnEntityHide.classList) this.btnEntityHide.classList.toggle("active", Boolean(hasEntitySelection && selectedHidden));
+    }
     if (this.entityTextInput) {
       const focused = typeof document !== "undefined" && document.activeElement === this.entityTextInput;
       const nextValue = hasText ? selectedEntityText.content : bannerText || "";
@@ -2131,20 +2149,30 @@ export class HudController {
     if (viewer) {
       for (const btn of this.viewerCategoryButtons) {
         const id = btn.dataset.viewerCategory;
-        this._setActive(btn, Boolean(viewer.categories && viewer.categories[id]));
+        const pressed = Boolean(viewer.categories && viewer.categories[id]);
+        this._setActive(btn, pressed);
         const count = viewer.counts && Number.isFinite(viewer.counts[id]) ? viewer.counts[id] : null;
         const text = categoryChipLabel(id, count);
         if (btn.textContent !== text) btn.textContent = text;
         if (btn.classList) btn.classList.toggle("is-empty", count === 0);
-        if (btn.setAttribute) btn.setAttribute("aria-disabled", count === 0 ? "true" : "false");
+        if (btn.setAttribute) {
+          btn.setAttribute("aria-disabled", count === 0 ? "true" : "false");
+          // 0.34.0 — 화면 낭독기에서도 켜짐/꺼짐을 읽을 수 있게
+          btn.setAttribute("aria-pressed", pressed ? "true" : "false");
+        }
       }
       const showEmpty = Boolean(isViewer && viewer.empty);
       this._setHidden(this.viewerEmpty, !showEmpty);
       this._setDisabled(this.btnViewerSample, !isViewer);
       this._setActive(this.btnViewerAll, Boolean(viewer.allCategoriesOn));
+      if (this.btnViewerAll && this.btnViewerAll.setAttribute) {
+        this.btnViewerAll.setAttribute("aria-pressed", viewer.allCategoriesOn ? "true" : "false");
+      }
       for (const btn of this.viewerLayerButtons) {
         const id = btn.dataset.viewerLayer;
-        this._setActive(btn, Boolean(viewer.layers && viewer.layers[id]));
+        const pressed = Boolean(viewer.layers && viewer.layers[id]);
+        this._setActive(btn, pressed);
+        if (btn.setAttribute) btn.setAttribute("aria-pressed", pressed ? "true" : "false");
       }
       if (this.viewerSummaryEl && viewer.summary && this.viewerSummaryEl.textContent !== viewer.summary) {
         this.viewerSummaryEl.textContent = viewer.summary;

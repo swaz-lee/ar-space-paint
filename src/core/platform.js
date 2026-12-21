@@ -322,6 +322,7 @@ export function buildDiagnosticsReport(input = {}) {
     parts.push(`기준점 ${anchorBits.join(" ")}`);
   }
   if (Number.isFinite(input.fps) && input.fps > 0) parts.push(`${Math.round(input.fps)}fps`);
+  if (input.snapLabel) parts.push(input.snapLabel);
   if (typeof input.xrSupported === "boolean") parts.push(input.xrSupported ? "AR 지원" : "AR 미지원");
   if (input.saveState) parts.push(`저장 ${input.saveState}${input.revision ? ` r${input.revision}` : ""}`);
   return parts.join(" · ");
