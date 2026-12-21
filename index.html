@@ -1254,6 +1254,12 @@
         background: rgba(92, 225, 230, 0.16);
         border-color: rgba(92, 225, 230, 0.5);
       }
+      /* 0.34.0 — 좁은 화면에서는 [뷰어 보기] 글자를 접어 상단 배지가 한 줄에 들도록 */
+      @media (max-width: 480px) {
+        .mode-peek-btn .peek-label {
+          display: none;
+        }
+      }
       .viewer-info-reaction {
         align-self: stretch;
         max-width: 100%;
@@ -1432,7 +1438,7 @@
           <div class="hud-top">
             <span id="version-label" class="badge">v0.34.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
-            <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인">👀 뷰어 보기</button>
+            <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
           </div>
 

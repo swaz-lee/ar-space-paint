@@ -710,7 +710,7 @@ export class XRSessionController {
         const category = normalizeCategory(entity.category, entity.kind);
         return {
           id: entity.id,
-          label: this._entityLabel(entity),
+          label: this._viewerLabel(entity),
           category,
           categoryIcon: categoryIcon(category),
           categoryLabel: categoryLabel(category),
@@ -757,7 +757,7 @@ export class XRSessionController {
     }
     return {
       id: entity.id,
-      label: this._entityLabel(entity),
+      label: this._viewerLabel(entity),
       category,
       categoryLabel: categoryLabel(category),
       categoryIcon: categoryIcon(category),
@@ -918,7 +918,7 @@ export class XRSessionController {
     this._syncObjects();
     this._emitState();
     const category = normalizeCategory(entity.category, entity.kind);
-    this._status(`${categoryIcon(category)} ${categoryLabel(category)} · ${this._entityLabel(entity)} — 목록에서 불러왔습니다.`);
+    this._status(`${categoryIcon(category)} ${categoryLabel(category)} · ${this._viewerLabel(entity)} — 목록에서 불러왔습니다.`);
     return id;
   }
 
@@ -1189,6 +1189,21 @@ export class XRSessionController {
       if (found) return found.name;
     }
     return `${ENTITY_CONFIG.labels[entity.kind] || "개체"} ${entity.id}`;
+  }
+
+  /** 0.34.0 — 일반 사용자에게 보여 줄 이름: 내부 id(e_pillar)를 붙이지 않은 종류 이름 */
+  _viewerLabel(entity) {
+    if (!entity) return "";
+    if (entity.text && entity.text.content) return entity.text.content;
+    if (entity.kind === ENTITY_CONFIG.KINDS.MODEL && entity.modelId) {
+      const model = findModel(this.models, entity.modelId);
+      if (model) return model.name;
+    }
+    if (entity.kind === ENTITY_CONFIG.KINDS.IMAGE) {
+      const found = (this.assets || []).find((item) => item.id === entity.imageId);
+      if (found) return found.name;
+    }
+    return ENTITY_CONFIG.labels[entity.kind] || "개체";
   }
 
   /** 컨텍스트 패널이 쓰는 선택 정보 — 이름·위치·크기·동작·복제/삭제 가능 여부 */
