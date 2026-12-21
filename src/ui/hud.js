@@ -142,6 +142,7 @@ export class HudController {
     onCopyDiagnostics,
     onViewerSelect,
     onToggleGizmoFineSnap,
+    onToggleGeoFineStep,
   } = {}) {
     this._onSelectPlatformMode = onSelectPlatformMode || null;
     this._onViewerSelect = onViewerSelect || null;
@@ -262,6 +263,10 @@ export class HudController {
     this.btnTextColor = document.getElementById("btn-text-color");
     this.btnEntityHide = document.getElementById("btn-entity-hide");
     this.btnEntityHideAll = document.getElementById("btn-entity-hide-all");
+    this.btnEntityPolicy = document.getElementById("btn-entity-policy");
+    this.inventoryOutlinerEl = document.getElementById("inventory-outliner");
+    this.btnGeoFine = document.getElementById("btn-geo-fine");
+    this._lastInventoryOutlinerSig = "";
     this.textSummaryEl = document.getElementById("text-summary");
     this.glyphButtons =
       typeof document.querySelectorAll === "function"
@@ -777,6 +782,8 @@ export class HudController {
     this._bind(this.btnTextColor, () => onCycleTextColor && onCycleTextColor());
     this._bind(this.btnEntityHide, () => onToggleEntityHidden && onToggleEntityHidden());
     this._bind(this.btnEntityHideAll, () => onToggleAllEntitiesHidden && onToggleAllEntitiesHidden());
+    this._bind(this.btnEntityPolicy, () => onCycleCollisionPolicy && onCycleCollisionPolicy());
+    this._bind(this.btnGeoFine, () => onToggleGeoFineStep && onToggleGeoFineStep());
     this._bind(this.btnChainAdd, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainAddEntity, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainClear, () => onChainClear && onChainClear());
@@ -1557,6 +1564,44 @@ export class HudController {
     }
   }
 
+  /** 0.33.0 — 개체·레이어 탭의 인벤토리 목록: 카테고리 아이콘·숨김 표시와 함께 눌러서 선택 */
+  renderInventoryOutliner(info) {
+    if (!this.inventoryOutlinerEl || !info) return;
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return;
+    const entities = info.entities || [];
+    const signature = JSON.stringify(entities.map((e) => `${e.id}:${e.label}:${e.hidden ? 1 : 0}:${e.selected ? 1 : 0}:${e.category || ""}`));
+    if (signature === this._lastInventoryOutlinerSig) return;
+    this._lastInventoryOutlinerSig = signature;
+    const container = this.inventoryOutlinerEl;
+    if (Array.isArray(container.children)) {
+      while (container.children.length > 0 && typeof container.removeChild === "function") {
+        container.removeChild(container.children[0]);
+      }
+    } else {
+      while (container.firstChild && typeof container.removeChild === "function") {
+        container.removeChild(container.firstChild);
+      }
+    }
+    for (const entity of entities) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `outline-row inventory-row${entity.hidden ? " is-hidden-row" : ""}${entity.selected ? " active" : ""}`.trim();
+      row.dataset.outlineKind = "entity";
+      row.dataset.outlineId = entity.id;
+      row.textContent = `${entity.hidden ? "◌" : categoryIcon(entity.category)} ${entity.label}${entity.hidden ? " (숨김)" : ""}`;
+      if (typeof row.addEventListener === "function") {
+        row.addEventListener("click", () => this._onOutlinerSelect && this._onOutlinerSelect("entity", entity.id));
+      }
+      container.appendChild(row);
+    }
+    if (entities.length === 0) {
+      const empty = document.createElement("span");
+      empty.className = "outline-row";
+      empty.textContent = "개체 0개 — [큐브]·[배너] 등으로 배치하세요";
+      container.appendChild(empty);
+    }
+  }
+
   setSessionState({
     running = false,
     strokeCount = 0,
@@ -1619,6 +1664,7 @@ export class HudController {
     consoleSummary = "",
     diagnostics = null,
     clearZonesArmed = false,
+    geoFineStep = false,
   } = {}) {
     // ===== 0.29.0 — 플랫폼 2축: 일반 사용자 뷰 / 관리자·설계자·기술자 콘솔 =====
     const isViewer = platformMode === PLATFORM_MODES.VIEWER;
@@ -1898,6 +1944,7 @@ export class HudController {
       this._setDisabled(btn, !running);
     }
     this.renderOutliner(outliner);
+    this.renderInventoryOutliner(outliner);
     this._setActive(this.btnCollab, Boolean(collab && collab.active));
     this._setDisabled(this.btnCollab, !running);
     this._setActive(this.btnWalkthrough, Boolean(walk && walk.active));
@@ -2193,6 +2240,18 @@ export class HudController {
       const text = `충돌 정책: ${collisionPolicyLabel || "정지"}`;
       if (this.btnPolicyCollision.textContent !== text) this.btnPolicyCollision.textContent = text;
       this._setActive(this.btnPolicyCollision, Boolean(collisionPolicyLabel && collisionPolicyLabel !== "정지"));
+    }
+    // 0.33.0 — 개체·레이어 탭에서도 선택 개체의 충돌 정책을 바로 바꾼다
+    if (this.btnEntityPolicy) {
+      const text = `충돌 정책: ${collisionPolicyLabel || "정지"}`;
+      if (this.btnEntityPolicy.textContent !== text) this.btnEntityPolicy.textContent = text;
+      this._setActive(this.btnEntityPolicy, Boolean(collisionPolicyLabel && collisionPolicyLabel !== "정지"));
+      this._setDisabled(this.btnEntityPolicy, !running || !hasEntitySelection);
+    }
+    // 0.33.0 — 수동 보정 미세 스텝 칩
+    if (this.btnGeoFine) {
+      this._setActive(this.btnGeoFine, Boolean(geoFineStep));
+      this._setDisabled(this.btnGeoFine, !running);
     }
 
     this.setAnchorStatus(anchor);

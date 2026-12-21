@@ -187,6 +187,33 @@ export function entityKindLabel(kind) {
   return ENTITY_CONFIG.labels[kind] || "개체";
 }
 
+// ===================== 0.33.0 — 뷰어 필터 기억(로컬 저장) =====================
+
+/** 뷰어 필터를 로컬 저장소에 적어 둔다 — 다시 열어도 켜고 끈 카테고리·레이어를 기억한다 */
+export function saveViewerFilter(storage, filter, key = PLATFORM_CONFIG.viewerFilterStorageKey) {
+  if (!storage || typeof storage.setItem !== "function") return false;
+  try {
+    const base = normalizeViewerFilter(filter);
+    storage.setItem(key, JSON.stringify({ categories: base.categories, layers: base.layers }));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** 저장해 둔 뷰어 필터 불러오기 — 없거나 깨졌을 때는 모두 켜진 기본값 */
+export function loadViewerFilter(storage, key = PLATFORM_CONFIG.viewerFilterStorageKey) {
+  if (!storage || typeof storage.getItem !== "function") return createViewerFilter();
+  try {
+    const text = storage.getItem(key);
+    if (!text) return createViewerFilter();
+    const raw = JSON.parse(text);
+    return normalizeViewerFilter(raw && typeof raw === "object" ? raw : null);
+  } catch (_) {
+    return createViewerFilter();
+  }
+}
+
 // ===================== 0.30.0 — 첫 방문·빈 화면·진단 안내 =====================
 
 /**

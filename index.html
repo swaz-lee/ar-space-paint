@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.32.0)</title>
+    <title>AR 공간 플랫폼 (v0.33.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1239,6 +1239,11 @@
       .viewer-list-row {
         pointer-events: auto;
       }
+      /* 0.33.0 — 인벤토리 목록의 숨김 행 */
+      .inventory-row.is-hidden-row {
+        opacity: 0.55;
+        border-style: dashed;
+      }
       .chip-btn.armed {
         background: #ffd166;
         color: #1b1204;
@@ -1425,7 +1430,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.32.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.33.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인">👀 뷰어 보기</button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -1654,6 +1659,8 @@
             <div class="chip-group" role="group" aria-label="인벤토리 전체 표시">
               <button id="btn-entity-hide-all" class="chip-btn" type="button" title="잘못 올라간 콘텐츠를 한 번에 숨기거나 되돌립니다">전체 숨기기</button>
             </div>
+            <div class="drawer-section-title">인벤토리 목록 — 눌러서 선택 (◌ 숨김)</div>
+            <div id="inventory-outliner" class="outliner" aria-label="인벤토리 목록"></div>
             <div class="drawer-section-title">레이어(카테고리) — 선택 개체를 일반 사용자 뷰 필터에 연결</div>
             <div class="chip-group" role="group" aria-label="개체 카테고리">
               <button class="chip-btn category-chip" type="button" data-entity-category="ad">📣 광고</button>
@@ -1727,6 +1734,10 @@
             <input id="entity-text-input" class="text-input" type="text" maxlength="40" placeholder="배너 문구 (예: WELCOME · 3F 안내)" />
             <div id="text-summary" class="hud-note">배너를 놓고 문구를 입력하면 공간에 글자가 섭니다</div>
             </div>
+            <div class="drawer-section-title">선택 개체 충돌 정책</div>
+            <div class="chip-group" role="group" aria-label="개체 충돌 정책">
+              <button id="btn-entity-policy" class="chip-btn" type="button" title="다른 구역·개체와 부딪힐 때의 처리: 정지 → 반사 → 우회 → 통과">충돌 정책: 정지</button>
+            </div>
             <div class="drawer-section-title">선택 개체 다듬기</div>
             <div class="chip-group" role="group" aria-label="선택 개체 편집">
               <button id="btn-entity-bigger" class="chip-btn" type="button">크게</button>
@@ -1758,6 +1769,7 @@
               <button id="btn-geo-z-minus" class="chip-btn" type="button">Z-</button>
               <button id="btn-geo-z-plus" class="chip-btn" type="button">Z+</button>
               <button id="btn-geo-reset" class="chip-btn" type="button">수동 0</button>
+              <button id="btn-geo-fine" class="chip-btn" type="button" title="수동 보정을 한 번에 0.05m씩">미세 0.05m</button>
             </div>
             <div id="anchor-detail" class="hud-note">기준점 진단 — 꺼짐 · [GPS 켜기]나 [시뮬레이션]으로 시작하면 위도·경도·정확도·보정량을 표시합니다</div>
             <div class="drawer-section-title">현장 진단 — 좌표·성능·개체 수</div>
@@ -2349,6 +2361,9 @@
         },
         onToggleGizmoFineSnap: () => {
           if (controller) controller.toggleGizmoFineSnap();
+        },
+        onToggleGeoFineStep: () => {
+          if (controller) controller.toggleGeoFineStep();
         },
       });
 

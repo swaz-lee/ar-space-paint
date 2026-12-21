@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.32.0";
+export const APP_VERSION = "0.33.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
@@ -35,6 +35,7 @@ export const PLATFORM_CONFIG = {
   modeLabels: { viewer: "일반 사용자", admin: "관리자·설계자·기술자" },
   modeIcons: { viewer: "👀", admin: "🛠" },
   defaultCategory: "art",
+  viewerFilterStorageKey: "ar_space_paint:v2:viewerFilter", // 0.33.0 — 뷰어가 켜고 끈 카테고리·레이어 기억
   categories: [
     { id: "ad", label: "광고", icon: "📣", color: "#ffd166" },
     { id: "guide", label: "안내", icon: "🧭", color: "#5ce1e6" },
@@ -672,6 +673,7 @@ export const GEO_CONFIG = {
   maxCorrectionRadiusMeters: 2.0, // 누적 보정 상한
   correctionSmoothing: 0.35, // EMA
   manualStepMeters: 0.1,
+  manualFineStepMeters: 0.05, // 0.33.0 — 미세 보정 스텝
   maxManualOffsetMeters: 5.0,
   // 시뮬레이션(권한 없음·데스크톱·미리보기) 기본값
   simulatedAccuracyM: 8,

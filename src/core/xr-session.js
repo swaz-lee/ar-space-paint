@@ -180,6 +180,8 @@ import {
   platformModeLabel,
   consoleSummary,
   buildDiagnosticsReport,
+  loadViewerFilter,
+  saveViewerFilter,
 } from "./platform.js";
 import { zoneToObb, obbAabb, normalizeAngle } from "./obb.js";
 import { intersectZones, shouldSplitSnapStroke, zoneFaces } from "./surface-snap.js";
@@ -369,10 +371,12 @@ export class XRSessionController {
     this._lastXrRoomAt = 0;
     // AR 공간 플랫폼 2축 구조 (0.29.0) — 일반 사용자 뷰(viewer) / 관리자·설계자·기술자 콘솔(admin)
     this.platformMode = PLATFORM_MODES.ADMIN;
-    const initialViewerFilter = createViewerFilter();
+    // 0.33.0 — 지난 번에 켜고 끈 카테고리·레이어를 기억해 그대로 다시 연다
+    const initialViewerFilter = loadViewerFilter(this.storage);
     this.viewerCategories = initialViewerFilter.categories;
     this.viewerLayers = initialViewerFilter.layers;
     this._viewerFocus = null;
+    this.geoFineStep = false; // 0.33.0 — 수동 보정 0.05m 미세 스텝
     // 다중 제작자 질서·현실 공간 레이어 (0.21.0)
     this.places = [];
     this.activePlaceId = null;
@@ -636,6 +640,7 @@ export class XRSessionController {
       perf: { fps: Math.round(this._fps.value), adjusted: Boolean(this._fps.adjusted) },
       diagnostics: this._lastDiagnostics ? { text: this._lastDiagnostics.text, copied: Boolean(this._lastDiagnostics.copied) } : null,
       clearZonesArmed: Boolean(this._pendingClearZonesUntil && Date.now() < this._pendingClearZonesUntil),
+      geoFineStep: Boolean(this.geoFineStep),
     };
   }
 
@@ -945,6 +950,8 @@ export class XRSessionController {
   _afterViewerFilterChange() {
     const focus = this._viewerFocus ? this.entityManager.get(this._viewerFocus.id) : null;
     if (focus && !this._isEntityVisibleInViewer(focus)) this._viewerFocus = null;
+    // 0.33.0 — 다음에 열어도 같은 필터를 쓰도록 기억해 둔다
+    saveViewerFilter(this.storage, this._viewerFilter());
     this._syncObjects();
     this._emitState();
     if (this.platformMode === PLATFORM_MODES.VIEWER) {
@@ -6163,15 +6170,29 @@ export class XRSessionController {
   }
 
   nudgeGeoAnchor(axis, sign) {
-    const delta = GEO_CONFIG.manualStepMeters * (Number(sign) < 0 ? -1 : 1);
+    const step = this.geoFineStep ? GEO_CONFIG.manualFineStepMeters : GEO_CONFIG.manualStepMeters;
+    const delta = step * (Number(sign) < 0 ? -1 : 1);
     const offset = this.geoManager.nudge(axis, delta);
     this._applyGeoOffset();
     this._touchScene();
     this._status(
-      `수동 보정 ${axis.toUpperCase()} ${delta > 0 ? "+" : "-"}${GEO_CONFIG.manualStepMeters}m — 현재 (${offset[0].toFixed(1)}, ${offset[1].toFixed(1)}, ${offset[2].toFixed(1)})`
+      `수동 보정 ${axis.toUpperCase()} ${delta > 0 ? "+" : "-"}${step}m — 현재 (${offset[0].toFixed(1)}, ${offset[1].toFixed(1)}, ${offset[2].toFixed(1)})`
     );
     this._emitState();
     return offset;
+  }
+
+  /** 0.33.0 — 수동 보정 스텝을 0.1m ↔ 0.05m로 전환 (현장 미세 정렬) */
+  toggleGeoFineStep(force = null) {
+    this.geoFineStep = force === null ? !this.geoFineStep : Boolean(force);
+    this._emitState();
+    const step = this.geoFineStep ? GEO_CONFIG.manualFineStepMeters : GEO_CONFIG.manualStepMeters;
+    this._status(
+      this.geoFineStep
+        ? `미세 보정 켜짐 — 수동 보정이 한 번에 ${step}m씩 움직입니다.`
+        : `수동 보정 ${step}m 스텝으로 돌아왔습니다.`
+    );
+    return this.geoFineStep;
   }
 
   resetGeoManual() {
