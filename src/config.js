@@ -1,7 +1,7 @@
-// [MODULE] src/config.js — 앱/스키마 버전, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장 상수 정의
+// [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장 상수 정의
 
-export const APP_VERSION = "0.28.0";
-export const SCHEMA_VERSION = 7;
+export const APP_VERSION = "0.29.0";
+export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
   PHONE_BRUSH: "phoneBrush",
@@ -22,6 +22,43 @@ export const EDIT_MODES = {
 };
 
 export const AIR_DISTANCE_OPTIONS = [1.0, 1.5, 2.0];
+
+/**
+ * AR 공간 플랫폼 2축 구조 (0.29.0) — 앱은 '그리기 툴'이 아니라 AR 공간 플랫폼으로 열린다.
+ *  - 일반 사용자 모드(viewer): 생활형 AR 뷰. 광고·안내·위젯·아트를 카테고리·레이어로 켜고 끄며 보고 반응한다.
+ *  - 관리자·설계자·기술자 모드(admin): 공간 관리 콘솔. ①공간·구역/권한·충돌 정책 ②개체·레이어 인벤토리
+ *    ③좌표 보정 ④제작·수정 하위 도구 순으로 페인팅을 하위 도구로 둔다.
+ * 기존에 개발한 구역·충돌·소유권·보정·그리기·3D 모델 편집·도구함은 전부 관리자·설계자 모드의 자산이다.
+ */
+export const PLATFORM_CONFIG = {
+  modes: { VIEWER: "viewer", ADMIN: "admin" },
+  modeLabels: { viewer: "일반 사용자", admin: "관리자·설계자·기술자" },
+  modeIcons: { viewer: "👀", admin: "🛠" },
+  defaultCategory: "art",
+  categories: [
+    { id: "ad", label: "광고", icon: "📣", color: "#ffd166" },
+    { id: "guide", label: "안내", icon: "🧭", color: "#5ce1e6" },
+    { id: "widget", label: "위젯", icon: "🧩", color: "#7cf29c" },
+    { id: "art", label: "아트", icon: "🎨", color: "#c084fc" },
+  ],
+  // 개체 종류별 기본 카테고리 — 관리자가 [카테고리] 칩으로 언제든 바꾼다
+  defaultCategoryByKind: {
+    cube: "art",
+    sphere: "art",
+    pillar: "art",
+    panel: "widget",
+    banner: "guide",
+    sticker: "guide",
+    image: "ad",
+    model: "art",
+  },
+  // 뷰어의 레이어 필터 — 설치물(개체), 그림(획), 움직임(모션 진행)
+  layers: [
+    { id: "objects", label: "설치물", icon: "🧊" },
+    { id: "strokes", label: "그림", icon: "🖍" },
+    { id: "motion", label: "움직임", icon: "🌀" },
+  ],
+};
 
 export const DRAW_CONFIG = {
   defaultMode: DRAW_MODES.PHONE_BRUSH,
@@ -656,7 +693,7 @@ export const GEO_CONFIG = {
  * 모든 좌표는 로컬 앵커 원점 기준 미터(m) 좌표로 저장하고, 기기 절대좌표·Three.js 객체는 섞지 않는다.
  */
 export const SCENE_CONFIG = {
-  schemaVersion: 7,
+  schemaVersion: 8,
   storageKey: "ar_space_paint:v2:autosave",
   metaKey: "ar_space_paint:v2:meta",
   corruptKeyPrefix: "ar_space_paint:corrupt:",

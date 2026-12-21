@@ -5,6 +5,7 @@
 import { APP_VERSION, SCHEMA_VERSION } from "../config.js";
 import { createMotionRig, createWaypointPath } from "./motion.js";
 import { presetAsset } from "./asset-presets.js";
+import { normalizeCategory } from "./platform.js";
 
 const COORDINATE_SPACE = {
   basis: "local-anchor",
@@ -32,6 +33,8 @@ function entity(id, kind, center, size, extra = {}) {
     trigger: extra.trigger ?? null,
     text: extra.text ?? null,
     hidden: Boolean(extra.hidden),
+    // 0.29.0 — 플랫폼 2축 구조: 템플릿마다 콘텐츠 카테고리(광고·안내·위젯·아트)를 붙인다(없으면 종류별 기본값)
+    category: extra.category ?? normalizeCategory(null, kind),
     motionPolicy: extra.motionPolicy ?? null,
     imageId: extra.imageId ?? null,
   };
@@ -51,12 +54,14 @@ const BUILDERS = {
     const entities = [
       entity("e_sign", "banner", [0, 1.5, 0.35], [1.15, 0.33, 0.02], {
         text: { content: "WELCOME", color: "#ffd166", background: "#141821" },
+        category: "guide",
         billboard: true,
         // 0.19.0 — 간판을 1.2초 바라보면 반응한다(시선 트리거)
         trigger: { kind: "gaze", action: "highlight", radiusMeters: 1.5, dwellMs: 1200, once: false, cooldownMs: 1500 },
       }),
       entity("e_greeting", "banner", [-1.55, 1.05, 1.75], [1.0, 0.28, 0.02], {
         text: { content: "오늘 12시 오픈", color: "#ffffff", background: "#b85cff" },
+        category: "ad",
         hidden: true,
         billboard: true,
       }),
@@ -106,19 +111,23 @@ const BUILDERS = {
     const entities = [
       entity("e_poster", "image", [-1.2, 0.82, 1.2], [0.62, 0.82, 0.02], {
         imageId: posterAsset ? posterAsset.id : null,
+        category: "art",
         billboard: true,
       }),
       entity("e_art1", "banner", [-1.2, 1.35, 1.2], [0.6, 0.24, 0.02], {
         text: { content: "빛의 결", color: "#ffffff", background: "#1b2230" },
+        category: "art",
         billboard: true,
       }),
       entity("e_art2", "banner", [-1.2, 1.35, 0], [0.6, 0.24, 0.02], {
         text: { content: "공간의 시선", color: "#ffffff", background: "#1b2230" },
+        category: "art",
         billboard: true,
         trigger: { kind: "gaze", action: "highlight", radiusMeters: 1.5, dwellMs: 1200, once: false, cooldownMs: 1500 },
       }),
       entity("e_art3", "banner", [-1.2, 1.35, -1.2], [0.6, 0.24, 0.02], {
         text: { content: "머무는 자리", color: "#ffffff", background: "#1b2230" },
+        category: "art",
         billboard: true,
       }),
       entity("e_pillar", "pillar", [1.2, 1.1, 0.2], [0.18, 2.0, 0.18], {
@@ -139,6 +148,7 @@ const BUILDERS = {
       }),
       entity("e_entry", "sticker", [0, 0.4, 1.85], [0.28, 0.28, 0.02], {
         text: { content: "↑", color: "#7cf29c", background: "#0b1220" },
+        category: "guide",
         billboard: true,
       }),
     ];
@@ -165,6 +175,7 @@ const BUILDERS = {
     const entities = [
       entity("e_warn", "banner", [0, 1.9, -1.15], [1.3, 0.36, 0.02], {
         text: { content: "출입금지 · 공사 중", color: "#ffd166", background: "#5a0d13" },
+        category: "guide",
         hidden: true,
         billboard: true,
       }),
@@ -181,10 +192,12 @@ const BUILDERS = {
       }),
       entity("e_mark", "sticker", [0.9, 0.35, -0.9], [0.3, 0.3, 0.02], {
         text: { content: "!", color: "#ff5a5f", background: "#0b1220" },
+        category: "guide",
         billboard: true,
       }),
       entity("e_gate", "banner", [2.6, 1.5, 0.4], [0.8, 0.26, 0.02], {
         text: { content: "안전 통행로", color: "#7cf29c", background: "#0b1220" },
+        category: "guide",
         billboard: true,
       }),
     ];
@@ -213,6 +226,7 @@ const BUILDERS = {
     const entities = [
       entity("e_frame", "banner", [0, 1.85, -1.2], [1.5, 0.4, 0.02], {
         text: { content: "PHOTO ZONE", color: "#ff7ab6", background: "#0b1220" },
+        category: "guide",
         billboard: true,
       }),
       entity("e_star", "sticker", [0, 0.55, -0.2], [0.34, 0.34, 0.02], {

@@ -1203,7 +1203,7 @@ export class SceneManager {
     this._entityMeshes.delete(id);
   }
 
-  syncEntities(entities, { selectedId = null, warningIds = [], activeIds = [], assets = [], models = [] } = {}) {
+  syncEntities(entities, { selectedId = null, warningIds = [], activeIds = [], assets = [], models = [], hiddenIds = [] } = {}) {
     const alive = new Set(entities.map((e) => e.id));
     for (const id of [...this._entityMeshes.keys()]) {
       if (!alive.has(id)) this.removeEntityMesh(id);
@@ -1245,11 +1245,13 @@ export class SceneManager {
       if (entity.kind === ENTITY_CONFIG.KINDS.MODEL) {
         this._applyModelEdit(entity, entry);
       }
-      // 숨김(show/hide 연쇄)은 메시를 아예 감춘다(삭제하지 않고 상태만 바꿈)
-      entry.group.visible = !entity.hidden;
+      // 숨김(show/hide 연쇄)과 0.29.0 뷰어 필터(카테고리·레이어)는 메시를 아예 감춘다(삭제하지 않고 상태만 바꿈)
+      const filteredOut = hiddenIds.includes(entity.id);
+      const visibleInScene = !entity.hidden && !filteredOut;
+      entry.group.visible = visibleInScene;
       const warning = warningIds.includes(entity.id);
       const active = activeIds.includes(entity.id);
-      const highlighted = warning || active || entity.id === selectedId;
+      const highlighted = visibleInScene && (warning || active || entity.id === selectedId);
       entry.outline.visible = highlighted;
       entry.outlineMaterial.color.setHex(
         warning
@@ -1260,7 +1262,7 @@ export class SceneManager {
       );
       if (entry.glow) {
         const theme = STAGE_CONFIG.themes.find((t) => t.id === this.stageTheme) || STAGE_CONFIG.themes[0];
-        entry.glow.visible = highlighted && !entity.hidden;
+        entry.glow.visible = highlighted;
         entry.glow.material.color.setHex(active ? theme.glow : warning ? 0xff4d5e : theme.glow);
         entry.glow.material.opacity = active ? 0.7 : warning ? 0.5 : 0.35;
       }
@@ -1269,11 +1271,11 @@ export class SceneManager {
         if (active) entry.material.emissive.setHex(0x1f3a12);
       }
     }
-    this._syncEntityShadows(entities);
+    this._syncEntityShadows(entities, hiddenIds);
   }
 
   /** 개체 아래 부드러운 그림자 — 공간에 '바닥'이 느껴지게 하는 가짜 접지 그림자 (0.22.0) */
-  _syncEntityShadows(entities) {
+  _syncEntityShadows(entities, hiddenIds = []) {
     if (!this.shadowGroup) {
       this.shadowGroup = new THREE.Group();
       this.shadowGroup.name = "shadowGroup";
@@ -1307,7 +1309,7 @@ export class SceneManager {
       mesh.position.set(entity.center[0], groundY, entity.center[2]);
       const radius = Math.max(0.12, Math.max(entity.size[0], entity.size[2]) * STAGE_CONFIG.shadowRadiusFactor);
       mesh.scale.set(radius * 2, 1, radius * 2);
-      mesh.visible = !entity.hidden;
+      mesh.visible = !entity.hidden && !hiddenIds.includes(entity.id);
     }
     this.shadowGroup.visible = !this.isARMode;
   }

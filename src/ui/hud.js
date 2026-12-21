@@ -1,6 +1,7 @@
-// [MODULE] src/ui/hud.js — 편집 탭(그리기/구역/개체/기준점/장면), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
+// [MODULE] src/ui/hud.js — AR 공간 플랫폼 2축 구조(일반 사용자 뷰/관리자·설계자·기술자 콘솔), 허브 모드 선택, 편집 탭(공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
 
 import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG } from "../config.js";
+import { PLATFORM_MODES, categoryChipLabel, categoryLabel } from "../core/platform.js";
 
 const LAYER_ORDER = [
   MOTION_CONFIG.LAYERS.SPIN,
@@ -128,7 +129,17 @@ export class HudController {
     onRoomCycle,
     onRoomXr,
     onRoomApply,
+    onSelectPlatformMode,
+    onToggleViewerCategory,
+    onResetViewerCategories,
+    onToggleViewerLayer,
+    onViewerCloseInfo,
+    onSetEntityCategory,
+    onCycleCollisionPolicy,
   } = {}) {
+    this._onSelectPlatformMode = onSelectPlatformMode || null;
+    this.appEl = document.getElementById("app");
+    this.hudRoot = document.getElementById("hud");
     this.versionEl = document.getElementById("version-label");
     this.modeEl = document.getElementById("mode-label");
     this.statusEl = document.getElementById("status-message");
@@ -288,6 +299,47 @@ export class HudController {
       typeof document.querySelectorAll === "function"
         ? Array.from(document.querySelectorAll("[data-hub-template]"))
         : [];
+    // ===== 0.29.0 AR 공간 플랫폼 2축 구조 — 허브 모드 선택 · 관리 콘솔 · 일반 사용자 뷰 =====
+    const queryAll = (selector) =>
+      typeof document !== "undefined" && typeof document.querySelectorAll === "function"
+        ? Array.from(document.querySelectorAll(selector))
+        : [];
+    this._hubMode = null;
+    this._lastHubNote = "";
+    this.hubTemplates = document.getElementById("hub-templates");
+    this.hubNote = document.getElementById("hub-note");
+    this.btnHubModeViewer = document.getElementById("btn-hub-mode-viewer");
+    this.btnHubModeAdmin = document.getElementById("btn-hub-mode-admin");
+    // 관리 콘솔 재정비: 제작 도구 하위 바 + 개체 카테고리(레이어)·충돌 정책
+    this.btnPlatformSwitch = document.getElementById("btn-platform-switch");
+    this.btnConsoleCreate = document.getElementById("btn-console-create");
+    this.createTools = document.getElementById("create-tools");
+    this.btnCreateModel = document.getElementById("btn-create-model");
+    this.btnCreateText = document.getElementById("btn-create-text");
+    this.entityCategoryButtons = queryAll("[data-entity-category]");
+    this.categorySummaryEl = document.getElementById("category-summary");
+    this.inventorySummaryEl = document.getElementById("inventory-summary");
+    this.btnPolicyCollision = document.getElementById("btn-policy-collision");
+    this._createToolsOpen = false;
+    this._createScope = "all";
+    // 일반 사용자 모드(생활형 AR 뷰) — 관리·제작 UI 없이 카테고리·레이어 필터와 반응 보기
+    this._platformMode = PLATFORM_MODES.ADMIN;
+    this.viewerRoot = document.getElementById("viewer-hud");
+    this.viewerStatusEl = document.getElementById("viewer-status");
+    this.viewerModeLabel = document.getElementById("viewer-mode-label");
+    this.viewerSummaryEl = document.getElementById("viewer-summary");
+    this.viewerInfo = document.getElementById("viewer-info");
+    this.viewerInfoTitle = document.getElementById("viewer-info-title");
+    this.viewerInfoMeta = document.getElementById("viewer-info-meta");
+    this.btnViewerInfoClose = document.getElementById("btn-viewer-info-close");
+    this.btnViewerAll = document.getElementById("btn-viewer-all");
+    this.btnViewerSwitch = document.getElementById("btn-viewer-switch");
+    this.btnViewerStartAr = document.getElementById("btn-viewer-start-ar");
+    this.btnViewerPreview = document.getElementById("btn-viewer-preview");
+    this.btnViewerStop = document.getElementById("btn-viewer-stop");
+    this.viewerCategoryButtons = queryAll("[data-viewer-category]");
+    this.viewerLayerButtons = queryAll("[data-viewer-layer]");
+    this._lastViewerSummary = "";
     this.btnEntityBigger = document.getElementById("btn-entity-bigger");
     this.btnEntitySmaller = document.getElementById("btn-entity-smaller");
     this.btnEntityDelete = document.getElementById("btn-entity-delete");
@@ -606,11 +658,31 @@ export class HudController {
     this._bind(this.btnClear, () => this._handleClearClick());
     this._bind(this.btnStop, () => onStop && onStop());
 
-    this._bind(this.tabPaint, () => this._handleDockClick(EDIT_MODES.PAINT, onSelectEditMode));
-    this._bind(this.tabZone, () => this._handleDockClick(EDIT_MODES.ZONE, onSelectEditMode));
-    this._bind(this.tabEntity, () => this._handleDockClick(EDIT_MODES.ENTITY, onSelectEditMode));
-    this._bind(this.tabAnchor, () => this._handleDockClick(EDIT_MODES.ANCHOR, onSelectEditMode));
-    this._bind(this.tabScene, () => this._handleDockClick(EDIT_MODES.SCENE, onSelectEditMode));
+    this._bind(this.tabPaint, () => {
+      this._createToolsOpen = true;
+      this._createScope = "all";
+      this._handleDockClick(EDIT_MODES.PAINT, onSelectEditMode);
+    });
+    this._bind(this.tabZone, () => {
+      this._createToolsOpen = false;
+      this._createScope = "all";
+      this._handleDockClick(EDIT_MODES.ZONE, onSelectEditMode);
+    });
+    this._bind(this.tabEntity, () => {
+      this._createToolsOpen = false;
+      this._createScope = "all";
+      this._handleDockClick(EDIT_MODES.ENTITY, onSelectEditMode);
+    });
+    this._bind(this.tabAnchor, () => {
+      this._createToolsOpen = false;
+      this._createScope = "all";
+      this._handleDockClick(EDIT_MODES.ANCHOR, onSelectEditMode);
+    });
+    this._bind(this.tabScene, () => {
+      this._createToolsOpen = false;
+      this._createScope = "all";
+      this._handleDockClick(EDIT_MODES.SCENE, onSelectEditMode);
+    });
 
     this._bind(this.btnSceneSave, () => onSceneSave && onSceneSave());
     this._bind(this.btnSceneExport, () => onSceneExport && onSceneExport());
@@ -678,21 +750,51 @@ export class HudController {
     this._bind(this.btnChainClear, () => onChainClear && onChainClear());
     this._bind(this.btnGridSnap, () => onGridSnap && onGridSnap());
     this._bind(this.btnSceneQr, () => onSceneQr && onSceneQr());
+    this._bind(this.btnHubModeViewer, () => this._selectHubMode(PLATFORM_MODES.VIEWER));
+    this._bind(this.btnHubModeAdmin, () => this._selectHubMode(PLATFORM_MODES.ADMIN));
     this._bind(this.btnHubPreview, () => {
-      if (onHubPreview) onHubPreview();
+      if (onHubPreview) onHubPreview(false, this._hubMode);
       this.hideHub();
     });
     this._bind(this.btnHubAr, () => {
-      if (onHubPreview) onHubPreview(true);
+      if (onHubPreview) onHubPreview(true, this._hubMode);
       this.hideHub();
     });
     this._bind(this.btnHubClose, () => this.hideHub());
     for (const btn of this.hubTemplateButtons) {
       this._bind(btn, () => {
+        // 템플릿은 관리자·설계자·기술자 모드(공간 관리 콘솔)의 제작 도구다
+        if (this._hubMode !== PLATFORM_MODES.ADMIN) {
+          this._hubMode = PLATFORM_MODES.ADMIN;
+          this._applyHubMode();
+          if (this._onSelectPlatformMode) this._onSelectPlatformMode(PLATFORM_MODES.ADMIN);
+        }
         if (onHubTemplate) onHubTemplate(btn.dataset.hubTemplate);
         this.hideHub();
       });
     }
+    // 0.29.0 — 일반 사용자 뷰 / 관리 콘솔 전환·필터 바인딩
+    this._bind(this.btnPlatformSwitch, () => this.showHub(this._platformMode));
+    this._bind(this.btnViewerSwitch, () => this.showHub(this._platformMode));
+    this._bind(this.btnViewerAll, () => onResetViewerCategories && onResetViewerCategories());
+    for (const btn of this.viewerCategoryButtons) {
+      this._bind(btn, () => onToggleViewerCategory && onToggleViewerCategory(btn.dataset.viewerCategory));
+    }
+    for (const btn of this.viewerLayerButtons) {
+      this._bind(btn, () => onToggleViewerLayer && onToggleViewerLayer(btn.dataset.viewerLayer));
+    }
+    this._bind(this.btnViewerInfoClose, () => onViewerCloseInfo && onViewerCloseInfo());
+    this._bind(this.btnViewerStartAr, () => onStartAR && onStartAR());
+    this._bind(this.btnViewerPreview, () => onStartPreview && onStartPreview());
+    this._bind(this.btnViewerStop, () => onStop && onStop());
+    // 관리 콘솔 — 제작 하위 도구 · 개체 카테고리 레이어 · 충돌 정책
+    this._bind(this.btnConsoleCreate, () => this._toggleCreateTools());
+    this._bind(this.btnCreateModel, () => this._openCreateTool("model", onSelectEditMode));
+    this._bind(this.btnCreateText, () => this._openCreateTool("text", onSelectEditMode));
+    for (const btn of this.entityCategoryButtons) {
+      this._bind(btn, () => onSetEntityCategory && onSetEntityCategory(btn.dataset.entityCategory));
+    }
+    this._bind(this.btnPolicyCollision, () => onCycleCollisionPolicy && onCycleCollisionPolicy());
     this._bind(this.btnCollab, () => onToggleCollab && onToggleCollab());
     this._bind(this.btnWalkthrough, () => onToggleWalkthrough && onToggleWalkthrough());
     for (const [id, part] of Object.entries(this.walkButtons)) {
@@ -829,6 +931,14 @@ export class HudController {
     if (modeText && modeText !== this._lastMode && this.modeEl) {
       this.modeEl.textContent = modeText;
       this._lastMode = modeText;
+    }
+    // 0.29.0 — 일반 사용자 뷰 상태줄은 자기 문구를 따로 기억한다
+    if (this.viewerStatusEl && message && this.viewerStatusEl.textContent !== message) {
+      this.viewerStatusEl.textContent = message;
+    }
+    if (this.viewerModeLabel && modeText) {
+      const text = `👀 일반 사용자 · ${modeText}`;
+      if (this.viewerModeLabel.textContent !== text) this.viewerModeLabel.textContent = text;
     }
   }
 
@@ -1132,6 +1242,7 @@ export class HudController {
       this._setHidden(panel, this._collapsed || key !== mode);
     }
     if (this.toolDrawer) this._setHidden(this.toolDrawer, this._collapsed);
+    this._applyCreateTools();
   }
 
   setEditMode(editMode) {
@@ -1186,10 +1297,12 @@ export class HudController {
     }
   }
 
-  /** 시작 허브 — 템플릿 카드 화면 */
-  showHub() {
+  /** 시작 허브 — 역할(일반 사용자/관리자·설계자) 선택 카드 화면 (0.29.0) */
+  showHub(mode = null) {
+    this._hubMode = mode === PLATFORM_MODES.VIEWER || mode === PLATFORM_MODES.ADMIN ? mode : null;
     if (this.startHub) this.startHub.hidden = false;
     this._hubVisible = true;
+    this._applyHubMode();
   }
 
   hideHub() {
@@ -1199,6 +1312,87 @@ export class HudController {
 
   get isHubVisible() {
     return Boolean(this._hubVisible);
+  }
+
+  get hubMode() {
+    return this._hubMode;
+  }
+
+  /** 허브에서 역할 카드 선택 — 관리자·설계자·기술자 카드를 고르면 템플릿이 보인다 */
+  _selectHubMode(mode) {
+    const next = mode === PLATFORM_MODES.VIEWER ? PLATFORM_MODES.VIEWER : PLATFORM_MODES.ADMIN;
+    this._hubMode = next;
+    this._applyHubMode();
+    if (this._onSelectPlatformMode) this._onSelectPlatformMode(next);
+    return next;
+  }
+
+  _applyHubMode() {
+    const mode = this._hubMode;
+    if (this.startHub && this.startHub.classList) {
+      this.startHub.classList.toggle("mode-viewer", mode === PLATFORM_MODES.VIEWER);
+      this.startHub.classList.toggle("mode-admin", mode === PLATFORM_MODES.ADMIN);
+    }
+    this._setActive(this.btnHubModeViewer, mode === PLATFORM_MODES.VIEWER);
+    this._setActive(this.btnHubModeAdmin, mode === PLATFORM_MODES.ADMIN);
+    this._setHidden(this.hubTemplates, mode !== PLATFORM_MODES.ADMIN);
+    if (this.hubNote) {
+      const text =
+        mode === PLATFORM_MODES.VIEWER
+          ? "일반 사용자 모드 — 배치된 광고·안내·위젯·아트를 카테고리·레이어로 켜고 끄며 보고, 탭·시선·근접 반응을 느낄 수 있습니다."
+          : mode === PLATFORM_MODES.ADMIN
+            ? "관리자·설계자·기술자 모드 — 공간 관리 콘솔로 열립니다. 템플릿을 누르면 미리보기가 바로 열리고, 폰에서는 [AR로 시작]으로 현실 공간에 놓습니다."
+            : "역할을 고르면 그 모드로 열립니다. 고르지 않고 시작하면 관리자·설계자·기술자 모드(공간 관리 콘솔)로 엽니다.";
+      if (text !== this._lastHubNote) {
+        this.hubNote.textContent = text;
+        this._lastHubNote = text;
+      }
+    }
+  }
+
+  // ===================== 관리 콘솔 — 제작 도구 하위 바 (0.29.0) =====================
+
+  _toggleCreateTools() {
+    this._createToolsOpen = !this._createToolsOpen;
+    if (this._createToolsOpen && this._collapsed) {
+      const target = this._editMode === EDIT_MODES.ENTITY ? EDIT_MODES.ENTITY : EDIT_MODES.PAINT;
+      this.openDrawer(target);
+    }
+    this._applyCreateTools();
+    return this._createToolsOpen;
+  }
+
+  /** 제작 하위 도구 — 페인팅·스케치(paint) / 3D 모델 편집(model) / 텍스트·포스터·위젯(text) */
+  _openCreateTool(tool, onSelectEditMode) {
+    this._createToolsOpen = true;
+    if (tool === "paint") {
+      this._createScope = "all";
+      this.setEditMode(EDIT_MODES.PAINT);
+      this.openDrawer(EDIT_MODES.PAINT);
+      if (onSelectEditMode) onSelectEditMode(EDIT_MODES.PAINT);
+    } else {
+      this._createScope = tool === "model" ? "model" : "text";
+      this.setEditMode(EDIT_MODES.ENTITY);
+      this.openDrawer(EDIT_MODES.ENTITY);
+      if (onSelectEditMode) onSelectEditMode(EDIT_MODES.ENTITY);
+    }
+    this._applyCreateTools();
+    return this._createScope;
+  }
+
+  _applyCreateTools() {
+    const show = Boolean(this.createTools && this._createToolsOpen && !this._collapsed);
+    this._setHidden(this.createTools, !show);
+    const creating =
+      this._editMode === EDIT_MODES.PAINT ||
+      (this._editMode === EDIT_MODES.ENTITY && (this._createScope === "model" || this._createScope === "text"));
+    this._setActive(this.btnConsoleCreate, Boolean(creating || this._createToolsOpen));
+    this._setActive(this.btnEditPaint, this._editMode === EDIT_MODES.PAINT);
+    this._setActive(this.btnCreateModel, this._editMode === EDIT_MODES.ENTITY && this._createScope === "model");
+    this._setActive(this.btnCreateText, this._editMode === EDIT_MODES.ENTITY && this._createScope === "text");
+    if (this.toolDrawer && this.toolDrawer.dataset) {
+      this.toolDrawer.dataset.createScope = this._editMode === EDIT_MODES.ENTITY ? this._createScope || "all" : "all";
+    }
   }
 
   /** QR 패널 — SVG 를 그대로 넣어 스캔할 수 있게 한다 */
@@ -1303,7 +1497,25 @@ export class HudController {
     favorites = null,
     modelOptimize = null,
     room = null,
+    platformMode = PLATFORM_MODES.ADMIN,
+    viewer = null,
+    inventory = null,
+    selectedEntityCategory = null,
+    collisionPolicyLabel = null,
   } = {}) {
+    // ===== 0.29.0 — 플랫폼 2축: 일반 사용자 뷰 / 관리자·설계자·기술자 콘솔 =====
+    const isViewer = platformMode === PLATFORM_MODES.VIEWER;
+    this._platformMode = platformMode;
+    if (this.appEl && this.appEl.classList) this.appEl.classList.toggle("platform-viewer", isViewer);
+    if (this.hudRoot && this.hudRoot.classList) this.hudRoot.classList.toggle("viewer-input-layer", isViewer);
+    if (this.viewerRoot) this._setHidden(this.viewerRoot, !isViewer);
+    this._setDisabled(this.btnViewerStartAr, running);
+    this._setDisabled(this.btnViewerPreview, running);
+    this._setDisabled(this.btnViewerStop, !running);
+    this._setHidden(this.btnViewerStartAr, running);
+    this._setHidden(this.btnViewerPreview, running);
+    this._setHidden(this.btnViewerStop, !running);
+
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);
     this._setDisabled(this.btnStop, !running);
@@ -1736,6 +1948,59 @@ export class HudController {
           this._lastPenSummary = summary;
         }
       }
+    }
+
+    // 0.29.0 — 일반 사용자 뷰: 카테고리·레이어 필터, 상태줄, 탭한 콘텐츠 카드
+    if (viewer) {
+      for (const btn of this.viewerCategoryButtons) {
+        const id = btn.dataset.viewerCategory;
+        this._setActive(btn, Boolean(viewer.categories && viewer.categories[id]));
+        const count = viewer.counts && Number.isFinite(viewer.counts[id]) ? viewer.counts[id] : null;
+        const text = categoryChipLabel(id, count);
+        if (btn.textContent !== text) btn.textContent = text;
+      }
+      this._setActive(this.btnViewerAll, Boolean(viewer.allCategoriesOn));
+      for (const btn of this.viewerLayerButtons) {
+        const id = btn.dataset.viewerLayer;
+        this._setActive(btn, Boolean(viewer.layers && viewer.layers[id]));
+      }
+      if (this.viewerSummaryEl && viewer.summary && this.viewerSummaryEl.textContent !== viewer.summary) {
+        this.viewerSummaryEl.textContent = viewer.summary;
+      }
+      const focus = viewer.focus;
+      if (this.viewerInfo) {
+        this._setHidden(this.viewerInfo, !(isViewer && focus));
+        if (focus) {
+          if (this.viewerInfoTitle) {
+            this.viewerInfoTitle.textContent = `${focus.categoryIcon || "🎨"} ${focus.categoryLabel || "아트"} · ${focus.label || ""}`;
+          }
+          if (this.viewerInfoMeta) {
+            this.viewerInfoMeta.textContent = `${focus.kindLabel || "개체"} · 반응 ${focus.triggerLabel || "반응 없음"} · 움직임 ${focus.motionLabel || "정지"}`;
+          }
+        }
+      }
+    } else if (this.viewerInfo) {
+      this._setHidden(this.viewerInfo, true);
+    }
+
+    // 0.29.0 — 관리 콘솔: 개체·레이어 인벤토리, 선택 개체 카테고리, 충돌 정책
+    if (this.inventorySummaryEl && inventory) {
+      const text = `인벤토리 · ${inventory.summary || ""}`;
+      if (this.inventorySummaryEl.textContent !== text) this.inventorySummaryEl.textContent = text;
+    }
+    for (const btn of this.entityCategoryButtons) {
+      this._setActive(btn, Boolean(selectedEntityCategory) && btn.dataset.entityCategory === selectedEntityCategory);
+    }
+    if (this.categorySummaryEl) {
+      const text = selectedEntityCategory
+        ? `카테고리 레이어: ${categoryLabel(selectedEntityCategory)} — 일반 사용자 뷰의 [${categoryLabel(selectedEntityCategory)}] 필터에 따라 보입니다`
+        : "개체를 선택하면 카테고리 레이어(광고·안내·위젯·아트)를 옮길 수 있습니다";
+      if (this.categorySummaryEl.textContent !== text) this.categorySummaryEl.textContent = text;
+    }
+    if (this.btnPolicyCollision) {
+      const text = `충돌 정책: ${collisionPolicyLabel || "정지"}`;
+      if (this.btnPolicyCollision.textContent !== text) this.btnPolicyCollision.textContent = text;
+      this._setActive(this.btnPolicyCollision, Boolean(collisionPolicyLabel && collisionPolicyLabel !== "정지"));
     }
 
     this.setAnchorStatus(anchor);

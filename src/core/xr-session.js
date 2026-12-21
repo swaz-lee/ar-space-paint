@@ -158,6 +158,23 @@ import {
   MOTION_LAYERS,
 } from "./motion.js";
 import { boxFromCenterSize, shrinkBox } from "./collision.js";
+import {
+  PLATFORM_MODES,
+  normalizeCategory,
+  categoryLabel,
+  categoryIcon,
+  countEntitiesByCategory,
+  inventorySummary,
+  createViewerFilter,
+  toggleViewerCategory as toggleViewerCategoryFilter,
+  resetViewerCategories as resetViewerCategoriesFilter,
+  toggleViewerLayer as toggleViewerLayerFilter,
+  allCategoriesOn,
+  isEntityVisibleInViewer as isEntityVisibleInViewerRule,
+  viewerSummary,
+  platformModeLabel,
+  consoleSummary,
+} from "./platform.js";
 import { zoneToObb, obbAabb, normalizeAngle } from "./obb.js";
 import { intersectZones, shouldSplitSnapStroke, zoneFaces } from "./surface-snap.js";
 import { ChainEngine, describeChains, normalizeChains } from "./chain.js";
@@ -342,6 +359,12 @@ export class XRSessionController {
     // 공간 실측 (0.28.0) — 방 크기(파일럿 경계·무대). 장면 settings.room 에 저장
     this.room = normalizeRoom(null);
     this._lastXrRoomAt = 0;
+    // AR 공간 플랫폼 2축 구조 (0.29.0) — 일반 사용자 뷰(viewer) / 관리자·설계자·기술자 콘솔(admin)
+    this.platformMode = PLATFORM_MODES.ADMIN;
+    const initialViewerFilter = createViewerFilter();
+    this.viewerCategories = initialViewerFilter.categories;
+    this.viewerLayers = initialViewerFilter.layers;
+    this._viewerFocus = null;
     // 다중 제작자 질서·현실 공간 레이어 (0.21.0)
     this.places = [];
     this.activePlaceId = null;
@@ -489,6 +512,20 @@ export class XRSessionController {
       airDistanceMeters: this.airDistanceMeters,
       phoneBrushDistanceMeters: this.phoneBrushDistanceMeters,
       editMode: this.editMode,
+      platformMode: this.platformMode,
+      platformModeLabel: platformModeLabel(this.platformMode),
+      viewer: this._viewerInfo(),
+      inventory: this._inventoryInfo(),
+      selectedEntityCategory: selectedEntity ? normalizeCategory(selectedEntity.category, selectedEntity.kind) : null,
+      collisionPolicyLabel: selectedEntity
+        ? MOTION_CONFIG.policyLabels[selectedEntity.motionPolicy || MOTION_CONFIG.conflictPolicy] || "정지"
+        : null,
+      consoleSummary: consoleSummary({
+        zones: this.zoneManager.count(),
+        entities: this.entityManager.count(),
+        strokes: this.strokeManager.getStrokeCount(),
+        modeLabel: platformModeLabel(this.platformMode),
+      }),
       zoneCount: this.zoneManager.count(),
       entityCount: this.entityManager.count(),
       selectedZoneId: this.zoneManager.selectedId,
@@ -612,9 +649,248 @@ export class XRSessionController {
             : `${ENTITY_CONFIG.labels[entity.kind] || "개체"}`,
         hidden: Boolean(entity.hidden),
         hasMotion: Boolean(entity.motion),
+        category: normalizeCategory(entity.category, entity.kind),
         selected: entity.id === this.entityManager.selectedId,
       })),
     };
+  }
+
+  // ===================== AR 공간 플랫폼 2축 구조 (0.29.0) =====================
+
+  /** 현재 뷰어 필터(카테고리·레이어) 묶음 */
+  _viewerFilter() {
+    return { categories: this.viewerCategories, layers: this.viewerLayers };
+  }
+
+  /** 이 개체가 뷰어 화면에 보이는지 — 숨김·설치물 레이어·카테고리 필터를 모두 통과해야 보인다 */
+  _isEntityVisibleInViewer(entity) {
+    return isEntityVisibleInViewerRule(entity, this._viewerFilter());
+  }
+
+  /** 뷰어에서 가려야 하는 개체 id 목록 — sceneManager.syncEntities(hiddenIds) 로 넘긴다 */
+  _viewerHiddenEntityIds(entities = this.entityManager.list()) {
+    return entities.filter((entity) => !this._isEntityVisibleInViewer(entity)).map((entity) => entity.id);
+  }
+
+  /** 뷰어 상태 — 카테고리·레이어 토글, 집계, 상태줄, 지금 탭한 콘텐츠 */
+  _viewerInfo() {
+    const entities = this.entityManager.list();
+    const filter = this._viewerFilter();
+    const counts = countEntitiesByCategory(entities);
+    counts.visible = entities.filter((entity) => this._isEntityVisibleInViewer(entity)).length;
+    counts.strokes = this.strokeManager.getStrokeCount();
+    return {
+      categories: { ...this.viewerCategories },
+      layers: { ...this.viewerLayers },
+      counts,
+      allCategoriesOn: allCategoriesOn(filter),
+      summary: viewerSummary(entities, this.strokeManager.getStrokeCount(), filter),
+      focus: this._viewerFocusInfo(),
+    };
+  }
+
+  /** 뷰어가 지금 탭해 보고 있는 콘텐츠(읽기 전용 카드) */
+  _viewerFocusInfo() {
+    if (!this._viewerFocus) return null;
+    const entity = this.entityManager.get(this._viewerFocus.id);
+    if (!entity) return null;
+    if (this.platformMode === PLATFORM_MODES.VIEWER && !this._isEntityVisibleInViewer(entity)) return null;
+    const category = normalizeCategory(entity.category, entity.kind);
+    // 직접 트리거가 없어도 연쇄 규칙으로 탭·시선 반응이 붙은 개체는 그 반응을 안내한다
+    let triggerKind = entity.trigger ? TRIGGER_CONFIG.kindLabels[entity.trigger.kind] || "반응" : null;
+    if (!triggerKind) {
+      const chainRule = (this.chains || []).find(
+        (rule) =>
+          rule &&
+          rule.enabled !== false &&
+          rule.when &&
+          rule.when.entityId === entity.id &&
+          (rule.when.type === CHAIN_CONFIG.EVENTS.TAP || rule.when.type === CHAIN_CONFIG.EVENTS.GAZE)
+      );
+      if (chainRule) triggerKind = chainRule.when.type === CHAIN_CONFIG.EVENTS.TAP ? "탭" : "시선";
+    }
+    return {
+      id: entity.id,
+      label: this._entityLabel(entity),
+      category,
+      categoryLabel: categoryLabel(category),
+      categoryIcon: categoryIcon(category),
+      kindLabel: ENTITY_CONFIG.labels[entity.kind] || "개체",
+      triggerLabel: triggerKind || "반응 없음",
+      motionLabel: entity.motion ? describeMotion(entity.motion) : "정지",
+      hasTrigger: Boolean(entity.trigger || triggerKind),
+    };
+  }
+
+  /** 관리 콘솔 인벤토리 — 카테고리별 개체 수와 숨김 수 */
+  _inventoryInfo() {
+    const entities = this.entityManager.list();
+    return { counts: countEntitiesByCategory(entities), summary: inventorySummary(entities) };
+  }
+
+  /**
+   * 플랫폼 2축 전환 — 일반 사용자(생활형 AR 뷰) ↔ 관리자·설계자·기술자(공간 관리 콘솔).
+   * 기존에 개발한 구역·충돌·소유권·보정·그리기·3D 모델 편집·도구함은 전부 관리자 모드에만 있다.
+   */
+  setPlatformMode(mode) {
+    const next = mode === PLATFORM_MODES.VIEWER ? PLATFORM_MODES.VIEWER : PLATFORM_MODES.ADMIN;
+    if (this.platformMode === next) {
+      this._emitState();
+      return this.platformMode;
+    }
+    this._finishCurrentStrokeAndUnlock();
+    this._pendingPick = null;
+    this._pickState = null;
+    this._draggingEntityId = null;
+    this._gizmoDrag = null;
+    this._longPressActive = false;
+    this.longPress.reset();
+    this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+    this.platformMode = next;
+    if (next === PLATFORM_MODES.VIEWER) {
+      // 뷰어에는 제작·관리 UI가 없다 — 선택·지우개·기즈모·긋기 상태를 모두 접는다
+      this.entityManager.select(null);
+      this.zoneManager.select(null);
+      this._strokeSelection = null;
+      this._selection = { kind: null, id: null };
+      this._viewerFocus = null;
+      this.eraser = false;
+      if (this.walkState) this.stopWalkthrough();
+      this.sceneManager.setGizmo({ visible: false });
+      this.sceneManager.setBrushTipVisible(false);
+      this.sceneManager.hideReticle();
+      this._syncObjects();
+      this._emitState();
+      this._status(
+        "일반 사용자 모드 — 광고·안내·위젯·아트를 카테고리·레이어로 켜고 끄며 보고, 개체를 탭하거나 바라보거나 다가가면 반응합니다."
+      );
+    } else {
+      this._viewerFocus = null;
+      this._syncBrushTipIndicatorVisibility();
+      this._syncObjects();
+      this._emitState();
+      this._status(
+        "관리자·설계자·기술자 모드 — 공간 관리 콘솔: ①공간·구역(권한·충돌 정책) ②개체·레이어 인벤토리 ③좌표 보정 ④제작 도구(3D 모델·페인팅·텍스트/포스터/위젯)."
+      );
+    }
+    return this.platformMode;
+  }
+
+  toggleViewerCategory(categoryId) {
+    const next = toggleViewerCategoryFilter(this._viewerFilter(), categoryId);
+    this.viewerCategories = next.categories;
+    this.viewerLayers = next.layers;
+    this._afterViewerFilterChange();
+    return Boolean(this.viewerCategories[categoryId]);
+  }
+
+  resetViewerCategories() {
+    const next = resetViewerCategoriesFilter(this._viewerFilter());
+    this.viewerCategories = next.categories;
+    this.viewerLayers = next.layers;
+    this._afterViewerFilterChange();
+    return true;
+  }
+
+  toggleViewerLayer(layerId) {
+    const next = toggleViewerLayerFilter(this._viewerFilter(), layerId);
+    this.viewerCategories = next.categories;
+    this.viewerLayers = next.layers;
+    this._afterViewerFilterChange();
+    return Boolean(this.viewerLayers[layerId]);
+  }
+
+  clearViewerFocus() {
+    if (!this._viewerFocus) return false;
+    this._viewerFocus = null;
+    this._syncObjects();
+    this._emitState();
+    return true;
+  }
+
+  _afterViewerFilterChange() {
+    const focus = this._viewerFocus ? this.entityManager.get(this._viewerFocus.id) : null;
+    if (focus && !this._isEntityVisibleInViewer(focus)) this._viewerFocus = null;
+    this._syncObjects();
+    this._emitState();
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this._status(`뷰어 필터 — ${viewerSummary(this.entityManager.list(), this.strokeManager.getStrokeCount(), this._viewerFilter())}`);
+    }
+  }
+
+  /** 일반 사용자 뷰에서 개체 하나를 탭했을 때 — 선택·편집이 아니라 탭 반응과 연쇄만 돈다 */
+  _handleViewerTap() {
+    const ndc = this._pointerNdc;
+    const camera = this.sceneManager.camera;
+    if (!camera) return null;
+    const hit = this.sceneManager.pick(ndc.ndcX, ndc.ndcY, camera);
+    const entity = hit && hit.type === "entity" ? this.entityManager.get(hit.id) : null;
+    if (!entity || !this._isEntityVisibleInViewer(entity)) {
+      if (this._viewerFocus) {
+        this._viewerFocus = null;
+        this._syncObjects();
+        this._emitState();
+      }
+      return null;
+    }
+    const nowMs = Date.now();
+    const tapEvent = this.interactionManager.evaluateTap(entity, nowMs);
+    if (tapEvent) this._applyTriggerEvent(tapEvent);
+    this._fireChainEvent({ type: CHAIN_CONFIG.EVENTS.TAP, entityId: entity.id, phase: "tap", nowMs });
+    this._highlightUntil.set(entity.id, nowMs + TRIGGER_CONFIG.highlightMs);
+    this._viewerFocus = { id: entity.id };
+    this._syncObjects();
+    this._emitState();
+    const category = normalizeCategory(entity.category, entity.kind);
+    const triggerText = entity.trigger ? ` · ${TRIGGER_CONFIG.kindLabels[entity.trigger.kind] || "반응"} 반응` : "";
+    this._status(`${categoryIcon(category)} ${categoryLabel(category)} · ${this._entityLabel(entity)}${triggerText}`);
+    return entity.id;
+  }
+
+  /** 선택 개체의 카테고리(광고·안내·위젯·아트) 변경 — 뷰어 카테고리 필터의 축 */
+  setSelectedEntityCategory(category) {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._status("카테고리를 바꿀 개체를 먼저 탭해서 선택해 주세요.");
+      return null;
+    }
+    if (!this._ensureEntityEditable(entity)) return null;
+    const next = this.entityManager.setCategory(entity.id, category);
+    if (!next) return null;
+    this._recordHistory("카테고리 변경");
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    this._status(
+      `카테고리 — ${categoryIcon(next)} ${categoryLabel(next)} 레이어로 옮겼습니다. 일반 사용자 뷰의 [${categoryLabel(next)}] 필터에 따라 보입니다.`
+    );
+    return next;
+  }
+
+  /** 선택 개체의 충돌 정책 순환 — 정지 → 반사 → 우회 → 통과 (공간·구역 정책 관리) */
+  cycleSelectedCollisionPolicy() {
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    if (!entity) {
+      this._status("충돌 정책을 바꿀 개체를 먼저 탭해서 선택해 주세요.");
+      return null;
+    }
+    if (!this._ensureEntityEditable(entity)) return null;
+    const order = [null, MOTION_CONFIG.POLICIES.REFLECT, MOTION_CONFIG.POLICIES.DETOUR, MOTION_CONFIG.POLICIES.ALLOW];
+    const index = order.indexOf(entity.motionPolicy || null);
+    const next = order[(index + 1) % order.length];
+    this.entityManager.setMotionPolicy(entity.id, next);
+    this._recordHistory("충돌 정책 변경");
+    this._syncObjects();
+    this._touchScene();
+    this._emitState();
+    const policy = next || MOTION_CONFIG.conflictPolicy;
+    const label = MOTION_CONFIG.policyLabels[policy] || "정지";
+    this._status(
+      `충돌 정책 — ${label}. 다른 구역·개체와 부딪힐 때 ${
+        label === "정지" ? "그 프레임을 멈춥니다" : label === "반사" ? "반사해서 튕겨 나옵니다" : label === "우회" ? "막힌 축을 빼고 미끄러집니다" : "그대로 통과합니다"
+      }.`
+    );
+    return policy;
   }
 
   /** HUD 구역 상태 — 선택한 구역의 이름·회전·잠금·색 */
@@ -692,6 +968,10 @@ export class XRSessionController {
         motion: entity.motion ? describeMotion(entity.motion) : "이동 없음",
         trigger: entity.trigger ? TRIGGER_CONFIG.kindLabels[entity.trigger.kind] || "반응" : "반응 없음",
         hidden: Boolean(entity.hidden),
+        category: normalizeCategory(entity.category, entity.kind),
+        categoryLabel: categoryLabel(normalizeCategory(entity.category, entity.kind)),
+        collisionPolicy: entity.motionPolicy || MOTION_CONFIG.conflictPolicy,
+        collisionPolicyLabel: MOTION_CONFIG.policyLabels[entity.motionPolicy || MOTION_CONFIG.conflictPolicy] || "정지",
         modelName: model ? model.name : null,
         editable: true,
         zoneLocked: false,
@@ -765,11 +1045,12 @@ export class XRSessionController {
     return true;
   }
 
-  /** 기즈모 표시 갱신 — 선택 개체가 있고 실행 중일 때만 */
+  /** 기즈모 표시 갱신 — 선택 개체가 있고 실행 중이며 관리자 모드일 때만 */
   _syncGizmo() {
     if (!this.sceneManager || !this.sceneManager.setGizmo) return;
     const entity = this.entityManager.get(this.entityManager.selectedId);
-    if (entity && this.isRunning && !entity.hidden) {
+    const viewer = this.platformMode === PLATFORM_MODES.VIEWER;
+    if (entity && this.isRunning && !entity.hidden && !viewer) {
       this.sceneManager.setGizmo({
         visible: true,
         center: [entity.center[0], entity.center[1], entity.center[2]],
@@ -781,7 +1062,7 @@ export class XRSessionController {
     } else {
       this.sceneManager.setGizmo({ visible: false });
     }
-    if (this._strokeSelection) {
+    if (this._strokeSelection && !viewer) {
       this.sceneManager.setPickHighlight({ center: this._strokeSelection.center, size: this._strokeSelection.size });
     } else {
       this.sceneManager.setPickHighlight(null);
@@ -1278,6 +1559,10 @@ export class XRSessionController {
 
   /** 호버 링을 현재 위치·필압·기울기로 갱신한다 */
   _syncPenHoverRing() {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this.sceneManager.setPenHover({ visible: false });
+      return false;
+    }
     const now = Date.now();
     this.penTracker.pruneHover(now);
     if (!this.isRunning || !this.penTracker.isHoverActive(now) || !this._penHover) {
@@ -1308,6 +1593,7 @@ export class XRSessionController {
    */
   _handlePenBarrel(pointer) {
     if (!pointer) return false;
+    if (this.platformMode === PLATFORM_MODES.VIEWER) return false;
     this.penTracker.barrelHeld = true;
     this.penTracker.lastPenAt = Date.now();
     const action = this.penTracker.sideButtonAction;
@@ -1977,6 +2263,10 @@ export class XRSessionController {
 
   /** 데스크톱 보조 — 화면 가운데를 꾹 누른 것으로 처리한다(L 키) */
   longPressAtCenter() {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this._status("일반 사용자 뷰에서는 꾹 누르기 편집을 쓰지 않습니다 — 개체를 탭하면 반응합니다.");
+      return null;
+    }
     if (!this.isRunning) {
       this._status("미리보기나 AR을 시작한 뒤 화면 가운데 대상을 인식할 수 있습니다.");
       return null;
@@ -2016,6 +2306,11 @@ export class XRSessionController {
 
   /** 꾹 누른 지점의 대상을 인식해 즉시 편집으로 들어간다 */
   _fireLongPress() {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this._longPressActive = false;
+      this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+      return null;
+    }
     const ndc = this.longPress.origin || this._pointerNdc;
     this._longPressActive = false;
     this.onLongPress({ visible: false, progress: 0, x: 0, y: 0, recognized: true });
@@ -2103,6 +2398,10 @@ export class XRSessionController {
   }
 
   _getModePrefix() {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      const visible = this._viewerInfo().counts;
+      return `일반 사용자 뷰 ${visible.visible}/${visible.total}`;
+    }
     if (this.editMode === EDIT_MODES.ZONE) {
       return `구역 ${this.zoneManager.count()}`;
     }
@@ -2149,6 +2448,7 @@ export class XRSessionController {
   _syncBrushTipIndicatorVisibility() {
     const showTip =
       this.isRunning &&
+      this.platformMode !== PLATFORM_MODES.VIEWER &&
       this.editMode === EDIT_MODES.PAINT &&
       (this.drawMode === DRAW_MODES.PHONE_BRUSH || this.drawMode === DRAW_MODES.PILOT);
     this.sceneManager.setBrushTipVisible(showTip);
@@ -2858,7 +3158,10 @@ export class XRSessionController {
       this._emitState();
       const restoredHint = this._restoredScene && this._hasSceneContent();
       this.onStatusChange({
-        message: restoredHint
+        message:
+          this.platformMode === PLATFORM_MODES.VIEWER
+            ? "AR 시작됨 — 공간에 배치된 광고·안내·위젯·아트를 보고, 탭·시선·근접 반응을 느껴 보세요."
+            : restoredHint
           ? "AR 시작됨 — 저장해 둔 장면이 있습니다. [장면] 탭 → [기준점 놓기]를 누르고 바닥을 탭하면 그 자리에 장면이 놓입니다."
           : this.editMode === EDIT_MODES.ZONE
             ? "AR 시작됨 — 바닥을 비춘 뒤 [구역 추가]를 누르면 눈앞에 구역이 생깁니다."
@@ -2914,7 +3217,11 @@ export class XRSessionController {
     this._syncBrushTipIndicatorVisibility();
     this._syncObjects();
 
-    if (this.editMode === EDIT_MODES.PAINT && this.drawMode === DRAW_MODES.PHONE_BRUSH) {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      // 뷰어는 붓끝·레티클 없이 장면만 보여 준다
+      this.sceneManager.setBrushTipVisible(false);
+      this.sceneManager.hideReticle();
+    } else if (this.editMode === EDIT_MODES.PAINT && this.drawMode === DRAW_MODES.PHONE_BRUSH) {
       const tip = this.getBrushTipWorldPoint();
       if (tip) {
         this.sceneManager.setBrushTipPosition(tip);
@@ -2938,15 +3245,17 @@ export class XRSessionController {
     this._emitState();
     this.onStatusChange({
       message:
-        this.editMode === EDIT_MODES.ZONE
-          ? "미리보기 구역 탭 — [구역 추가]로 구역을 만들고, 탭해서 선택한 뒤 [넓게]/[높게]로 크기를 조절하세요."
-          : this.editMode === EDIT_MODES.ENTITY
-            ? "미리보기 개체 탭 — 개체를 놓고 탭해서 선택하면 [왕복]/[벽면]/[기둥] 이동을 지정할 수 있습니다."
-            : this.drawMode === DRAW_MODES.PHONE_BRUSH
-              ? "미리보기 폰 붓(0.45m) — 누른 채 드래그하면 시점이 회전하며 붓끝 궤적이 그려집니다."
-              : this.drawMode === DRAW_MODES.AIR
-                ? `미리보기 공중 모드(${this.airDistanceMeters.toFixed(1)}m) — 드래그해 그려 보세요.`
-                : "미리보기 표면 모드 — 드래그하면 가상 바닥 평면에 잠긴 채 그려집니다.",
+        this.platformMode === PLATFORM_MODES.VIEWER
+          ? "일반 사용자 뷰 미리보기 — 광고·안내·위젯·아트가 공간에 떠 있습니다. 아래 [카테고리]·[레이어]로 켜고 끄고, 개체를 탭해 반응을 느껴 보세요."
+          : this.editMode === EDIT_MODES.ZONE
+            ? "미리보기 구역 탭 — [구역 추가]로 구역을 만들고, 탭해서 선택한 뒤 [넓게]/[높게]로 크기를 조절하세요."
+            : this.editMode === EDIT_MODES.ENTITY
+              ? "미리보기 개체 탭 — 개체를 놓고 탭해서 선택하면 [왕복]/[벽면]/[기둥] 이동을 지정할 수 있습니다."
+              : this.drawMode === DRAW_MODES.PHONE_BRUSH
+                ? "미리보기 폰 붓(0.45m) — 누른 채 드래그하면 시점이 회전하며 붓끝 궤적이 그려집니다."
+                : this.drawMode === DRAW_MODES.AIR
+                  ? `미리보기 공중 모드(${this.airDistanceMeters.toFixed(1)}m) — 드래그해 그려 보세요.`
+                  : "미리보기 표면 모드 — 드래그하면 가상 바닥 평면에 잠긴 채 그려집니다.",
       mode: this._getHudModeLabel(),
     });
 
@@ -2969,6 +3278,10 @@ export class XRSessionController {
 
   /** 선택한 개체의 이동 경로와 경유지 후보를 점선으로 보여 준다 */
   _syncGhosts() {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this.sceneManager.syncPathGhosts([]);
+      return;
+    }
     const ghosts = [];
     const selected = this.entityManager.get(this.entityManager.selectedId);
     if (selected && selected.motion && selected.motion.path) {
@@ -3118,15 +3431,18 @@ export class XRSessionController {
     camera.updateMatrixWorld();
     const position = [camera.position.x, camera.position.y, camera.position.z];
     const nowMs = Date.now();
+    // 0.29.0 — 뷰어에서는 지금 보이는 개체(숨김·필터 통과)에만 반응한다
+    const entities = this.platformMode === PLATFORM_MODES.VIEWER
+      ? this.entityManager.list().filter((entity) => this._isEntityVisibleInViewer(entity))
+      : this.entityManager.list();
     const events = this.interactionManager.evaluateProximity({
-      entities: this.entityManager.list(),
+      entities,
       position,
       nowMs,
     });
     for (const event of events) this._applyTriggerEvent(event);
 
     // 연쇄 규칙(0.15.0) — 구역 입장/퇴장, 개체 근접을 이벤트로 바꿔 규칙을 판정한다
-    const entities = this.entityManager.list();
     const chainEvents = [
       ...this.chainEngine.evaluateZonePresence(this.zoneManager.list(), position, nowMs),
       ...this.chainEngine.evaluateEntityPresence(entities, position, nowMs),
@@ -4299,6 +4615,10 @@ export class XRSessionController {
   // ===================== 편집 탭 / 구역 / 개체 =====================
 
   setEditMode(nextMode) {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this._status("일반 사용자 모드에서는 편집 도구를 쓸 수 없습니다 — [모드 전환]으로 관리자·설계자·기술자 모드를 고르세요.");
+      return;
+    }
     const valid = [EDIT_MODES.PAINT, EDIT_MODES.ZONE, EDIT_MODES.ENTITY, EDIT_MODES.ANCHOR, EDIT_MODES.SCENE];
     if (!valid.includes(nextMode) || this.editMode === nextMode) return;
 
@@ -4355,19 +4675,28 @@ export class XRSessionController {
   }
 
   _syncObjects() {
+    const viewer = this.platformMode === PLATFORM_MODES.VIEWER;
     this.sceneManager.syncZones(this.zoneManager.list(), {
       selectedId: this.zoneManager.selectedId,
       warningIds: this._warningZoneIds,
     });
+    // 0.29.0 — 구역 상자는 관리자의 작업 보조물이다: 뷰어에서는 감춘다
+    if (this.sceneManager.zoneGroup) this.sceneManager.zoneGroup.visible = !viewer;
     const entities = this.entityManager.list();
+    const hiddenIds = viewer ? this._viewerHiddenEntityIds(entities) : [];
     this.sceneManager.syncEntities(entities, {
       selectedId: this.entityManager.selectedId,
       warningIds: this._warningEntityIds,
       activeIds: [...this._collectActiveIds()],
       assets: this.assets,
       models: this.models,
+      hiddenIds,
     });
     this.sceneManager.syncTriggerRings(entities, [...this._collectActiveIds()]);
+    if (viewer && this.sceneManager.triggerRingGroup) this.sceneManager.triggerRingGroup.visible = false;
+    if (this.sceneManager.strokeGroup) {
+      this.sceneManager.strokeGroup.visible = viewer ? Boolean(this.viewerLayers.strokes) : true;
+    }
     this._syncGizmo();
     if (this._gazeProgress) this._syncGazeRing();
     this._syncGhosts();
@@ -5094,6 +5423,7 @@ export class XRSessionController {
         text: entity.text ? { ...entity.text } : null,
         rotationY: entity.pose ? entity.pose.rotationY : 0,
         imageId: entity.imageId || null,
+        category: entity.category || null,
       });
       if (!result.ok) continue;
       const copy = result.entity;
@@ -5636,7 +5966,7 @@ export class XRSessionController {
     const result = manager.reconcile({ arPosition: this._cameraWorldPosition() });
     this._applyGeoOffset();
     this.sceneManager.setGeoAnchor({
-      visible: true,
+      visible: this.platformMode !== PLATFORM_MODES.VIEWER,
       position: reference.marker || reference.arOrigin,
       errorRadius: snapshot.errorRadiusM || GEO_CONFIG.errorRingMinRadiusM,
       corrected: result.applied,
@@ -5683,7 +6013,9 @@ export class XRSessionController {
   }
 
   _updateObjectFrame(dt) {
-    this.advanceMotions(dt);
+    // 뷰어의 '움직임' 레이어를 끄면 모션을 멈춰 둔다(학생·전광판 없이 정지 화면)
+    const viewer = this.platformMode === PLATFORM_MODES.VIEWER;
+    if (!(viewer && !this.viewerLayers.motion)) this.advanceMotions(dt);
     this._updateGeoFrame(dt);
     this._updateInteractionFrame(dt);
     this._clearExpiredWarnings();
@@ -5986,6 +6318,9 @@ export class XRSessionController {
     // 장면 놓기 대기 중에는 그리기·선택을 시작하지 않고, 손을 뗐을 때 탭이면 그 자리에 놓는다
     if (this._placingScene) return;
 
+    // 0.29.0 — 일반 사용자 뷰: 그리기·기즈모·꾹 누르기 없이 탭(반응)과 미리보기 시점 회전만 한다
+    if (this.platformMode === PLATFORM_MODES.VIEWER) return;
+
     // 기즈모 핸들을 잡았으면 그 드래그만 처리한다 (0.23.0)
     // 경로·벽면 점 찍기(pendingPick) 중에는 탭이 핸들에 먹히지 않게 건너뛴다
     if (!this._pendingPick && this._beginGizmoDrag(pointer)) return;
@@ -6110,6 +6445,19 @@ export class XRSessionController {
     // 기즈모 드래그 중에는 축 이동/회전/크기만 갱신한다 (0.23.0)
     if (this._gizmoDrag) {
       this._updateGizmoDrag(pointer);
+      return;
+    }
+
+    // 0.29.0 — 일반 사용자 뷰: 미리보기에서 끌면 시점만 회전한다
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      if (this.mode === "preview") {
+        this._previewYaw -= pointer.deltaX * DRAW_CONFIG.previewYawSpeed;
+        this._previewPitch = Math.max(
+          -DRAW_CONFIG.previewMaxPitch,
+          Math.min(DRAW_CONFIG.previewMaxPitch, this._previewPitch + pointer.deltaY * DRAW_CONFIG.previewPitchSpeed)
+        );
+        this._applyPreviewCameraOrbit();
+      }
       return;
     }
 
@@ -6251,6 +6599,18 @@ export class XRSessionController {
       return;
     }
 
+    // 0.29.0 — 일반 사용자 뷰: 탭하면 선택이 아니라 반응(트리거·연쇄)과 읽기 전용 카드만 뜬다
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this._pointerStartNdc = null;
+      this._draggingEntityId = null;
+      if (wasTap && this.isRunning) {
+        this._handleViewerTap();
+      } else {
+        this._emitState();
+      }
+      return;
+    }
+
     if (wasEditMode) {
       const wasDragging = Boolean(this._draggingEntityId);
       this._draggingEntityId = null;
@@ -6376,6 +6736,14 @@ export class XRSessionController {
     this._updateObjectFrame(dt);
     this._updateLongPressFrame(Date.now());
     this._syncPenHoverRing();
+
+    // 0.29.0 — 일반 사용자 뷰: 그리기·기즈모·평면 안내 없이 장면과 반응만 보여 준다
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this.sceneManager.setBrushTipVisible(false);
+      this.sceneManager.hideReticle();
+      this.sceneManager.render();
+      return;
+    }
 
     if (this.editMode === EDIT_MODES.PAINT && this.drawMode === DRAW_MODES.PILOT) {
       this._updatePilotFrame(dt);
@@ -6517,6 +6885,15 @@ export class XRSessionController {
     }
     this._updateObjectFrame(dt);
 
+    // 0.29.0 — 일반 사용자 뷰: 편집 보조물(붓끝·레티클) 없이 장면과 반응만 보여 준다
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this.sceneManager.setBrushTipVisible(false);
+      this.sceneManager.hideReticle();
+      this.sceneManager.render();
+      this.previewRafId = requestAnimationFrame(this._onPreviewFrame);
+      return;
+    }
+
     if (this.editMode === EDIT_MODES.PAINT && this.drawMode === DRAW_MODES.PILOT) {
       this._updatePilotFrame(dt);
       this.sceneManager.render();
@@ -6598,6 +6975,7 @@ export class XRSessionController {
     this._lastARFrame = null;
     this.xrSession = null;
     this.refSpace = null;
+    this._viewerFocus = null;
     this.gazeTracker.reset();
     this._gazeProgress = null;
     this.sceneManager.setGazeRing(null);

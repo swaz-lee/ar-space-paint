@@ -24,6 +24,7 @@ import {
 import { solveMotionStep } from "./spatial-solver.js";
 import { normalizeTextSpec } from "./text-spec.js";
 import { normalizeModelStyle, normalizeModelParts, normalizeClip, normalizeModelEdit } from "./model-edit.js";
+import { normalizeCategory } from "./platform.js";
 
 const DEFAULT_POSE = { rotationX: 0, rotationY: 0, rotationZ: 0, scaleMul: 1, billboard: false };
 
@@ -86,6 +87,7 @@ export class EntityManager {
       billboard: Boolean(e.pose && e.pose.billboard),
       text: e.text ? { ...e.text } : null,
       hidden: Boolean(e.hidden),
+      category: normalizeCategory(e.category, e.kind),
       motionPolicy: e.motionPolicy || null,
       imageId: e.imageId || null,
       modelId: e.modelId || null,
@@ -142,6 +144,7 @@ export class EntityManager {
     rotationY = 0,
     imageId = null,
     modelId = null,
+    category = null,
   } = {}) {
     const baseSize = this.config.defaultSizes[kind] || this.config.defaultSizes.cube;
     const entitySize = size ? toVec3(size) : [...baseSize];
@@ -179,6 +182,7 @@ export class EntityManager {
       pose: { ...DEFAULT_POSE, rotationY: Number.isFinite(rotationY) ? rotationY : 0 },
       text: normalizeTextSpec(text, kind),
       hidden: false,
+      category: normalizeCategory(category, kind),
       motionPolicy: null,
       imageId: kind === this.config.KINDS.IMAGE && typeof imageId === "string" && imageId ? imageId : null,
       modelId: kind === this.config.KINDS.MODEL && typeof modelId === "string" && modelId ? modelId : null,
@@ -299,6 +303,14 @@ export class EntityManager {
     if (!entity) return null;
     entity.hidden = Boolean(hidden);
     return entity.hidden;
+  }
+
+  /** 카테고리(광고·안내·위젯·아트) — 일반 사용자 뷰의 카테고리 필터 축 (0.29.0) */
+  setCategory(id, category) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    entity.category = normalizeCategory(category, entity.kind);
+    return entity.category;
   }
 
   toggleHidden(id) {
@@ -436,6 +448,7 @@ export class EntityManager {
         },
         text: normalizeTextSpec(e.text, e.kind),
         hidden: Boolean(e.hidden),
+        category: normalizeCategory(e.category, e.kind),
         motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
         imageId: e.kind === this.config.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
         modelId: e.kind === this.config.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,

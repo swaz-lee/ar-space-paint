@@ -34,6 +34,7 @@ import { normalizeAssets } from "./assets.js";
 import { normalizeModels } from "./models.js";
 import { normalizeModelEdit } from "./model-edit.js";
 import { normalizeRoom } from "./room.js";
+import { normalizeCategory } from "./platform.js";
 
 const COORDINATE_SPACE = {
   basis: "local-anchor",
@@ -321,6 +322,7 @@ export function exportSceneData({
     },
     text: normalizeTextSpec(e.text, e.kind),
     hidden: Boolean(e.hidden),
+    category: normalizeCategory(e.category, e.kind),
     motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
     imageId: e.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
     modelId: e.kind === ENTITY_CONFIG.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
@@ -695,6 +697,32 @@ export function migrateToV7(scene) {
   };
 }
 
+/**
+ * v8(0.29.0) 승격 — 플랫폼 2축 구조: 개체마다 카테고리 레이어(광고·안내·위젯·아트)를 더한다.
+ * v1~v7 저장본에는 없으므로 개체 종류(배너→안내, 포스터→광고, 패널→위젯, 그 외→아트) 기본값을 채워 무손실로 연다.
+ */
+export function migrateToV8(scene) {
+  if (!scene || typeof scene !== "object") {
+    return { ok: false, error: "장면 데이터가 JSON 객체가 아닙니다." };
+  }
+  const entities = Array.isArray(scene.entities)
+    ? scene.entities.map((entity) =>
+        entity && typeof entity === "object"
+          ? { ...entity, category: normalizeCategory(entity.category, entity.kind) }
+          : entity
+      )
+    : scene.entities;
+  return {
+    ok: true,
+    migratedFrom: scene.schemaVersion,
+    scene: {
+      ...scene,
+      schemaVersion: SCENE_CONFIG.schemaVersion,
+      entities,
+    },
+  };
+}
+
 function sanitizeZones(rawZones, warnings) {
   const zones = [];
   const ids = new Set();
@@ -861,6 +889,7 @@ function sanitizeEntities(rawEntities, zoneIds, warnings, assetIds = null, model
       },
       text: isTextKind ? normalizeTextSpec(raw.text, raw.kind) : null,
       hidden: Boolean(raw.hidden),
+      category: normalizeCategory(raw.category, raw.kind),
       motionPolicy: motionPolicyRaw,
       imageId,
       modelId,
@@ -976,7 +1005,9 @@ export function importSceneData(raw) {
   if (!upgradedV6.ok) return { ok: false, error: upgradedV6.error, warnings: [] };
   const upgradedV7 = migrateToV7(upgradedV6.scene);
   if (!upgradedV7.ok) return { ok: false, error: upgradedV7.error, warnings: [] };
-  const candidate = upgradedV7.scene;
+  const upgradedV8 = migrateToV8(upgradedV7.scene);
+  if (!upgradedV8.ok) return { ok: false, error: upgradedV8.error, warnings: [] };
+  const candidate = upgradedV8.scene;
   const warnings = [];
 
   const assets = normalizeAssets(candidate.assets, warnings);
@@ -1056,6 +1087,7 @@ export function materializeScene(scene, origin = null, warnings = []) {
     pose: e.pose ? { rotationX: 0, rotationZ: 0, ...e.pose } : { rotationX: 0, rotationY: 0, rotationZ: 0, scaleMul: 1, billboard: false },
     text: e.text ? { ...e.text } : null,
     hidden: Boolean(e.hidden),
+    category: normalizeCategory(e.category, e.kind),
     motionPolicy: e.motionPolicy || null,
     imageId: e.kind === ENTITY_CONFIG.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
     modelId: e.kind === ENTITY_CONFIG.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
