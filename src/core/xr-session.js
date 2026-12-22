@@ -917,6 +917,40 @@ export class XRSessionController {
     return { ok: true, role: roleId, changed: result.changed };
   }
 
+  /**
+   * 0.42.0 — 기기에서 역할 칩으로 하는 전환(관리자만 쓰는 changeRole 과 구분).
+   *  - 현재 관리자면 changeRole 그대로(엄격한 RBAC).
+   *  - 관리자가 아닌 역할(편집자·기술자·일반 사용자)에서 다른 역할로 돌아갈 때:
+   *      · PIN 이 설정돼 있으면 PIN 확인이 있어야 한다(code "need_pin").
+   *      · PIN 이 없는 데모 모드에서는 누구나 관리자로 열 수 있는 상태와 같으므로 전환을 허용하고 감사에 남긴다.
+   *    이렇게 하지 않으면 편집자로 바꾼 뒤 되돌릴 방법이 없어 현장 기기가 잠기는 막다른 길이 생긴다.
+   */
+  selectRoleForDevice(roleId, { pin = null } = {}) {
+    if (!ROLE_IDS.includes(roleId)) return { ok: false, message: "알 수 없는 역할입니다." };
+    const current = this.security.getState().role;
+    if (roleId === current) return { ok: true, role: roleId, changed: false };
+    if (current === "admin") return this.changeRole(roleId);
+    const st = this.security.getState();
+    if (st.pinSet && !this.security.verifyPin(pin)) {
+      if (pin !== null && pin !== "") {
+        this._audit("role.change", { target: roleId, result: "denied", detail: "PIN 확인 실패" });
+        return { ok: false, code: "need_pin", message: "PIN 이 맞지 않습니다.", badPin: true };
+      }
+      this._audit("role.change", { target: roleId, result: "denied", detail: "PIN 확인 필요" });
+      return { ok: false, code: "need_pin", message: "역할을 바꾸려면 콘솔 PIN 을 입력해 주세요." };
+    }
+    this.security.setRole(roleId);
+    this._audit("role.change", { target: roleId, before: current, after: roleId, detail: st.pinSet ? "PIN 확인 후 전환" : "PIN 없는 데모 전환" });
+    if (roleId === "viewer") {
+      if (this.platformMode !== PLATFORM_MODES.VIEWER) this.setPlatformMode(PLATFORM_MODES.VIEWER);
+    } else if (this.platformMode === PLATFORM_MODES.VIEWER && !st.locked) {
+      this.setPlatformMode(PLATFORM_MODES.ADMIN);
+    }
+    this._status(`역할을 “${roleMeta(roleId).label}”(으)로 바꿨습니다 — ${roleMeta(roleId).desc}`);
+    this._emitState();
+    return { ok: true, role: roleId, changed: true };
+  }
+
   /** 콘솔 PIN 설정(관리자 전용). 이미 PIN 이 있으면 currentPin 확인이 필요하다 */
   setConsolePin(pin, currentPin = null) {
     if (!this._guard("security", "security.pin.set")) return { ok: false, code: "forbidden" };

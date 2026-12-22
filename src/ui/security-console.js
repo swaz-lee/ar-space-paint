@@ -74,6 +74,7 @@ export class SecurityConsoleUI {
     this.btnLockCancel = document.getElementById("btn-lock-cancel");
 
     this._state = null;
+    this._pendingRole = null;
     this._lastAuditKey = "";
     this._clearArmedUntil = 0;
     this._lastAuditResult = null;
@@ -113,7 +114,11 @@ export class SecurityConsoleUI {
         const target = event && event.target && event.target.closest ? event.target.closest("[data-role]") : null;
         if (!target || !this.controller) return;
         const role = target.dataset.role;
-        this.controller.changeRole(role);
+        const res = this.controller.selectRoleForDevice(role);
+        if (res && res.code === "need_pin") {
+          this._pendingRole = role;
+          this.openLockModal("역할을 바꾸려면 콘솔 PIN 을 입력해 주세요.");
+        }
         this.syncState(this.controller.getStateSnapshot());
       });
     }
@@ -165,9 +170,22 @@ export class SecurityConsoleUI {
     });
     // 일반 사용자 뷰 상단 [🔒 콘솔 잠금 해제] → PIN 모달
     on(this.viewerUnlockChip, "click", () => this.openLockModal());
-    // 잠긴 상태에서 시작 허브로 관리자 모드를 고르려 하면 PIN 모달을 띄워 막다른 길을 없앤다
+    // 잠긴 상태이거나 일반 사용자 역할에서 시작 허브로 관리자 모드를 고르려 하면 PIN/역할 전환으로 막다른 길을 없앤다
     on(document.getElementById("btn-hub-mode-admin"), "click", () => {
-      if (this.controller && this.controller.getStateSnapshot().security && this.controller.getStateSnapshot().security.locked) this.openLockModal();
+      if (!this.controller) return;
+      const snap = this.controller.getStateSnapshot();
+      if (snap.security && snap.security.locked) {
+        this.openLockModal();
+        return;
+      }
+      if (snap.security && snap.security.role === "viewer") {
+        const res = this.controller.selectRoleForDevice("admin");
+        if (res && res.code === "need_pin") {
+          this._pendingRole = "admin";
+          this.openLockModal("관리자 역할로 돌아가려면 콘솔 PIN 을 입력해 주세요.");
+        }
+        this.syncState(this.controller.getStateSnapshot());
+      }
     });
     on(document.getElementById("btn-hub-preview"), "click", () => {
       const snap = this.controller ? this.controller.getStateSnapshot() : null;
@@ -200,9 +218,9 @@ export class SecurityConsoleUI {
     }
   }
 
-  openLockModal() {
+  openLockModal(message = null) {
     if (this.lockModal) this.lockModal.hidden = false;
-    if (this.lockMessage) this.lockMessage.textContent = "관리 콘솔이 잠겨 있습니다 — PIN 을 입력해 잠금을 풀어 주세요.";
+    if (this.lockMessage) this.lockMessage.textContent = message || "관리 콘솔이 잠겨 있습니다 — PIN 을 입력해 잠금을 풀어 주세요.";
     if (this.lockPinInput) {
       this.lockPinInput.value = "";
       if (typeof this.lockPinInput.focus === "function") this.lockPinInput.focus();
@@ -211,11 +229,27 @@ export class SecurityConsoleUI {
 
   closeLockModal() {
     if (this.lockModal) this.lockModal.hidden = true;
+    this._pendingRole = null;
   }
 
   _tryUnlock() {
     if (!this.controller) return;
     const pin = this.lockPinInput ? this.lockPinInput.value : "";
+    if (this._pendingRole) {
+      // 역할 전환용 PIN 확인 — 맞으면 역할을 바꾸고(잠겨 있었으면 함께 해제) 요청한 모드로 들어간다
+      const target = this._pendingRole;
+      const res = this.controller.selectRoleForDevice(target, { pin });
+      if (res && res.ok) {
+        if (this.controller.getStateSnapshot().security.locked) this.controller.unlockConsole(pin);
+        this._pendingRole = null;
+        this.closeLockModal();
+        this.controller.setPlatformMode(target === "viewer" ? "viewer" : "admin");
+      } else if (this.lockMessage) {
+        this.lockMessage.textContent = (res && res.message) || "PIN 이 맞지 않습니다.";
+      }
+      this.syncState(this.controller.getStateSnapshot());
+      return;
+    }
     const res = this.controller.unlockConsole(pin);
     if (res && res.ok) {
       this.closeLockModal();
