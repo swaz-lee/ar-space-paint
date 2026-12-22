@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장, AI 명령 인터페이스 상수 정의
 
-export const APP_VERSION = "0.39.0";
+export const APP_VERSION = "0.40.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
@@ -1085,5 +1085,54 @@ export const GOVERNANCE_CONFIG = {
     "perf.action": "성능 정리·세이프 모드",
     "audit.export": "감사 로그 내보내기",
     "audit.clear": "감사 로그 비우기",
+  },
+};
+
+/**
+ * 현장 안정성 (0.40.0) — 실공간 앵커 신뢰도·드리프트 경고, 개체/모델/획 성능 예산 가드, 세이프 모드.
+ *  - 웹 기반 MVP 의 정직한 범위: GPS 정확도·최근 fix 흔들림·보정량·갱신 경과로 '신뢰도 점수'를 추정한다.
+ *    실제 SLAM/ARCore 앵커 신뢰도(클라우드 앵커·VPS)는 WebXR 기기 계층 과제다.
+ */
+export const FIELD_CONFIG = {
+  anchor: {
+    sampleWindow: 8, // 최근 fix 표본 수(드리프트 추정)
+    accuracyGoodM: 4,
+    accuracyFairM: 10,
+    accuracyPoorM: 25,
+    correctionPenaltyM: [1, 3, 6], // 보정량 구간(m) — 0 / -10 / -20 / -30
+    driftGoodM: 0.5,
+    driftFairM: 1.2,
+    driftPoorM: 2.5,
+    fixStaleMs: 5000,
+    fixLostMs: 15000,
+    goodScore: 75,
+    fairScore: 45,
+    advice: {
+      inaccurate: "정확도가 낮습니다(±{acc}m) — 개방된 곳에서 [재보정]하거나 수동 미세 보정으로 맞추세요.",
+      drift: "GPS 위치가 {drift}m 흔들립니다 — [기준점 잠금] 뒤 수동 보정으로 고정하는 것이 안전합니다.",
+      stale: "위치 갱신이 {age}초째 없습니다 — GPS 신호·권한을 확인하세요.",
+      correctionHigh: "자동 보정량이 {corr}m 로 큽니다 — 기준점을 다시 잡는 것을 권장합니다.",
+      simulated: "시뮬레이션 위치입니다 — 실기기에서는 실제 GPS 로 확인하세요.",
+    },
+  },
+  perf: {
+    entitiesWarn: 120,
+    entitiesMax: 200,
+    zonesWarn: 40,
+    zonesMax: 80,
+    strokesWarn: 500,
+    strokesMax: 900,
+    strokePointsWarn: 80000,
+    strokePointsMax: 150000,
+    modelsWarn: 4,
+    modelsMax: 8,
+    assetsWarn: 12,
+    assetsMax: 24,
+    estMemoryWarnMB: 24,
+    estMemoryMaxMB: 48,
+    fpsWarn: 24,
+    fpsCritical: 18,
+    trimKeepRatio: 0.75,
+    trimMinStrokes: 20,
   },
 };

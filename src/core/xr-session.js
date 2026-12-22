@@ -43,6 +43,8 @@ import {
   MODEL_OPTIMIZE_CONFIG,
   ROOM_CONFIG,
   AI_COMMAND_CONFIG,
+  GOVERNANCE_CONFIG,
+  FIELD_CONFIG,
   APP_VERSION,
   SCHEMA_VERSION,
 } from "../config.js";
@@ -231,6 +233,7 @@ import {
 } from "./governance.js";
 import { checkEntityRotationFit as checkEntityRotationFitRule, entityFootprint, footprintsOverlap } from "./entity-obb.js";
 import { normalizeChainRule } from "./chain.js";
+import { evaluateAnchorConfidence, evaluatePerfBudget } from "./field-health.js";
 import {
   LocalSceneAdapter,
   RemoteSceneAdapter,
@@ -271,7 +274,13 @@ export class XRSessionController {
     this.geoManager.onFix(() => {
       // fix 가 들어오면 다음 프레임에서 보정·HUD 를 갱신한다
       this._geoDirty = true;
+      // 0.40.0 — 앵커 신뢰도·드리프트 진단용 최근 fix 표본
+      this._recordAnchorSample();
     });
+    this._anchorSamples = [];
+    this._anchorLastFixAt = 0;
+    this.safeMode = false;
+    this._lowFpsNotified = false;
     // 공간 가상 스케치판(0.8.0) — 판 계산·상태는 slate.js 가 맡고 컨트롤러는 호출만 한다
     this.slateManager = new SlateManager(SLATE_CONFIG);
     this._slateMissed = false;
@@ -712,7 +721,128 @@ export class XRSessionController {
       security: this._securityInfo(),
       audit: this._auditInfo(),
       sync: this._syncInfo(),
+      field: this._fieldInfo(),
     };
+  }
+
+  // ===================== 현장 안정성 (0.40.0) — 앵커 신뢰도·성능 예산·세이프 모드 =====================
+
+  /** 최근 GPS fix 표본을 링 버퍼에 남긴다(드리프트 추정용) */
+  _recordAnchorSample(now = Date.now()) {
+    if (!this.geoManager) return;
+    const snap = this.geoManager.snapshot();
+    if (!snap || !Number.isFinite(snap.latitude) || !Number.isFinite(snap.longitude) || snap.status === "off") return;
+    if (!Array.isArray(this._anchorSamples)) this._anchorSamples = [];
+    this._anchorLastFixAt = now;
+    const prev = this._anchorSamples[this._anchorSamples.length - 1];
+    if (prev && prev.lat === snap.latitude && prev.lon === snap.longitude) {
+      prev.at = now;
+      prev.accuracyM = snap.accuracyM;
+      return;
+    }
+    this._anchorSamples.push({ lat: snap.latitude, lon: snap.longitude, accuracyM: snap.accuracyM, at: now });
+    while (this._anchorSamples.length > FIELD_CONFIG.anchor.sampleWindow) this._anchorSamples.shift();
+  }
+
+  /** 앵커 신뢰도 점수·드리프트·안내 — 기술자 상세 진단과 뷰어 배지가 함께 쓴다 */
+  getAnchorConfidence(now = Date.now()) {
+    return evaluateAnchorConfidence({
+      snapshot: this.geoManager.snapshot(),
+      samples: this._anchorSamples || [],
+      lastFixAt: this._anchorLastFixAt || null,
+      nowMs: now,
+    });
+  }
+
+  _strokePointCount() {
+    const strokes = (this.strokeManager && this.strokeManager.strokes) || [];
+    let total = 0;
+    for (const stroke of strokes) {
+      const pts = stroke && (stroke.localPoints || stroke.points);
+      if (Array.isArray(pts)) total += pts.length;
+    }
+    return total;
+  }
+
+  /** 성능 예산 — 개체·구역·획·점·모델·자산의 추정 메모리와 경고·제안 */
+  getPerfBudget() {
+    const budget = evaluatePerfBudget({
+      zones: this.zoneManager.count(),
+      entities: this.entityManager.count(),
+      strokes: this.strokeManager.getStrokeCount(),
+      strokePoints: this._strokePointCount(),
+      models: this.models || [],
+      assets: this.assets || [],
+      fps: this._fps ? this._fps.value : 0,
+      safeMode: Boolean(this.safeMode),
+    });
+    return { ...budget, safeMode: Boolean(this.safeMode) };
+  }
+
+  _fieldInfo() {
+    const anchor = this.getAnchorConfidence();
+    const perf = this.getPerfBudget();
+    return {
+      anchor,
+      // 일반 사용자 뷰에 띄우는 최소 배지 — 위치 보정이 켜져 있을 때만 글자가 있다
+      viewerAnchorBrief: anchor.viewerBrief,
+      viewerAnchorLevel: anchor.level,
+      perf,
+      safeMode: Boolean(this.safeMode),
+      safeModeAvailable: Boolean(this.security && this.security.can("perf").allowed),
+    };
+  }
+
+  /** 세이프 모드 — 그림·3D 모델·포스터를 가려 프레임을 확보한다(데이터는 그대로, 언제든 해제) */
+  toggleSafeMode(on = null) {
+    if (!this._guard("perf", "perf.action", { target: "safeMode" })) return null;
+    const next = on === null ? !this.safeMode : Boolean(on);
+    if (next === this.safeMode) return this.safeMode;
+    const before = this.safeMode ? "켜짐" : "꺼짐";
+    this.safeMode = next;
+    this._audit("perf.action", { target: "safeMode", before, after: next ? "켜짐" : "꺼짐" });
+    this._syncObjects();
+    this._emitState();
+    this._status(
+      next
+        ? "세이프 모드 켜짐 — 그림·3D 모델·포스터를 잠시 가려 화면을 가볍게 했습니다(콘텐츠는 그대로)."
+        : "세이프 모드 꺼짐 — 그림·3D 모델·포스터를 다시 표시합니다."
+    );
+    return next;
+  }
+
+  /** 오래된 획부터 덜어내 메모리·프레임을 확보한다(최신 획은 유지, 되돌리기 1단계) */
+  trimOldestStrokes({ keepRatio = FIELD_CONFIG.perf.trimKeepRatio, maxStrokes = null } = {}) {
+    if (!this._guard("perf", "perf.action", { target: "trimStrokes" })) return { ok: false, code: "forbidden" };
+    const strokes = this.strokeManager.strokes || [];
+    const total = strokes.length;
+    if (total === 0) {
+      this._status("덜어낼 획이 없습니다.");
+      return { ok: false, reason: "empty" };
+    }
+    const ratio = Math.min(1, Math.max(0.05, Number(keepRatio) || FIELD_CONFIG.perf.trimKeepRatio));
+    const explicit = Number.isFinite(maxStrokes) && maxStrokes >= 0 ? Math.floor(maxStrokes) : null;
+    const keep = explicit !== null ? Math.min(total, explicit) : Math.max(1, Math.floor(total * ratio));
+    const removeCount = total - keep;
+    if (removeCount <= 0) {
+      this._status(`획 ${total}개 — 기준(${explicit !== null ? explicit : Math.floor(ratio * 100) + "%"}) 안이라 덜어낼 것이 없습니다.`);
+      return { ok: false, reason: "nothing", total };
+    }
+    const beforePoints = this._strokePointCount();
+    const removedIds = strokes.slice(0, removeCount).map((stroke) => stroke.id);
+    for (const id of removedIds) this.strokeManager.removeById(id);
+    const afterPoints = this._strokePointCount();
+    this._recordHistory("오래된 획 정리", {
+      action: "perf.action",
+      target: `획 ${removeCount}개`,
+      before: `획 ${total}(${beforePoints.toLocaleString("ko-KR")}점)`,
+      after: `획 ${keep}(${afterPoints.toLocaleString("ko-KR")}점)`,
+    });
+    this._syncObjects();
+    this._touchScene();
+    this._status(`오래된 획 ${removeCount}개를 덜어냈습니다 — 획 ${keep}개 · 점 ${afterPoints.toLocaleString("ko-KR")}개 (되돌리기로 복구 가능).`);
+    this._emitState();
+    return { ok: true, removed: removeCount, remaining: keep, beforePoints, afterPoints, removedIds };
   }
 
   // ===================== 거버넌스 (0.37.0) — RBAC·콘솔 잠금·감사 로그 =====================
@@ -1533,6 +1663,11 @@ export class XRSessionController {
       xrSupported: this._xrSupported,
       saveState: sceneInfo.saveState,
       revision: sceneInfo.revision,
+      anchorScore: this.getAnchorConfidence().available ? this.getAnchorConfidence().score : null,
+      anchorDriftM: this.getAnchorConfidence().driftM,
+      perfLevel: this.getPerfBudget().level,
+      perfEstMB: this.getPerfBudget().estMemoryMB,
+      safeMode: Boolean(this.safeMode),
     });
   }
 
@@ -5755,7 +5890,12 @@ export class XRSessionController {
     // 0.29.0 — 구역 상자는 관리자의 작업 보조물이다: 뷰어에서는 감춘다
     if (this.sceneManager.zoneGroup) this.sceneManager.zoneGroup.visible = !viewer;
     const entities = this.entityManager.list();
-    const hiddenIds = viewer ? this._viewerHiddenEntityIds(entities) : [];
+    const viewerHidden = viewer ? this._viewerHiddenEntityIds(entities) : [];
+    // 0.40.0 세이프 모드 — 그림·3D 모델·포스터를 가려 프레임을 확보한다(데이터는 그대로)
+    const safeHidden = this.safeMode
+      ? entities.filter((entity) => entity.kind === "model" || entity.kind === "image").map((entity) => entity.id)
+      : [];
+    const hiddenIds = safeHidden.length > 0 ? [...new Set([...viewerHidden, ...safeHidden])] : viewerHidden;
     this.sceneManager.syncEntities(entities, {
       selectedId: this.entityManager.selectedId,
       warningIds: this._warningEntityIds,
@@ -5767,7 +5907,7 @@ export class XRSessionController {
     this.sceneManager.syncTriggerRings(entities, [...this._collectActiveIds()]);
     if (viewer && this.sceneManager.triggerRingGroup) this.sceneManager.triggerRingGroup.visible = false;
     if (this.sceneManager.strokeGroup) {
-      this.sceneManager.strokeGroup.visible = viewer ? Boolean(this.viewerLayers.strokes) : true;
+      this.sceneManager.strokeGroup.visible = this.safeMode ? false : viewer ? Boolean(this.viewerLayers.strokes) : true;
     }
     this._syncGizmo();
     if (this._gazeProgress) this._syncGazeRing();
@@ -7148,6 +7288,20 @@ export class XRSessionController {
       this._fps.value = this._fps.frames / this._fps.acc;
       this._fps.acc = 0;
       this._fps.frames = 0;
+      // 0.40.0 — 세션 자동 잠금 확인(2초마다, PIN 이 걸려 있을 때만) + 저프레임 세이프 모드 안내(1회)
+      if (this.security && this.security.getState().pinSet && this.security.getState().locked === false) {
+        const nowMs = Date.now();
+        if (!this._lastAutoLockCheck || nowMs - this._lastAutoLockCheck > 2000) {
+          this._lastAutoLockCheck = nowMs;
+          this.checkConsoleSession(nowMs);
+        }
+      }
+      if (!this._lowFpsNotified && this._fps.value > 0 && this._fps.value < FIELD_CONFIG.perf.fpsCritical) {
+        this._lowFpsNotified = true;
+        if (this.platformMode === PLATFORM_MODES.ADMIN && this.security && this.security.can("perf").allowed) {
+          this._status(`프레임이 낮습니다(약 ${Math.round(this._fps.value)}fps) — [좌표 보정] 탭의 [세이프 모드]로 그림·모델을 잠시 가리면 부드러워집니다.`);
+        }
+      }
       if (!this._fps.adjusted && this._fps.value < 45 && this._fps.value > 0) {
         this._fps.adjusted = true;
         this.sceneManager.setPixelRatioScale(0.75);

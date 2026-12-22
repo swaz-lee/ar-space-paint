@@ -143,6 +143,8 @@ export class HudController {
     onViewerSelect,
     onToggleGizmoFineSnap,
     onToggleGeoFineStep,
+    onToggleSafeMode,
+    onTrimStrokes,
   } = {}) {
     this._onSelectPlatformMode = onSelectPlatformMode || null;
     this._onViewerSelect = onViewerSelect || null;
@@ -275,6 +277,12 @@ export class HudController {
     this.btnEntityPolicy = document.getElementById("btn-entity-policy");
     this.inventoryOutlinerEl = document.getElementById("inventory-outliner");
     this.btnGeoFine = document.getElementById("btn-geo-fine");
+    // 0.40.0 — 현장 안정성: 앵커 신뢰도·성능 예산·세이프 모드
+    this.anchorConfidenceEl = document.getElementById("anchor-confidence");
+    this.perfBudgetEl = document.getElementById("perf-budget");
+    this.btnSafeMode = document.getElementById("btn-safe-mode");
+    this.btnTrimStrokes = document.getElementById("btn-trim-strokes");
+    this.viewerAnchorChip = document.getElementById("viewer-anchor-chip");
     this._lastInventoryOutlinerSig = "";
     this.textSummaryEl = document.getElementById("text-summary");
     this.glyphButtons =
@@ -827,6 +835,8 @@ export class HudController {
     this._bind(this.btnEntityHideAll, () => onToggleAllEntitiesHidden && onToggleAllEntitiesHidden());
     this._bind(this.btnEntityPolicy, () => onCycleCollisionPolicy && onCycleCollisionPolicy());
     this._bind(this.btnGeoFine, () => onToggleGeoFineStep && onToggleGeoFineStep());
+    this._bind(this.btnSafeMode, () => onToggleSafeMode && onToggleSafeMode());
+    this._bind(this.btnTrimStrokes, () => onTrimStrokes && onTrimStrokes());
     this._bind(this.btnChainAdd, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainAddEntity, () => onChainAdd && onChainAdd());
     this._bind(this.btnChainClear, () => onChainClear && onChainClear());
@@ -1727,6 +1737,7 @@ export class HudController {
     clearZonesArmed = false,
     geoFineStep = false,
     security = null,
+    field = null,
   } = {}) {
     // ===== 0.29.0 — 플랫폼 2축: 일반 사용자 뷰 / 관리자·설계자·기술자 콘솔 =====
     const isViewer = platformMode === PLATFORM_MODES.VIEWER;
@@ -1742,6 +1753,39 @@ export class HudController {
     this._setHidden(this.btnViewerStop, !running);
     // 0.37.0 — 콘솔이 잠겨 있으면 일반 사용자 뷰 상단에 [잠금 해제] 칩을 띄운다
     if (this.btnViewerUnlock) this._setHidden(this.btnViewerUnlock, !(security && security.locked));
+    // 0.40.0 — 일반 사용자 뷰에는 위치 보정이 켜져 있을 때만 최소 배지 하나를 띄운다
+    if (this.viewerAnchorChip) {
+      const brief = field && field.viewerAnchorBrief ? String(field.viewerAnchorBrief) : "";
+      this._setHidden(this.viewerAnchorChip, !brief);
+      if (brief) {
+        this.viewerAnchorChip.textContent = brief;
+        if (this.viewerAnchorChip.classList) {
+          for (const lv of ["good", "fair", "poor", "simulated", "unknown"]) this.viewerAnchorChip.classList.remove(`level-${lv}`);
+          this.viewerAnchorChip.classList.add(`level-${(field && field.viewerAnchorLevel) || "unknown"}`);
+        }
+      }
+    }
+    if (this.anchorConfidenceEl && field && field.anchor) {
+      this.anchorConfidenceEl.textContent = field.anchor.detail;
+      if (this.anchorConfidenceEl.classList) {
+        this.anchorConfidenceEl.classList.toggle("poor", field.anchor.level === "poor");
+      }
+    }
+    if (this.perfBudgetEl && field && field.perf) {
+      this.perfBudgetEl.textContent = field.perf.detail;
+      if (this.perfBudgetEl.classList) {
+        this.perfBudgetEl.classList.toggle("warn", field.perf.level === "warn");
+        this.perfBudgetEl.classList.toggle("over", field.perf.level === "over");
+      }
+    }
+    if (this.btnSafeMode && field) {
+      this.btnSafeMode.textContent = field.safeMode ? "세이프 모드 끄기 (켜짐)" : "세이프 모드";
+      this._setActive(this.btnSafeMode, Boolean(field.safeMode));
+      this._setDisabled(this.btnSafeMode, !field.safeModeAvailable);
+    }
+    if (this.btnTrimStrokes && field) {
+      this._setDisabled(this.btnTrimStrokes, !field.safeModeAvailable || strokeCount === 0);
+    }
 
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);

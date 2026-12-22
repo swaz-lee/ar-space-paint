@@ -321,6 +321,8 @@ export function buildDiagnosticsReport(input = {}) {
     if (Number.isFinite(input.anchorCorrectionMeters)) anchorBits.push(`보정 ${input.anchorCorrectionMeters.toFixed(2)}m`);
     parts.push(`기준점 ${anchorBits.join(" ")}`);
   }
+  if (Number.isFinite(input.anchorScore)) parts.push(`앵커 신뢰도 ${Math.round(input.anchorScore)}/100${Number.isFinite(input.anchorDriftM) ? ` · 흔들림 ${input.anchorDriftM.toFixed(1)}m` : ""}`);
+  if (input.perfLevel) parts.push(`성능 ${input.perfLevel === "ok" ? "여유" : input.perfLevel === "warn" ? "주의" : "초과"}${Number.isFinite(input.perfEstMB) ? ` ${input.perfEstMB.toFixed(1)}MB` : ""}${input.safeMode ? " · 세이프 모드" : ""}`);
   if (Number.isFinite(input.fps) && input.fps > 0) parts.push(`${Math.round(input.fps)}fps`);
   if (input.snapLabel) parts.push(input.snapLabel);
   if (typeof input.xrSupported === "boolean") parts.push(input.xrSupported ? "AR 지원" : "AR 미지원");

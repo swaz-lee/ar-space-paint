@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.39.0)</title>
+    <title>AR 공간 플랫폼 (v0.40.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1664,6 +1664,16 @@
       .patch-conflict-head { font-size: 10.5px; font-weight: 700; color: #ffe1e1; }
       .patch-conflict-values { font-size: 10px; line-height: 1.4; color: #d6c2c2; word-break: break-word; }
       .patch-apply { background: rgba(124, 242, 156, 0.22); border-color: rgba(124, 242, 156, 0.6); }
+
+      /* ===== 0.40.0 — 앵커 신뢰도 배지 + 성능 예산 ===== */
+      .viewer-anchor-chip[hidden] { display: none; }
+      .viewer-anchor-chip { font-size: 10.5px; pointer-events: none; }
+      .viewer-anchor-chip.level-good { border-color: rgba(124, 242, 156, 0.55); color: #d9ffe4; }
+      .viewer-anchor-chip.level-fair { border-color: rgba(255, 209, 102, 0.55); color: #fff1cc; }
+      .viewer-anchor-chip.level-poor { border-color: rgba(255, 107, 107, 0.65); color: #ffdada; }
+      .field-anchor-detail.poor { border-color: rgba(255, 107, 107, 0.5); color: #ffd6d6; }
+      .field-perf-detail.warn { border-color: rgba(255, 209, 102, 0.5); color: #ffefc7; }
+      .field-perf-detail.over { border-color: rgba(255, 107, 107, 0.6); color: #ffd6d6; }
     </style>
     <script type="importmap">
       {
@@ -1718,7 +1728,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.39.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.40.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -2060,6 +2070,14 @@
               <button id="btn-geo-fine" class="chip-btn" type="button" title="수동 보정을 한 번에 0.05m씩">미세 0.05m</button>
             </div>
             <div id="anchor-detail" class="hud-note">기준점 진단 — 꺼짐 · [GPS 켜기]나 [시뮬레이션]으로 시작하면 위도·경도·정확도·보정량을 표시합니다</div>
+            <!-- 0.40.0 앵커 신뢰도·드리프트 + 성능 예산 가드 -->
+            <div class="drawer-section-title">앵커 신뢰도 · 성능 예산 (현장 안정성)</div>
+            <div id="anchor-confidence" class="hud-note field-anchor-detail">앵커 신뢰도 — 위치 꺼짐 · 수동 기준점/로컬 원점으로 동작 중</div>
+            <div id="perf-budget" class="hud-note field-perf-detail">성능 예산 🟢 여유 — 추정 0.0MB</div>
+            <div class="chip-group" role="group" aria-label="현장 안정성">
+              <button id="btn-safe-mode" class="chip-btn" type="button" title="그림·3D 모델·포스터를 잠시 가려 프레임 확보">세이프 모드</button>
+              <button id="btn-trim-strokes" class="chip-btn" type="button" title="오래된 획부터 25% 덜어내 메모리·프레임 확보 (되돌리기 가능)">오래된 획 정리</button>
+            </div>
             <div class="drawer-section-title">현장 진단 — 좌표·성능·개체 수</div>
             <div class="chip-group" role="group" aria-label="현장 진단">
               <button id="btn-copy-diagnostics" class="chip-btn" type="button">진단 정보 복사</button>
@@ -2292,6 +2310,7 @@
       <div id="viewer-hud" class="viewer-hud" hidden data-ui-control="true">
         <div class="viewer-top">
           <span id="viewer-mode-label" class="badge">👀 일반 사용자 · 대기 중</span>
+          <span id="viewer-anchor-chip" class="badge viewer-anchor-chip" hidden>📡 위치 기준</span>
           <div class="viewer-top-actions">
             <button id="btn-viewer-unlock" class="badge mode-switch-btn" type="button" title="관리 콘솔 잠금 해제" hidden>🔒 잠금 해제</button>
             <button id="btn-viewer-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">모드 전환</button>
@@ -2779,6 +2798,13 @@
         },
         onToggleGeoFineStep: () => {
           if (controller) controller.toggleGeoFineStep();
+        },
+        // 0.40.0 — 현장 안정성: 세이프 모드·오래된 획 정리
+        onToggleSafeMode: () => {
+          if (controller) controller.toggleSafeMode();
+        },
+        onTrimStrokes: () => {
+          if (controller) controller.trimOldestStrokes();
         },
       });
 
