@@ -1814,6 +1814,19 @@ export function validateToolCall(controller, call) {
   if (call && typeof call === "object" && call.params !== undefined && call.params !== null && !isPlainObject(call.params)) {
     return { ...meta, error: { code: "invalid_params", message: "params 는 JSON 객체여야 합니다." } };
   }
+  // 0.37.0 거버넌스 — 잠긴 콘솔·권한 없는 역할은 AI 쓰기 도구를 실행할 수 없다
+  if (def.write && typeof controller.canAction === "function") {
+    const verdict = controller.canAction("aiWrite");
+    if (!verdict.allowed) {
+      return {
+        ...meta,
+        error: {
+          code: verdict.code === "console_locked" ? "console_locked" : "forbidden",
+          message: verdict.message || "이 역할로는 AI 명령을 실행할 수 없습니다.",
+        },
+      };
+    }
+  }
   if (def.write && controller.platformMode === PLATFORM_MODES.VIEWER && def.name !== "scene.switchMode") {
     return {
       ...meta,

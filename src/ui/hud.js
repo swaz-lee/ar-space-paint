@@ -1,6 +1,6 @@
 // [MODULE] src/ui/hud.js — AR 공간 플랫폼 2축 구조(일반 사용자 뷰/관리자·설계자·기술자 콘솔), 허브 모드 선택, 편집 탭(공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유/AI 명령), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
 
-import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG, AI_COMMAND_CONFIG } from "../config.js";
+import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG, AI_COMMAND_CONFIG, GOVERNANCE_CONFIG } from "../config.js";
 import { PLATFORM_MODES, categoryChipLabel, categoryLabel, categoryIcon, describeAnchorDetail, adminConsoleSummaryLine, describeViewerReaction } from "../core/platform.js";
 
 const LAYER_ORDER = [
@@ -208,7 +208,12 @@ export class HudController {
     // 0.35.0 — AI 명령 탭(도크에서 열리는 패널, 엔진 EDIT_MODES 와 분리된 HUD 전용 모드)
     this.tabAI = document.getElementById("btn-edit-ai");
     this.groupAI = document.getElementById("group-ai");
+    // 0.37.0 — 권한·잠금·감사 로그 탭(도크 전용 모드)
+    this.tabSecurity = document.getElementById("btn-edit-security");
+    this.groupSecurity = document.getElementById("group-security");
+    this.btnViewerUnlock = document.getElementById("btn-viewer-unlock");
     this._aiTabActive = false;
+    this._customTabActive = false;
     this.btnSceneSave = document.getElementById("btn-scene-save");
     this.btnSceneExport = document.getElementById("btn-scene-export");
     this.btnSceneImport = document.getElementById("btn-scene-import");
@@ -723,6 +728,23 @@ export class HudController {
       this._createScope = "all";
       this._handleDockClick(EDIT_MODES.SCENE, onSelectEditMode);
     });
+    // 0.37.0 — 권한·감사 탭: 엔진 편집 모드는 그대로 두고 도크 패널만 연다
+    this._bind(this.tabSecurity, () => {
+      this._createToolsOpen = false;
+      this._createScope = "all";
+      const mode = GOVERNANCE_CONFIG.tabMode;
+      if (this._drawerEnabled) {
+        const alreadyOpen = this._editMode === mode && !this._collapsed;
+        if (alreadyOpen) {
+          this.closeDrawer();
+          return;
+        }
+        this.setEditMode(mode);
+        this.openDrawer(mode);
+      } else {
+        this.setEditMode(mode);
+      }
+    });
     // 0.35.0 — AI 명령 탭: 엔진 편집 모드는 그대로 두고 콘솔 도크에서 AI 패널만 연다
     this._bind(this.tabAI, () => {
       this._createToolsOpen = false;
@@ -1140,6 +1162,7 @@ export class HudController {
     [EDIT_MODES.SCENE]: "장면·공유",
     [EDIT_MODES.ANCHOR]: "설정·기준점",
     [AI_COMMAND_CONFIG.tabMode]: "AI 명령",
+    [GOVERNANCE_CONFIG.tabMode]: "권한·감사",
   };
 
   /** 도구함을 연다 — 같은 탭을 다시 누르면 접힌다(도크 버튼이 호출) */
@@ -1387,6 +1410,7 @@ export class HudController {
       [EDIT_MODES.ANCHOR]: this.groupAnchor,
       [EDIT_MODES.SCENE]: this.groupScene,
       [AI_COMMAND_CONFIG.tabMode]: this.groupAI,
+      [GOVERNANCE_CONFIG.tabMode]: this.groupSecurity,
     };
     for (const [key, panel] of Object.entries(panels)) {
       this._setHidden(panel, this._collapsed || key !== mode);
@@ -1397,14 +1421,16 @@ export class HudController {
 
   setEditMode(editMode, { fromState = false } = {}) {
     // 0.35.0 — AI 명령 탭을 보는 중에는 상태 갱신이 활성 탭을 빼앗지 않는다(엔진 editMode 만 기억)
-    if (fromState && this._aiTabActive) return;
+    if (fromState && this._customTabActive) return;
     const isPaint = editMode === EDIT_MODES.PAINT;
     const isZone = editMode === EDIT_MODES.ZONE;
     const isEntity = editMode === EDIT_MODES.ENTITY;
     const isAnchor = editMode === EDIT_MODES.ANCHOR;
     const isScene = editMode === EDIT_MODES.SCENE;
     const isAI = editMode === AI_COMMAND_CONFIG.tabMode;
+    const isSecurity = editMode === GOVERNANCE_CONFIG.tabMode;
     this._aiTabActive = isAI;
+    this._customTabActive = isAI || isSecurity;
 
     this._setActive(this.tabPaint, isPaint);
     this._setActive(this.tabZone, isZone);
@@ -1412,6 +1438,7 @@ export class HudController {
     this._setActive(this.tabAnchor, isAnchor);
     this._setActive(this.tabScene, isScene);
     this._setActive(this.tabAI, isAI);
+    this._setActive(this.tabSecurity, isSecurity);
 
     this._editMode = editMode;
     this._applyPanelVisibility();
@@ -1699,6 +1726,7 @@ export class HudController {
     diagnostics = null,
     clearZonesArmed = false,
     geoFineStep = false,
+    security = null,
   } = {}) {
     // ===== 0.29.0 — 플랫폼 2축: 일반 사용자 뷰 / 관리자·설계자·기술자 콘솔 =====
     const isViewer = platformMode === PLATFORM_MODES.VIEWER;
@@ -1712,6 +1740,8 @@ export class HudController {
     this._setHidden(this.btnViewerStartAr, running);
     this._setHidden(this.btnViewerPreview, running);
     this._setHidden(this.btnViewerStop, !running);
+    // 0.37.0 — 콘솔이 잠겨 있으면 일반 사용자 뷰 상단에 [잠금 해제] 칩을 띄운다
+    if (this.btnViewerUnlock) this._setHidden(this.btnViewerUnlock, !(security && security.locked));
 
     this._setDisabled(this.btnStartAr, running);
     this._setDisabled(this.btnPreview, running);

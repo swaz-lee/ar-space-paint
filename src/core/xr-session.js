@@ -220,6 +220,14 @@ import {
   isExternalConfigured,
   requestExternalPlan,
 } from "./ai-llm.js";
+import {
+  SecurityManager,
+  AuditLog,
+  roleMeta,
+  roleHasConsoleAccess,
+  roleCapabilities,
+  ROLE_IDS,
+} from "./governance.js";
 
 const TAP_MOVE_THRESHOLD = SESSION_CONFIG.tapMoveThresholdNdc; // NDC 기준 — 이보다 적게 움직이면 '탭'으로 본다
 const WARNING_FLASH_MS = 1500;
@@ -374,6 +382,10 @@ export class XRSessionController {
 
     // 장면(Scene) 저장·불러오기 상태 (0.7.0)
     this.storage = this._resolveStorage();
+    // 거버넌스 (0.37.0) — 역할(RBAC)·관리 콘솔 잠금(PIN·세션)·감사 로그. 장면 JSON 과 분리해 localStorage 에 둔다
+    this.security = new SecurityManager(this.storage);
+    this.audit = new AuditLog(this.storage);
+    this._lastAutoLockCheck = 0;
     // S펜·스타일러스 인식 (0.25.0) — 설정은 장면과 분리해 localStorage 에 둔다
     this.penTracker = new PenTracker(PEN_CONFIG, { storage: this.storage });
     this._penHover = null;
@@ -384,7 +396,11 @@ export class XRSessionController {
     this.room = normalizeRoom(null);
     this._lastXrRoomAt = 0;
     // AR 공간 플랫폼 2축 구조 (0.29.0) — 일반 사용자 뷰(viewer) / 관리자·설계자·기술자 콘솔(admin)
-    this.platformMode = PLATFORM_MODES.ADMIN;
+    // 0.37.0 — 잠긴 콘솔·일반 사용자 역할이면 앱을 열 때부터 일반 사용자 뷰로 시작한다
+    {
+      const initialSec = this.security.getState();
+      this.platformMode = initialSec.locked || !initialSec.consoleAccess ? PLATFORM_MODES.VIEWER : PLATFORM_MODES.ADMIN;
+    }
     // AI 명령 인터페이스 (0.35.0) — 도구 호출 계획의 실행 기록(장면과 분리: 저장하지 않음)과 외부 AI 설정 요약
     this._aiLog = [];
     this._aiLogSeq = 0;
@@ -668,7 +684,202 @@ export class XRSessionController {
         externalSummary: this._aiExternalSummary || AI_COMMAND_CONFIG.notice,
         externalConfigured: Boolean(this._aiExternalConfigured),
       },
+      security: this._securityInfo(),
+      audit: this._auditInfo(),
     };
+  }
+
+  // ===================== 거버넌스 (0.37.0) — RBAC·콘솔 잠금·감사 로그 =====================
+
+  _securityInfo() {
+    const info = this.security.getState();
+    return {
+      ...info,
+      consoleLocked: Boolean(info.locked || !info.consoleAccess),
+      effectiveRole: this.platformMode === PLATFORM_MODES.VIEWER ? "viewer" : info.role,
+    };
+  }
+
+  _auditInfo() {
+    const listed = this.audit.list({ limit: 12 });
+    return {
+      count: listed.allCount,
+      total: listed.total,
+      entries: listed.entries,
+      actions: listed.actions,
+      filter: { ...(this._auditFilter || {}) },
+    };
+  }
+
+  /** 권한 판단 — 잠긴 콘솔·역할 미달이면 {allowed:false} */
+  canAction(capability) {
+    return this.security.can(capability);
+  }
+
+  /** 권한이 없으면 상태줄로 알리고 거부 기록을 남긴다(있으면 true) */
+  _guard(capability, action = "", { target = "", silent = false } = {}) {
+    if (this.security && this.security.getState().pinSet && !this.security.getState().locked) this.touchConsoleActivity();
+    const verdict = this.security.can(capability);
+    if (verdict.allowed) return true;
+    if (!silent) this._status(verdict.message);
+    this._audit(action || "access.denied", { target, result: "denied", detail: `${capability}: ${verdict.message}` });
+    this._emitStateOnly();
+    return false;
+  }
+
+  /** 감사 로그 기록 — 모든 주요 상태 변경·권한 사건이 거친다 */
+  _audit(action, { target = "", before = null, after = null, result = "ok", detail = "", role = null } = {}) {
+    if (!this.audit) return null;
+    const who = role || (this.security ? this.security.getState().role : "system");
+    return this.audit.record({
+      role: who,
+      actor: this.creatorName || "",
+      action,
+      target,
+      before,
+      after,
+      result,
+      detail,
+    });
+  }
+
+  /** 역할 변경(관리자 전용) — 나중에 서버가 내려준 역할을 여기에 넣는 계약 */
+  changeRole(roleId) {
+    if (!this._guard("security", "role.change", { target: String(roleId) })) return { ok: false, code: "forbidden" };
+    if (!ROLE_IDS.includes(roleId)) return { ok: false, message: "알 수 없는 역할입니다." };
+    const before = this.security.getState().role;
+    const result = this.security.setRole(roleId);
+    this._audit("role.change", { target: roleId, before, after: roleId, detail: result.changed ? "역할을 바꿨습니다" : "같은 역할" });
+    // 역할이 일반 사용자면 일반 사용자 뷰로 내려간다(편집 도구를 내려놓는다)
+    if (roleId === "viewer" && this.platformMode !== PLATFORM_MODES.VIEWER) this.setPlatformMode(PLATFORM_MODES.VIEWER);
+    this._status(`역할을 “${roleMeta(roleId).label}”(으)로 바꿨습니다 — ${roleMeta(roleId).desc}`);
+    this._emitState();
+    return { ok: true, role: roleId, changed: result.changed };
+  }
+
+  /** 콘솔 PIN 설정(관리자 전용). 이미 PIN 이 있으면 currentPin 확인이 필요하다 */
+  setConsolePin(pin, currentPin = null) {
+    if (!this._guard("security", "security.pin.set")) return { ok: false, code: "forbidden" };
+    const state = this.security.getState();
+    if (state.pinSet && !this.security.verifyPin(currentPin)) {
+      this._audit("security.pin.set", { result: "denied", detail: "기존 PIN 확인 실패" });
+      this._status("기존 PIN 이 맞지 않습니다 — PIN 을 바꾸려면 현재 PIN 을 입력해 주세요.");
+      return { ok: false, code: "bad_current_pin", message: "기존 PIN 이 맞지 않습니다." };
+    }
+    const result = this.security.setPin(pin);
+    if (!result.ok) {
+      this._status(result.message);
+      return result;
+    }
+    this._audit("security.pin.set", { target: "console", before: state.pinSet ? "PIN 있음" : "PIN 없음", after: "PIN 설정됨" });
+    this._status("콘솔 PIN 을 설정했습니다 — [잠그기]로 관리 콘솔을 즉시 잠글 수 있습니다.");
+    this._emitState();
+    return { ok: true, pinSet: true };
+  }
+
+  clearConsolePin(currentPin = null) {
+    if (!this._guard("security", "security.pin.clear")) return { ok: false, code: "forbidden" };
+    if (this.security.getState().pinSet && !this.security.verifyPin(currentPin)) {
+      this._status("현재 PIN 을 정확히 입력해야 PIN 을 해제할 수 있습니다.");
+      return { ok: false, code: "bad_current_pin", message: "현재 PIN 이 맞지 않습니다." };
+    }
+    this.security.clearPin();
+    this._audit("security.pin.clear", { target: "console", before: "PIN 있음", after: "PIN 없음" });
+    this._status("콘솔 PIN 을 해제했습니다.");
+    this._emitState();
+    return { ok: true, pinSet: false };
+  }
+
+  /** 관리 콘솔 즉시 잠금 — 일반 사용자 뷰로 내려가고 관리 도구를 닫는다 */
+  lockConsole() {
+    const result = this.security.lock();
+    if (!result.ok) {
+      this._status(result.message);
+      return result;
+    }
+    if (this.platformMode !== PLATFORM_MODES.VIEWER) this.setPlatformMode(PLATFORM_MODES.VIEWER);
+    this._audit("security.lock", { target: "console" });
+    this._status("관리 콘솔을 잠갔습니다 — 다시 들어가려면 PIN 으로 잠금을 풀어 주세요.");
+    this._emitState();
+    return { ok: true, locked: true };
+  }
+
+  unlockConsole(pin, now = Date.now()) {
+    const result = this.security.unlock(pin, now);
+    if (!result.ok) {
+      this._audit("security.unlock.failed", { result: "denied", detail: result.code || "bad_pin" });
+      this._status(result.message);
+      this._emitStateOnly();
+      return result;
+    }
+    this.security.touch(now);
+    this._audit("security.unlock", { target: "console" });
+    this._status("잠금을 풀었습니다 — 관리 콘솔을 쓸 수 있습니다.");
+    this._emitState();
+    return { ok: true, locked: false };
+  }
+
+  setConsoleSessionTimeout(seconds) {
+    if (!this._guard("security", "security.timeout")) return { ok: false, code: "forbidden" };
+    const before = this.security.getState().sessionTimeoutSec;
+    const result = this.security.setSessionTimeoutSec(Number(seconds));
+    this._audit("security.timeout", { target: "session", before: `${before}초`, after: `${result.sessionTimeoutSec}초` });
+    this._status(result.sessionTimeoutSec === 0 ? "세션 자동 잠금을 껐습니다 — 시간 제한 없음." : `세션 자동 잠금 — ${Math.round(result.sessionTimeoutSec / 60)}분 동안 활동이 없으면 관리 콘솔을 잠급니다.`);
+    this._emitState();
+    return result;
+  }
+
+  /** 세션 만료 확인(프레임·탭에서 주기적으로 호출) — 자동 잠금이 일어나면 일반 사용자 뷰로 내려간다 */
+  checkConsoleSession(now = Date.now()) {
+    const locked = this.security.checkSession(now);
+    if (locked) {
+      if (this.platformMode !== PLATFORM_MODES.VIEWER) this.setPlatformMode(PLATFORM_MODES.VIEWER);
+      this._audit("security.autolock", { target: "console", detail: "세션 타임아웃" });
+      this._status("활동이 없어 관리 콘솔을 자동으로 잠갔습니다 — PIN 으로 잠금을 풀어 주세요.");
+      this._emitState();
+    }
+    return locked;
+  }
+
+  /** 사용자 활동 표시(편집·탭 등) — 세션 타임아웃 기준 시각을 갱신한다 */
+  touchConsoleActivity(now = Date.now()) {
+    const result = this.security.touch(now);
+    if (result.autoLocked) {
+      if (this.platformMode !== PLATFORM_MODES.VIEWER) this.setPlatformMode(PLATFORM_MODES.VIEWER);
+      this._audit("security.autolock", { target: "console", detail: "세션 타임아웃" });
+      this._status("활동이 없어 관리 콘솔을 자동으로 잠갔습니다 — PIN 으로 잠금을 풀어 주세요.");
+      this._emitState();
+    }
+    return result;
+  }
+
+  listAuditLog(filter = {}) {
+    if (!this._guard("auditView", "audit.view", { silent: true })) {
+      return { total: 0, allCount: this.audit.entries.length, entries: [], actions: [], denied: true };
+    }
+    const merged = { ...filter };
+    this._auditFilter = { query: merged.query || "", action: merged.action || "", role: merged.role || "", result: merged.result || "" };
+    this._emitStateOnly();
+    return this.audit.list(merged);
+  }
+
+  exportAuditLog(format = "json") {
+    if (!this._guard("auditExport", "audit.export")) return { ok: false, code: "forbidden" };
+    const isCsv = String(format).toLowerCase() === "csv";
+    const data = isCsv ? this.audit.exportCsv() : this.audit.exportJson();
+    const filename = `ar-space-audit-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${isCsv ? "csv" : "json"}`;
+    this._audit("audit.export", { target: filename, detail: `${this.audit.entries.length}건 · ${isCsv ? "CSV" : "JSON"}` });
+    this._status(`감사 로그를 ${isCsv ? "CSV" : "JSON"} 로 내보냈습니다 — ${filename} (${this.audit.entries.length}건)`);
+    return { ok: true, filename, mime: isCsv ? "text/csv" : "application/json", data, count: this.audit.entries.length };
+  }
+
+  clearAuditLog() {
+    if (!this._guard("auditClear", "audit.clear")) return { ok: false, code: "forbidden" };
+    const removed = this.audit.clear();
+    this._audit("audit.clear", { target: "audit", detail: `${removed}건 비움` });
+    this._status(`감사 로그를 비웠습니다 (${removed}건).`);
+    this._emitState();
+    return { ok: true, removed };
   }
 
   /** 아웃라이너(목록 패널) — 구역과 개체를 한 줄씩 */
@@ -849,6 +1060,16 @@ export class XRSessionController {
       this._emitState();
       return this.platformMode;
     }
+    // 0.37.0 거버넌스 — 잠긴 콘솔이거나 역할이 일반 사용자면 관리 콘솔로 들어오지 못한다
+    if (next === PLATFORM_MODES.ADMIN) {
+      const verdict = this.security.can("edit");
+      if (!verdict.allowed) {
+        this._status(verdict.code === "console_locked" ? verdict.message : `현재 역할(${roleMeta(this.security.getState().role).label})로는 관리 콘솔에 들어갈 수 없습니다 — 관리자에게 역할 변경을 요청하세요.`);
+        this._audit("access.denied", { target: "admin", result: "denied", detail: verdict.message });
+        this._emitState();
+        return this.platformMode;
+      }
+    }
     this._finishCurrentStrokeAndUnlock();
     this._pendingPick = null;
     this._pickState = null;
@@ -978,7 +1199,7 @@ export class XRSessionController {
     const allHidden = entities.every((entity) => entity.hidden);
     const nextHidden = !allHidden;
     for (const entity of entities) this.entityManager.setHidden(entity.id, nextHidden);
-    this._recordHistory(nextHidden ? "전체 개체 숨김" : "전체 개체 보이기");
+    this._recordHistory(nextHidden ? "전체 개체 숨김" : "전체 개체 보이기", { action: "entity.hideAll", target: `개체 ${entities.length}개`, before: allHidden ? "숨김" : "보임", after: nextHidden ? "숨김" : "보임" });
     this._syncObjects();
     this._touchScene();
     this._emitState();
@@ -1065,7 +1286,7 @@ export class XRSessionController {
     const allHidden = targets.every((entity) => entity.hidden);
     const nextHidden = !allHidden;
     for (const entity of targets) this.entityManager.setHidden(entity.id, nextHidden);
-    this._recordHistory(`${label} ${nextHidden ? "숨김" : "표시"}`);
+    this._recordHistory(`${label} ${nextHidden ? "숨김" : "표시"}`, { action: "category.hide", target: `${categoryId} ${label}`, before: allHidden ? "숨김" : "보임", after: nextHidden ? "숨김" : "보임" });
     this._syncObjects();
     this._touchScene();
     this._emitState();
@@ -1135,6 +1356,13 @@ export class XRSessionController {
   /** 계획 실행 — 모든 호출을 재검증한 뒤 순서대로 실행하고, 쓰기 도구가 있으면 이력에 한 번 기록한다(명령 하나 = 되돌리기 한 단계) */
   executeAIPlan(plan, { preview = null } = {}) {
     const outcome = executeAIPlanContract(this, plan, { preview });
+    if (outcome && !outcome.ok) {
+      const code = outcome.error && outcome.error.code;
+      if (code === "forbidden" || code === "console_locked" || code === "viewer_mode") {
+        this._audit("ai.plan.denied", { target: (plan && plan.title) || "", result: "denied", detail: outcome.message || code });
+        this._status(outcome.message || "권한이 없어 실행하지 않았습니다.");
+      }
+    }
     if (outcome && outcome.ok) {
       this._aiLogSeq += 1;
       this._aiLog.unshift({
@@ -1148,6 +1376,13 @@ export class XRSessionController {
         undoRecorded: Boolean(outcome.undoRecorded),
       });
       if (this._aiLog.length > AI_COMMAND_CONFIG.maxLogEntries) this._aiLog.length = AI_COMMAND_CONFIG.maxLogEntries;
+      const toolsUsed = (outcome.validations || []).map((step) => step.tool).filter(Boolean).join(", ");
+      this._audit("ai.plan.execute", {
+        target: (plan && plan.title) || "",
+        before: (plan && plan.input) || "",
+        after: outcome.readOnly ? "조회" : "실행됨",
+        detail: toolsUsed ? `도구: ${toolsUsed}` : "",
+      });
       this._emitStateOnly();
     }
     return outcome;
@@ -3034,10 +3269,19 @@ export class XRSessionController {
   }
 
   /** 동작 뒤 상태를 이력에 쌓는다 */
-  _recordHistory(label) {
+  _recordHistory(label, audit = null) {
     this._historyDirty = false;
     this.history.push(this._captureHistoryState(), label);
     this._emitState();
+    if (audit) {
+      const info = typeof audit === "function" ? audit() : audit;
+      this._audit(info.action || "edit", {
+        target: info.target || "",
+        before: info.before !== undefined ? info.before : label,
+        after: info.after !== undefined ? info.after : null,
+        detail: info.detail || "",
+      });
+    }
     return this.history.summary();
   }
 
@@ -3140,6 +3384,7 @@ export class XRSessionController {
   }
 
   undoHistory() {
+    if (!this._guard("edit", "history.undo")) return false;
     const result = this.history.undo();
     if (!result) {
       this._status("되돌릴 작업이 없습니다.");
@@ -3147,11 +3392,13 @@ export class XRSessionController {
     }
     if (result.patch) this._applyHistoryPatch(result.patch, "undo");
     else this._applyHistoryState(result.state);
+    this._audit("history.undo", { target: result.label, before: result.label, after: "취소" });
     this._status(`되돌렸습니다 — ${result.label} 취소 (남은 이력 ${this.history.index}단계)`);
     return true;
   }
 
   redoHistory() {
+    if (!this._guard("edit", "history.redo")) return false;
     const result = this.history.redo();
     if (!result) {
       this._status("다시 실행할 작업이 없습니다.");
@@ -3159,6 +3406,7 @@ export class XRSessionController {
     }
     if (result.patch) this._applyHistoryPatch(result.patch, "redo");
     else this._applyHistoryState(result.state);
+    this._audit("history.redo", { target: result.label, before: result.label, after: "다시 실행" });
     this._status(`다시 실행했습니다 — ${result.label}`);
     return true;
   }
@@ -4835,6 +5083,7 @@ export class XRSessionController {
   saveScene() {
     const result = this.flushSceneSave({ force: true });
     if (result.ok) {
+      this._audit("scene.save", { target: this._projectId || "", before: `r${Math.max(0, (this._revision || 1) - 1)}`, after: `r${this._revision}` });
       this._status(
         `장면을 저장했습니다 — 구역 ${this.zoneManager.count()} · 개체 ${this.entityManager.count()} · 선 ${this.strokeManager.getStrokeCount()} (r${this._revision})`
       );
@@ -4897,6 +5146,8 @@ export class XRSessionController {
 
   /** JSON 문자열을 검증해 장면을 통째로 교체한다(현재 장면은 대체됨) */
   importSceneFromJson(text) {
+    if (!this._guard("edit", "scene.import")) return { ok: false, error: "권한이 없습니다.", warnings: [] };
+    const beforeImport = { zones: this.zoneManager.count(), entities: this.entityManager.count(), strokes: this.strokeManager.getStrokeCount() };
     const parsed = parseSceneJson(text);
     if (!parsed.ok) {
       this._status(`장면을 가져오지 못했습니다 — ${parsed.error}`);
@@ -4912,6 +5163,11 @@ export class XRSessionController {
     this._revision = Math.max(0, result.scene.revision - 1);
     this._sceneDirty = true;
     this.flushSceneSave({ force: true });
+    this._audit("scene.import", {
+      target: result.scene.projectId,
+      before: `구역 ${beforeImport.zones} · 개체 ${beforeImport.entities} · 선 ${beforeImport.strokes}`,
+      after: `구역 ${result.scene.zones.length} · 개체 ${result.scene.entities.length} · 선 ${result.scene.strokes.length}`,
+    });
     const warnings = result.warnings || [];
     this._status(
       `장면을 가져왔습니다 — 구역 ${result.scene.zones.length} · 개체 ${result.scene.entities.length} · 선 ${result.scene.strokes.length}` +
@@ -5092,6 +5348,7 @@ export class XRSessionController {
       this._status("일반 사용자 모드에서는 편집 도구를 쓸 수 없습니다 — [모드 전환]으로 관리자·설계자·기술자 모드를 고르세요.");
       return;
     }
+    if (!this._guard("edit", "access.denied", { target: `edit:${nextMode}` })) return;
     const valid = [EDIT_MODES.PAINT, EDIT_MODES.ZONE, EDIT_MODES.ENTITY, EDIT_MODES.ANCHOR, EDIT_MODES.SCENE];
     if (!valid.includes(nextMode) || this.editMode === nextMode) return;
 
@@ -5252,6 +5509,7 @@ export class XRSessionController {
 
   addZone() {
     if (!this.isRunning) return { ok: false, reason: "idle" };
+    if (!this._guard("edit", "zone.add", { target: "new" })) return { ok: false, reason: "forbidden" };
     // 마지막으로 짚은 화면 위치(없으면 중앙)를 기준으로 놓는다. AR에서는 중앙 reticle 지점을 쓴다.
     const point = this._surfacePoint(this._pointerNdc);
     if (!point) return { ok: false, reason: "noPoint" };
@@ -5278,7 +5536,12 @@ export class XRSessionController {
       return result;
     }
 
-    this._recordHistory("구역 추가");
+    this._recordHistory("구역 추가", {
+      action: "zone.add",
+      target: `${result.zone.id} ${result.zone.label}`,
+      before: "없음",
+      after: `크기 ${result.zone.size.map((v) => v.toFixed(2)).join("×")}m · 중심 ${result.zone.center.map((v) => v.toFixed(2)).join(", ")}`,
+    });
     this._syncObjects();
     this._touchScene();
     this._status(
@@ -5433,6 +5696,7 @@ export class XRSessionController {
   }
 
   deleteSelectedZone() {
+    if (!this._guard("edit", "zone.delete", { target: "selected" })) return false;
     const zone = this.zoneManager.get(this.zoneManager.selectedId);
     if (!zone) {
       this._status("먼저 구역을 탭해서 선택해 주세요.");
@@ -5454,7 +5718,7 @@ export class XRSessionController {
     }
     if (removed) {
       this._pruneChains();
-      this._recordHistory("구역 삭제");
+      this._recordHistory("구역 삭제", { action: "zone.delete", target: `${zone.id} ${zone.label}`, before: zone.label, after: "삭제" });
     }
     this._syncObjects();
     if (removed) this._touchScene();
@@ -5464,8 +5728,10 @@ export class XRSessionController {
   }
 
   clearZones() {
+    if (!this._guard("edit", "zone.clear", { target: "all" })) return;
     // 0.32.0 — 구역·개체 전체 삭제는 2단계 확인(3초 안에 두 번째 탭) — 운영자의 실수로 전부 날리지 않게
     const now = Date.now();
+    const beforeClear = { zones: this.zoneManager.count(), entities: this.entityManager.count() };
     const hasContent = this.zoneManager.count() > 0 || this.entityManager.count() > 0;
     if (hasContent && !(this._pendingClearZonesUntil && now < this._pendingClearZonesUntil)) {
       this._pendingClearZonesUntil = now + UX_CONFIG.clearConfirmMs;
@@ -5499,7 +5765,7 @@ export class XRSessionController {
     this._pendingPick = null;
     this._pickState = null;
     this._pruneChains();
-    this._recordHistory("구역·개체 전체 삭제");
+    this._recordHistory("구역·개체 전체 삭제", { action: "zone.clear", target: "all", before: `구역 ${beforeClear.zones} · 개체 ${beforeClear.entities}`, after: "구역 0 · 개체 0" });
     this._syncObjects();
     this._touchScene();
     this._status("구역과 개체를 모두 지웠습니다.");
@@ -5508,6 +5774,7 @@ export class XRSessionController {
 
   placeEntity(kind = ENTITY_CONFIG.KINDS.CUBE, { text = null, imageId = null, modelId = null } = {}) {
     if (!this.isRunning) return { ok: false, reason: "idle" };
+    if (!this._guard("edit", "entity.place", { target: String(kind) })) return { ok: false, reason: "forbidden" };
 
     const isBanner = kind === ENTITY_CONFIG.KINDS.BANNER;
     const isSticker = kind === ENTITY_CONFIG.KINDS.STICKER;
@@ -5606,7 +5873,12 @@ export class XRSessionController {
       return result;
     }
 
-    this._recordHistory("개체 배치");
+    this._recordHistory("개체 배치", {
+      action: "entity.place",
+      target: `${result.entity.id} ${ENTITY_CONFIG.labels[kind] || kind}`,
+      before: "없음",
+      after: `${ENTITY_CONFIG.labels[kind] || kind} @ ${result.entity.center.map((v) => v.toFixed(2)).join(", ")}`,
+    });
     this._syncObjects();
     this._touchScene();
     this._status(
@@ -5817,6 +6089,7 @@ export class XRSessionController {
 
   /** 템플릿을 지금 자리에 연다. 내용이 있으면 3초 안에 한 번 더 눌러 확인한다 */
   applyTemplate(templateId, { force = false } = {}) {
+    if (!this._guard("edit", "template.apply", { target: String(templateId) })) return { ok: false, reason: "forbidden" };
     if (!this.isRunning) {
       this._status("미리보기나 AR을 시작한 뒤 템플릿을 열 수 있습니다.");
       return { ok: false, reason: "idle" };
@@ -5849,6 +6122,7 @@ export class XRSessionController {
 
     const result = this.importSceneFromJson(JSON.stringify(scene));
     if (!result.ok) return { ok: false, reason: "import", error: result.error };
+    this._audit("template.apply", { target: templateId, before: "이전 장면", after: `구역 ${this.zoneManager.count()} · 개체 ${this.entityManager.count()} · 연쇄 ${this.chains.length}` });
     this.sceneTemplate = templateId;
     this.gridSnap = false;
     this._touchScene();
@@ -6053,6 +6327,7 @@ export class XRSessionController {
   }
 
   deleteSelectedEntity() {
+    if (!this._guard("edit", "entity.delete", { target: "selected" })) return false;
     const entity = this.entityManager.get(this.entityManager.selectedId);
     if (!entity) {
       this._status("먼저 개체를 탭해서 선택해 주세요.");
@@ -6063,7 +6338,7 @@ export class XRSessionController {
     if (removed) {
       this._pruneChains();
       if (this._strokeSelection) this._strokeSelection = null;
-      this._recordHistory("개체 삭제");
+      this._recordHistory("개체 삭제", { action: "entity.delete", target: `${entity.id} ${this._entityLabel(entity)}`, before: this._entityLabel(entity), after: "삭제" });
     }
     this._syncObjects();
     if (removed) this._touchScene();

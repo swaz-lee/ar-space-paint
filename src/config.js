@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장, AI 명령 인터페이스 상수 정의
 
-export const APP_VERSION = "0.36.0";
+export const APP_VERSION = "0.37.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
@@ -1003,3 +1003,87 @@ export const AI_COMMAND_CONFIG = {
   ],
 };
 
+
+/**
+ * 거버넌스 (0.37.0) — 역할 기반 접근 제어(RBAC), 관리 콘솔 잠금(PIN·세션 타임아웃), 감사 로그(Audit Log).
+ *  - 저장소·서버와 분리된 브라우저 localStorage 전용(장면 JSON·저장소에 넣지 않는다).
+ *  - 기본값: 역할 admin · 잠금 없음 → 키·서버·PIN 없이 바로 체험. 현장에서는 PIN 을 걸어 즉시 잠글 수 있다.
+ *  - PIN 잠금은 로컬 기기에서의 오조작·무단 진입을 막는 잠금 문(문지기)이며, 실제 계정 인증·권한 부여는
+ *    상용 서버(OAuth + RBAC)가 맡는다 — 이 모듈은 같은 계약(can(capability))을 미리 갖춘 클라이언트 계층이다.
+ */
+export const GOVERNANCE_CONFIG = {
+  tabMode: "security", // 도크의 권한·감사 탭(엔진 EDIT_MODES 와 분리된 HUD 전용 모드 값)
+  securityKey: "ar_space_paint:v2:security",
+  auditKey: "ar_space_paint:v2:auditlog",
+  defaultRole: "admin",
+  defaultSessionTimeoutSec: 900,
+  sessionTimeoutOptions: [0, 300, 900, 1800, 3600], // 0 = 자동 잠금 없음
+  maxFailedAttempts: 5,
+  lockoutMs: 30000,
+  pinMinLength: 4,
+  pinMaxLength: 8,
+  maxAuditEntries: 300,
+  auditUiLimit: 30,
+  roles: [
+    { id: "viewer", label: "일반 사용자", icon: "👀", consoleAccess: false, desc: "광고·안내·위젯·아트를 보고 반응합니다 (편집 도구 없음)" },
+    { id: "editor", label: "편집자", icon: "✏️", consoleAccess: true, desc: "공간·개체·그림·AI 명령으로 콘텐츠 편집 (역할·잠금·동기화·좌표 보정은 불가)" },
+    { id: "admin", label: "관리자", icon: "🛡", consoleAccess: true, desc: "편집 + 역할·잠금·감사 로그·동기화·좌표 보정 전체 권한" },
+    { id: "engineer", label: "현장 기술자", icon: "🧰", consoleAccess: true, desc: "현장 좌표 보정·진단·성능 예산·동기화 + 편집 (역할·잠금·감사 삭제는 불가)" },
+  ],
+  capabilities: {
+    view: "일반 사용자 뷰 보기",
+    edit: "장면 편집(구역·개체·그림·반응·되돌리기)",
+    aiWrite: "AI 명령으로 상태 변경",
+    security: "역할 변경·PIN 잠금 설정",
+    auditView: "감사 로그 보기",
+    auditExport: "감사 로그 내보내기(JSON·CSV)",
+    auditClear: "감사 로그 비우기",
+    sync: "동기화 어댑터·변경분(Patch) 병합 적용",
+    anchor: "기준점·좌표 보정(세션·잠금·수동 보정·좌표 놓기)",
+    diagnostics: "진단 리포트·앵커 신뢰도 상세",
+    perf: "성능 예산 가드·세이프 모드·정리 실행",
+  },
+  roleCapabilities: {
+    viewer: ["view"],
+    editor: ["view", "edit", "aiWrite", "diagnostics"],
+    admin: ["view", "edit", "aiWrite", "security", "auditView", "auditExport", "auditClear", "sync", "anchor", "diagnostics", "perf"],
+    engineer: ["view", "edit", "aiWrite", "sync", "anchor", "diagnostics", "perf", "auditView", "auditExport"],
+  },
+  actionLabels: {
+    "role.change": "역할 변경",
+    "security.pin.set": "콘솔 PIN 설정",
+    "security.pin.clear": "콘솔 PIN 해제",
+    "security.lock": "콘솔 잠금",
+    "security.unlock": "콘솔 잠금 해제",
+    "security.unlock.failed": "잠금 해제 실패",
+    "security.autolock": "세션 만료 자동 잠금",
+    "security.timeout": "세션 타임아웃 변경",
+    "zone.add": "구역 추가",
+    "zone.delete": "구역 삭제",
+    "zone.update": "구역 수정",
+    "zone.clear": "구역 전체 삭제",
+    "entity.place": "개체 배치",
+    "entity.delete": "개체 삭제",
+    "entity.update": "개체 수정",
+    "entity.hideAll": "전체 개체 숨김/표시",
+    "category.hide": "카테고리 숨김/표시",
+    "chain.change": "연쇄 규칙 변경",
+    "template.apply": "템플릿 적용",
+    "scene.save": "장면 저장",
+    "scene.import": "장면 JSON 가져오기",
+    "scene.place": "기준점 놓기",
+    "history.undo": "되돌리기",
+    "history.redo": "다시 실행",
+    "ai.plan.execute": "AI 명령 실행",
+    "ai.plan.denied": "AI 명령 차단",
+    "sync.patch.export": "변경분(Patch) 내보내기",
+    "sync.patch.apply": "변경분(Patch) 병합 적용",
+    "sync.patch.denied": "변경분 병합 차단",
+    "anchor.lock": "기준점 고정",
+    "anchor.recalibrate": "기준점 재보정",
+    "anchor.move": "기준점 수동 이동",
+    "perf.action": "성능 정리·세이프 모드",
+    "audit.export": "감사 로그 내보내기",
+    "audit.clear": "감사 로그 비우기",
+  },
+};

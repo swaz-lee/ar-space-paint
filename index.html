@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.36.0)</title>
+    <title>AR 공간 플랫폼 (v0.37.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1135,6 +1135,7 @@
         justify-content: space-between;
         gap: 8px;
       }
+      .viewer-top-actions { display: flex; gap: 6px; align-items: center; }
       .viewer-top .badge {
         pointer-events: none;
         max-width: 62%;
@@ -1622,6 +1623,31 @@
           font-size: 9.5px;
         }
       }
+
+      /* ===== 0.37.0 — 권한·잠금·감사 로그 패널 + 잠금 해제 모달 ===== */
+      .security-block { display: flex; flex-direction: column; gap: 6px; padding: 7px; border-radius: 12px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); }
+      .security-block-title { font-size: 11px; font-weight: 700; color: #cfe3f1; }
+      .security-role-chips .chip-btn { font-size: 11px; }
+      #security-pin-current[hidden] { display: none; }
+      .audit-list { display: flex; flex-direction: column; gap: 5px; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; }
+      .audit-row { padding: 6px 8px; border-radius: 9px; background: rgba(255,255,255,0.04); border-left: 3px solid rgba(124,242,156,0.6); }
+      .audit-row.audit-denied { border-left-color: #ff6b6b; background: rgba(255,107,107,0.08); }
+      .audit-row-head { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; font-weight: 700; }
+      .audit-action { color: #e7f0f8; }
+      .audit-time { color: #8ea4b8; font-weight: 600; white-space: nowrap; }
+      .audit-row-body { font-size: 10.5px; line-height: 1.4; color: #b8ccdd; word-break: break-word; }
+      .audit-empty { font-size: 11px; color: #8ea4b8; padding: 4px 2px; }
+      .lock-modal { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(5, 8, 14, 0.72); pointer-events: auto; }
+      .lock-modal[hidden] { display: none; }
+      .lock-card { width: min(320px, 90vw); display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 16px; background: rgba(18, 24, 34, 0.98); border: 1px solid rgba(255,255,255,0.18); box-shadow: 0 14px 50px rgba(0,0,0,0.55); }
+      .lock-card-title { font-size: 13px; font-weight: 700; }
+      .lock-card-msg { font-size: 11px; line-height: 1.45; color: #b8ccdd; }
+      .lock-card-row { display: flex; gap: 6px; }
+      .lock-card-row .text-input { flex: 1 1 auto; min-width: 0; }
+      @media (max-width: 420px) {
+        .dock-btn { padding: 7px 2px; }
+        .dock-btn .dock-label { font-size: 9px; }
+      }
     </style>
     <script type="importmap">
       {
@@ -1676,7 +1702,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.36.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.37.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -2147,6 +2173,47 @@
             </details>
           </div>
 
+          <!-- 0.37.0 권한·잠금·감사 로그 — 역할(RBAC) · 콘솔 PIN 잠금 · 감사 로그 -->
+          <div id="group-security" class="tab-panel security-panel" hidden>
+            <div class="drawer-section-title">권한·잠금·감사 로그 — 역할(RBAC)과 현장 잠금</div>
+            <div class="security-block">
+              <div class="security-block-title">현재 역할</div>
+              <div id="security-role-summary" class="hud-note">현재 역할 · 🛡 관리자</div>
+              <div id="security-role-chips" class="chip-group security-role-chips" role="group" aria-label="역할 선택"></div>
+              <div id="security-role-note" class="hud-note">편집 + 역할·잠금·감사 로그·동기화·좌표 보정 전체 권한</div>
+            </div>
+            <div class="security-block">
+              <div class="security-block-title">관리 콘솔 잠금 (PIN)</div>
+              <input id="security-pin-current" class="text-input" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="현재 PIN (PIN 변경·해제 시)" hidden />
+              <div class="lock-card-row">
+                <input id="security-pin-input" class="text-input" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="새 PIN 숫자 4~8자리" />
+                <button id="btn-security-pin-set" class="chip-btn" type="button">PIN 설정</button>
+              </div>
+              <div class="chip-group" role="group" aria-label="콘솔 잠금">
+                <button id="btn-security-lock" class="chip-btn" type="button" disabled>🔒 지금 잠그기</button>
+                <button id="btn-security-pin-clear" class="chip-btn" type="button">PIN 해제</button>
+              </div>
+              <label class="ctx-field"><span>세션 자동 잠금</span>
+                <select id="security-timeout-select" class="text-input"></select>
+              </label>
+              <div id="security-pin-status" class="hud-note">PIN 없음 — 누구나 관리 콘솔에 들어올 수 있습니다.</div>
+            </div>
+            <div class="security-block">
+              <div class="security-block-title">감사 로그 (Audit Log)</div>
+              <div class="lock-card-row">
+                <input id="audit-filter-input" class="text-input" type="text" maxlength="60" autocomplete="off" placeholder="검색: 대상·행위·메모" />
+                <select id="audit-filter-action" class="text-input" aria-label="행위 필터"></select>
+              </div>
+              <div id="audit-summary" class="hud-note">총 0건</div>
+              <div id="audit-list" class="audit-list"></div>
+              <div class="chip-group" role="group" aria-label="감사 로그 내보내기">
+                <button id="btn-audit-export-json" class="chip-btn" type="button">JSON 내보내기</button>
+                <button id="btn-audit-export-csv" class="chip-btn" type="button">CSV 내보내기</button>
+                <button id="btn-audit-clear" class="chip-btn danger-chip" type="button">기록 비우기</button>
+              </div>
+            </div>
+          </div>
+
             </div>
           </div>
 
@@ -2166,6 +2233,7 @@
             <button id="btn-console-create" class="dock-btn" type="button"><span class="dock-icon">🧰</span><span class="dock-label">제작 도구</span></button>
             <button id="btn-edit-scene" class="dock-btn" type="button"><span class="dock-icon">🎬</span><span class="dock-label">장면·공유</span></button>
             <button id="btn-edit-ai" class="dock-btn" type="button" title="AI 명령 — 자연어로 공간 관리"><span class="dock-icon">🤖</span><span class="dock-label">AI 명령</span></button>
+            <button id="btn-edit-security" class="dock-btn" type="button" title="권한·잠금·감사 로그"><span class="dock-icon">🔐</span><span class="dock-label">권한·감사</span></button>
             <button id="btn-ui-collapse" class="dock-btn dock-collapse" type="button" title="도구함 접기">펼치기</button>
           </div>
 
@@ -2189,7 +2257,10 @@
       <div id="viewer-hud" class="viewer-hud" hidden data-ui-control="true">
         <div class="viewer-top">
           <span id="viewer-mode-label" class="badge">👀 일반 사용자 · 대기 중</span>
-          <button id="btn-viewer-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">모드 전환</button>
+          <div class="viewer-top-actions">
+            <button id="btn-viewer-unlock" class="badge mode-switch-btn" type="button" title="관리 콘솔 잠금 해제" hidden>🔒 잠금 해제</button>
+            <button id="btn-viewer-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">모드 전환</button>
+          </div>
         </div>
         <div class="viewer-status-wrap">
           <div id="viewer-status" class="viewer-status">공간의 광고·안내·위젯·아트를 보고 반응을 느껴 보세요.</div>
@@ -2244,10 +2315,24 @@
       </div>
     </div>
 
+    <!-- 0.37.0 — 콘솔 잠금 해제 모달 -->
+    <div id="lock-modal" class="lock-modal" hidden data-ui-control="true" role="dialog" aria-modal="true" aria-label="관리 콘솔 잠금 해제">
+      <div class="lock-card">
+        <div class="lock-card-title">🔒 관리 콘솔 잠금 해제</div>
+        <div id="lock-message" class="lock-card-msg">관리 콘솔이 잠겨 있습니다 — PIN 을 입력해 잠금을 풀어 주세요.</div>
+        <div class="lock-card-row">
+          <input id="lock-pin-input" class="text-input" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="PIN" aria-label="PIN" />
+          <button id="btn-lock-unlock" class="chip-btn" type="button">잠금 해제</button>
+        </div>
+        <button id="btn-lock-cancel" class="chip-btn" type="button">일반 사용자로 계속 보기</button>
+      </div>
+    </div>
+
     <script type="module">
       import { XRSessionController } from "./src/core/xr-session.js";
       import { HudController } from "./src/ui/hud.js";
       import { AICommandUI } from "./src/ui/ai-command.js";
+      import { SecurityConsoleUI } from "./src/ui/security-console.js";
 
       const containerEl = document.getElementById("app");
       const hudEl = document.getElementById("hud");
@@ -2662,6 +2747,7 @@
       });
 
       let aiUI = null;
+      let securityUI = null;
       controller = new XRSessionController({
         container: containerEl,
         overlayRoot: hudEl,
@@ -2671,6 +2757,7 @@
         onStateChange: (state) => {
           hud.setSessionState(state);
           if (aiUI) aiUI.syncState(state);
+          if (securityUI) securityUI.syncState(state);
         },
         onLongPress: (payload) => {
           hud.showLongPressRing(payload);
@@ -2686,6 +2773,16 @@
           errorBadge.textContent = `오류 · AI 명령 패널 초기화 실패: ${err && err.message ? err.message : err}`;
         }
       }
+      try {
+        securityUI = new SecurityConsoleUI({ controller });
+      } catch (err) {
+        const errorBadge = document.getElementById("error-badge");
+        if (errorBadge) {
+          errorBadge.hidden = false;
+          errorBadge.textContent = `오류 · 권한·감사 패널 초기화 실패: ${err && err.message ? err.message : err}`;
+        }
+      }
+      window.__arPlatform = { controller, hud, get aiUI() { return aiUI; }, get securityUI() { return securityUI; } };
 
       hud.setSessionState(controller.getStateSnapshot());
       hud.showHub();
