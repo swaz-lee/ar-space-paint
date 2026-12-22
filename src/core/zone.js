@@ -277,9 +277,9 @@ export class ZoneManager {
     return true;
   }
 
-  /** 장면 복원 — 이미 검증된 구역 목록으로 통째로 교체하고 id 번호(_seq)를 이어 간다 */
-  restore(zones = []) {
-    this.zones = (zones || []).map((z, index) => ({
+  /** 저장 레코드 하나 → 내부 구역 객체(값 검증 포함) */
+  _fromRecord(z, index = 0) {
+    return {
       id: z.id,
       label: z.label || `${this.config.labelPrefix} ${index + 1}`,
       center: [z.center[0], z.center[1], z.center[2]],
@@ -289,15 +289,54 @@ export class ZoneManager {
       opacity: Number.isFinite(z.opacity) ? Math.min(1, Math.max(0.15, z.opacity)) : 1,
       locked: Boolean(z.locked),
       owner: typeof z.owner === "string" ? z.owner.slice(0, 16) : "",
-    }));
-    this.selectedId = null;
+    };
+  }
+
+  _bumpSeq() {
     let maxSeq = 0;
     for (const zone of this.zones) {
       const m = /^z_(\d+)$/.exec(zone.id);
       if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
     }
     this._seq = Math.max(this._seq, maxSeq);
+  }
+
+  /** 장면 복원 — 이미 검증된 구역 목록으로 통째로 교체하고 id 번호(_seq)를 이어 간다 */
+  restore(zones = []) {
+    this.zones = (zones || []).map((z, index) => this._fromRecord(z, index));
+    this.selectedId = null;
+    this._bumpSeq();
     return this.zones.length;
+  }
+
+  /** 0.36.0 — 되돌리기: 삭제됐던 구역 하나만 원래 순서 자리에 되살린다 */
+  restoreOne(record, index = null) {
+    if (!record || !record.id) return null;
+    if (this.get(record.id)) return this.get(record.id);
+    const zone = this._fromRecord(record, this.zones.length);
+    if (Number.isInteger(index) && index >= 0 && index < this.zones.length) this.zones.splice(index, 0, zone);
+    else this.zones.push(zone);
+    this._bumpSeq();
+    return zone;
+  }
+
+  /** 0.36.0 — 되돌리기/다시 실행: 살아 있는 구역의 바뀐 필드만 덮어쓴다 */
+  applyHistoryPatch(id, fields = {}) {
+    const zone = this.get(id);
+    if (!zone) return null;
+    const f = fields || {};
+    if ("label" in f) {
+      const text = String(f.label || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, this.obbConfig.nameMaxLength);
+      if (text) zone.label = text;
+    }
+    if ("center" in f && Array.isArray(f.center)) zone.center = [f.center[0], f.center[1], f.center[2]];
+    if ("size" in f && Array.isArray(f.size)) zone.size = [Number(f.size[0]) || zone.size[0], Number(f.size[1]) || zone.size[1], Number(f.size[2]) || zone.size[2]];
+    if ("rotationY" in f && Number.isFinite(f.rotationY)) zone.rotationY = normalizeAngle(f.rotationY);
+    if ("color" in f && typeof f.color === "string" && /^#[0-9a-fA-F]{6}$/.test(f.color)) zone.color = f.color.toLowerCase();
+    if ("opacity" in f && Number.isFinite(f.opacity)) zone.opacity = Math.min(1, Math.max(0.15, f.opacity));
+    if ("locked" in f) zone.locked = Boolean(f.locked);
+    if ("owner" in f) zone.owner = typeof f.owner === "string" ? f.owner.slice(0, 16) : "";
+    return zone;
   }
 
   /**

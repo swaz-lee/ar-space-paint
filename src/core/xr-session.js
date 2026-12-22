@@ -3023,12 +3023,12 @@ export class XRSessionController {
 
   // ===================== 되돌리기 · 색/굵기 · 지우개 (0.9.0) =====================
 
-  /** 이력에 쌓을 장면 데이터 — 획 레코드는 구조 공유, 구역·개체는 복제 */
+  /** 이력에 쌓을 장면 데이터 — 획 레코드는 구조 공유, 구역·개체는 복제(개체에는 runtime 표시 포함) */
   _captureHistoryState() {
     return createSceneSnapshot({
       strokes: this.strokeManager.exportStrokesCached(),
       zones: this.zoneManager.list(),
-      entities: this.entityManager.list(),
+      entities: this.entityManager.listForHistory(),
       slate: this.slateManager.captureState(),
     });
   }
@@ -3041,7 +3041,7 @@ export class XRSessionController {
     return this.history.summary();
   }
 
-  /** 이력 상태를 장면에 붙인다(획은 다시 만들어 붙이고, 구역·개체는 그대로 교체) */
+  /** 이력 상태를 장면에 붙인다(획은 다시 만들어 붙이고, 구역·개체는 그대로 교체) — 0.36.0부터는 델타가 없는 예전 호출용 fallback */
   _applyHistoryState(state) {
     if (!state) return false;
     this._finishCurrentStrokeAndUnlock();
@@ -3058,13 +3058,71 @@ export class XRSessionController {
     return true;
   }
 
+  /**
+   * 0.36.0 — 되돌리기/다시 실행은 델타가 가리키는 항목·필드만 되돌린다.
+   * 그 동작이 만지지 않은 개체(특히 스스로 움직이는 개체)의 위치·모션 시간·자세는 건드리지 않는다.
+   */
+  _applyHistoryPatch(patch, direction = "undo") {
+    if (!patch) return false;
+    const undo = direction !== "redo";
+    this._finishCurrentStrokeAndUnlock();
+
+    // 획 — 불변 레코드라 새로 생긴 것만 지우고, 사라진 것만 제자리에 되살린다
+    const strokes = patch.strokes || {};
+    const strokeAdds = undo ? strokes.removed || [] : strokes.added || [];
+    const strokeRemoves = undo ? strokes.added || [] : strokes.removed || [];
+    for (const entry of strokeRemoves) this.strokeManager.removeById(entry.item.id);
+    for (const entry of [...strokeAdds].sort((a, b) => a.index - b.index)) {
+      this.strokeManager.addRecord(entry.item, entry.index);
+    }
+
+    // 구역 → 개체 순서(개체가 구역을 참조하므로 구역을 먼저 되살린다)
+    const zones = patch.zones || {};
+    const zoneAdds = undo ? zones.removed || [] : zones.added || [];
+    const zoneRemoves = undo ? zones.added || [] : zones.removed || [];
+    const zoneUpdates = zones.updated || [];
+    for (const entry of [...zoneAdds].sort((a, b) => a.index - b.index)) {
+      this.zoneManager.restoreOne(entry.item, entry.index);
+    }
+    for (const entry of zoneRemoves) this.zoneManager.remove(entry.item.id);
+    for (const update of zoneUpdates) {
+      this.zoneManager.applyHistoryPatch(update.id, undo ? update.before : update.after);
+    }
+
+    const entities = patch.entities || {};
+    const entityAdds = undo ? entities.removed || [] : entities.added || [];
+    const entityRemoves = undo ? entities.added || [] : entities.removed || [];
+    const entityUpdates = entities.updated || [];
+    for (const entry of [...entityAdds].sort((a, b) => a.index - b.index)) {
+      this.entityManager.restoreOne(entry.item, entry.index);
+    }
+    for (const entry of entityRemoves) this.entityManager.remove(entry.item.id);
+    for (const update of entityUpdates) {
+      this.entityManager.applyHistoryPatch(update.id, undo ? update.before : update.after, {
+        runtime: undo ? update.beforeRuntime : update.afterRuntime,
+      });
+    }
+
+    if (patch.slate) {
+      const slateState = undo ? patch.slate.before : patch.slate.after;
+      if (slateState) this.slateManager.applyCapturedState(slateState);
+    }
+
+    this._syncObjects();
+    this._syncSlateMesh();
+    this._touchScene();
+    this._emitState();
+    return true;
+  }
+
   undoHistory() {
     const result = this.history.undo();
     if (!result) {
       this._status("되돌릴 작업이 없습니다.");
       return false;
     }
-    this._applyHistoryState(result.state);
+    if (result.patch) this._applyHistoryPatch(result.patch, "undo");
+    else this._applyHistoryState(result.state);
     this._status(`되돌렸습니다 — ${result.label} 취소 (남은 이력 ${this.history.index}단계)`);
     return true;
   }
@@ -3075,7 +3133,8 @@ export class XRSessionController {
       this._status("다시 실행할 작업이 없습니다.");
       return false;
     }
-    this._applyHistoryState(result.state);
+    if (result.patch) this._applyHistoryPatch(result.patch, "redo");
+    else this._applyHistoryState(result.state);
     this._status(`다시 실행했습니다 — ${result.label}`);
     return true;
   }

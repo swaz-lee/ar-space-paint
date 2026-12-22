@@ -62,6 +62,8 @@ export class EntityManager {
     this.entities = [];
     this.selectedId = null;
     this._seq = 0;
+    // 0.36.0 — 삭제되는 순간의 살아 있던 값(움직이는 개체의 현재 위치·모션 시간). 되돌리기로 되살릴 때 마지막 상태로 복귀시킨다
+    this._removedTail = new Map();
   }
 
   _nextId() {
@@ -95,6 +97,43 @@ export class EntityManager {
       modelParts: normalizeModelParts(e.modelParts),
       clip: normalizeClip(e.clip),
     }));
+  }
+
+  _historyRecord(e) {
+    return {
+      id: e.id,
+      kind: e.kind,
+      center: [e.center[0], e.center[1], e.center[2]],
+      size: [e.size[0], e.size[1], e.size[2]],
+      zoneId: e.zoneId,
+      motion: e.motion,
+      motionPlaying: Boolean(e.motionPlaying),
+      motionTime: e.motionTime,
+      trigger: e.trigger ? { ...e.trigger } : null,
+      rotationY: e.pose ? e.pose.rotationY : 0,
+      rotationX: e.pose ? e.pose.rotationX || 0 : 0,
+      rotationZ: e.pose ? e.pose.rotationZ || 0 : 0,
+      scaleMul: e.pose ? e.pose.scaleMul : 1,
+      billboard: Boolean(e.pose && e.pose.billboard),
+      text: e.text ? { ...e.text } : null,
+      hidden: Boolean(e.hidden),
+      category: normalizeCategory(e.category, e.kind),
+      motionPolicy: e.motionPolicy || null,
+      imageId: e.imageId || null,
+      modelId: e.modelId || null,
+      modelStyle: normalizeModelStyle(e.modelStyle),
+      modelParts: normalizeModelParts(e.modelParts),
+      clip: normalizeClip(e.clip),
+      runtime: Boolean(e.motion && e.motionPlaying),
+    };
+  }
+
+  /**
+   * 0.36.0 — 이력용 레코드. list() 와 같은 모양에 `runtime`(지금 모션 재생 중이라 매 프레임 값이 바뀌는 개체)
+   * 표시를 더한다. 되돌리기 델타가 움직이는 개체의 현재 위치·모션 시간을 건드리지 않도록 구분하는 데 쓴다.
+   */
+  listForHistory() {
+    return this.entities.map((e) => this._historyRecord(e));
   }
 
   count() {
@@ -412,57 +451,171 @@ export class EntityManager {
   remove(id) {
     const index = this.entities.findIndex((e) => e.id === id);
     if (index === -1) return false;
-    this.entities.splice(index, 1);
+    const [removed] = this.entities.splice(index, 1);
+    this._removedTail.set(id, this._historyRecord(removed));
     if (this.selectedId === id) this.selectedId = null;
     return true;
   }
 
   removeAll() {
+    for (const entity of this.entities) this._removedTail.set(entity.id, this._historyRecord(entity));
     this.entities = [];
     this.selectedId = null;
     return true;
   }
 
-  /** 장면 복원 — 검증·월드 변환이 끝난 개체 목록으로 통째로 교체한다 */
-  restore(entities = []) {
-    this.entities = (entities || []).map((e) => {
-      const motion = e.motion ? normalizeRig(e.motion) : null;
-      const pose = e.pose || {};
-      return {
-        id: e.id,
-        kind: e.kind,
-        center: [e.center[0], e.center[1], e.center[2]],
-        size: [e.size[0], e.size[1], e.size[2]],
-        zoneId: e.zoneId ?? null,
-        motion,
-        motionPlaying: Boolean(e.motionPlaying),
-        motionTime: Number.isFinite(e.motionTime) ? e.motionTime : 0,
-        motionBase: motion && !motion.path ? [e.center[0], e.center[1], e.center[2]] : null,
-        trigger: normalizeTrigger(e.trigger),
-        pose: {
-          rotationX: Number.isFinite(pose.rotationX) ? pose.rotationX : 0,
-          rotationY: Number.isFinite(pose.rotationY) ? pose.rotationY : 0,
-          rotationZ: Number.isFinite(pose.rotationZ) ? pose.rotationZ : 0,
-          scaleMul: Number.isFinite(pose.scaleMul) ? pose.scaleMul : 1,
-          billboard: Boolean(pose.billboard),
-        },
-        text: normalizeTextSpec(e.text, e.kind),
-        hidden: Boolean(e.hidden),
-        category: normalizeCategory(e.category, e.kind),
-        motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
-        imageId: e.kind === this.config.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
-        modelId: e.kind === this.config.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
-        ...normalizeModelEdit(e),
-      };
-    });
-    this.selectedId = null;
+  /** 저장 레코드 하나 → 내부 개체 객체. pose 는 중첩(e.pose)과 평면(list() 형태의 rotationY 등)을 모두 받는다 */
+  _fromRecord(e) {
+    const motion = e.motion ? normalizeRig(e.motion) : null;
+    const pose = e.pose && typeof e.pose === "object" ? e.pose : {};
+    const pickPose = (key, fallback, validator = Number.isFinite) => {
+      if (validator(pose[key])) return pose[key];
+      if (validator(e[key])) return e[key];
+      return fallback;
+    };
+    return {
+      id: e.id,
+      kind: e.kind,
+      center: [e.center[0], e.center[1], e.center[2]],
+      size: [e.size[0], e.size[1], e.size[2]],
+      zoneId: e.zoneId ?? null,
+      motion,
+      motionPlaying: Boolean(e.motionPlaying),
+      motionTime: Number.isFinite(e.motionTime) ? e.motionTime : 0,
+      motionBase: motion && !motion.path ? [e.center[0], e.center[1], e.center[2]] : null,
+      trigger: normalizeTrigger(e.trigger),
+      pose: {
+        rotationX: pickPose("rotationX", 0),
+        rotationY: pickPose("rotationY", 0),
+        rotationZ: pickPose("rotationZ", 0),
+        scaleMul: pickPose("scaleMul", 1),
+        billboard: Boolean(pose.billboard ?? e.billboard),
+      },
+      text: normalizeTextSpec(e.text, e.kind),
+      hidden: Boolean(e.hidden),
+      category: normalizeCategory(e.category, e.kind),
+      motionPolicy: Object.values(MOTION_CONFIG.POLICIES).includes(e.motionPolicy) ? e.motionPolicy : null,
+      imageId: e.kind === this.config.KINDS.IMAGE && typeof e.imageId === "string" && e.imageId ? e.imageId : null,
+      modelId: e.kind === this.config.KINDS.MODEL && typeof e.modelId === "string" && e.modelId ? e.modelId : null,
+      ...normalizeModelEdit(e),
+    };
+  }
+
+  _bumpSeq() {
     let maxSeq = 0;
     for (const entity of this.entities) {
       const m = /^e_(\d+)$/.exec(entity.id);
       if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
     }
     this._seq = Math.max(this._seq, maxSeq);
+  }
+
+  /** 장면 복원 — 검증·월드 변환이 끝난 개체 목록으로 통째로 교체한다 */
+  restore(entities = []) {
+    // 통째로 바뀌기 직전 살아 있던 값은 되돌리기 복구용으로 남겨 둔다
+    for (const entity of this.entities) this._removedTail.set(entity.id, this._historyRecord(entity));
+    this.entities = (entities || []).map((e) => this._fromRecord(e));
+    this.selectedId = null;
+    this._bumpSeq();
     return this.entities.length;
+  }
+
+  /** 0.36.0 — 되돌리기: 삭제됐던 개체 하나만 원래 순서 자리에 되살린다(다른 개체는 그대로) */
+  restoreOne(record, index = null) {
+    if (!record || !record.id) return null;
+    if (this.get(record.id)) return this.get(record.id);
+    // 삭제 직전에 살아 있던 값(움직이는 개체의 현재 위치·모션 시간·재생 여부)이 있으면 그것으로 되살린다
+    const tail = this._removedTail.get(record.id);
+    const merged = tail
+      ? {
+          ...record,
+          center: tail.center,
+          motionTime: tail.motionTime,
+          motionPlaying: record.motion ? tail.motionPlaying : false,
+          rotationX: tail.rotationX,
+          rotationY: tail.rotationY,
+          rotationZ: tail.rotationZ,
+          scaleMul: tail.scaleMul,
+          billboard: tail.billboard,
+          hidden: tail.hidden,
+        }
+      : record;
+    this._removedTail.delete(record.id);
+    const entity = this._fromRecord(merged);
+    if (Number.isInteger(index) && index >= 0 && index < this.entities.length) this.entities.splice(index, 0, entity);
+    else this.entities.push(entity);
+    this._bumpSeq();
+    return entity;
+  }
+
+  /**
+   * 0.36.0 — 되돌리기/다시 실행: 살아 있는 개체를 다시 만들지 않고 바뀐 필드만 덮어쓴다.
+   * motion 이 바뀌면 그 쪽 상태가 '재생 중(runtime)'이었는지에 맞춰 재생 여부를 맞춘다.
+   */
+  applyHistoryPatch(id, fields = {}, { runtime = null } = {}) {
+    const entity = this.get(id);
+    if (!entity) return null;
+    const poseKeys = ["rotationX", "rotationY", "rotationZ", "scaleMul", "billboard"];
+    const runtimeKeys = ["center", "motionTime", ...poseKeys];
+    // 지금 이 개체가 움직이는 중이라면, motion 자체를 바꾸는 패치가 아닌 한
+    // 엔진이 소유한 현재 위치·시간·자세에는 손대지 않는다(일시정지 시점에 기록된 값이 나중 재실행으로 튀어 들어오는 것 방지).
+    const movingNow = Boolean(entity.motion && entity.motionPlaying);
+    const motionChanging = "motion" in (fields || {});
+    const f = {};
+    for (const [key, value] of Object.entries(fields || {})) {
+      if (movingNow && !motionChanging && runtimeKeys.includes(key)) continue;
+      f[key] = value;
+    }
+
+    if ("kind" in f && f.kind) entity.kind = f.kind;
+    if ("center" in f && Array.isArray(f.center)) entity.center = [f.center[0], f.center[1], f.center[2]];
+    if ("size" in f && Array.isArray(f.size)) entity.size = [f.size[0], f.size[1], f.size[2]];
+    if ("zoneId" in f) entity.zoneId = f.zoneId ?? null;
+    if ("trigger" in f) entity.trigger = normalizeTrigger(f.trigger);
+    if ("text" in f) entity.text = normalizeTextSpec(f.text, entity.kind);
+    if ("hidden" in f) entity.hidden = Boolean(f.hidden);
+    if ("category" in f) entity.category = normalizeCategory(f.category, entity.kind);
+    if ("motionPolicy" in f) {
+      entity.motionPolicy = Object.values(MOTION_CONFIG.POLICIES).includes(f.motionPolicy) ? f.motionPolicy : null;
+    }
+    if ("imageId" in f) entity.imageId = entity.kind === this.config.KINDS.IMAGE && typeof f.imageId === "string" && f.imageId ? f.imageId : null;
+    if ("modelId" in f) entity.modelId = entity.kind === this.config.KINDS.MODEL && typeof f.modelId === "string" && f.modelId ? f.modelId : null;
+    if ("modelStyle" in f) entity.modelStyle = normalizeModelStyle(f.modelStyle);
+    if ("modelParts" in f) entity.modelParts = normalizeModelParts(f.modelParts);
+    if ("clip" in f) entity.clip = normalizeClip(f.clip);
+    if ("motionTime" in f && Number.isFinite(f.motionTime)) entity.motionTime = f.motionTime;
+
+    if ("motion" in f) {
+      const rig = f.motion ? normalizeRig(f.motion) : null;
+      if (!rig) {
+        entity.motion = null;
+        entity.motionBase = null;
+        entity.motionTime = 0;
+        entity.motionPlaying = false;
+      } else {
+        const hadMotion = Boolean(entity.motion);
+        entity.motion = rig;
+        if (hadMotion) {
+          entity.motionBase = rig.path ? null : entity.motionBase || [...entity.center];
+        } else {
+          entity.motionBase = rig.path ? null : [...entity.center];
+          entity.motionTime = 0;
+        }
+        entity.motionPlaying = runtime === null ? true : Boolean(runtime);
+      }
+    }
+
+    if (poseKeys.some((key) => key in f)) {
+      const current = entity.pose || { ...DEFAULT_POSE };
+      entity.pose = {
+        rotationX: Number.isFinite(f.rotationX) ? f.rotationX : current.rotationX || 0,
+        rotationY: Number.isFinite(f.rotationY) ? f.rotationY : current.rotationY || 0,
+        rotationZ: Number.isFinite(f.rotationZ) ? f.rotationZ : current.rotationZ || 0,
+        scaleMul: Number.isFinite(f.scaleMul) ? f.scaleMul : current.scaleMul || 1,
+        billboard: f.billboard === undefined ? Boolean(current.billboard) : Boolean(f.billboard),
+      };
+    }
+    return entity;
   }
 
   /** 모션(경로+레이어 조합) 붙이기 — 예전 단일 프리셋 객체도 rig 로 정규화해 받는다 */

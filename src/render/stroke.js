@@ -444,6 +444,44 @@ export class StrokeManager {
   }
 
   /**
+   * 저장 레코드 하나로 획 하나를 만들어 목록의 index 자리에 끼워 넣는다(0.36.0).
+   * 장면 복원·되돌리기·다시 실행이 모두 이 하나의 경로를 쓴다.
+   */
+  _addStrokeFromRecord(item, index = null) {
+    const localPoints = (item.points || [])
+      .filter((pt) => pt && (Array.isArray(pt) || typeof pt === "object"))
+      .map((pt) => (Array.isArray(pt) ? [pt[0], pt[1], pt[2]] : [pt.x, pt.y, pt.z]))
+      .filter((pt) => pt.every((v) => Number.isFinite(v)));
+    if (localPoints.length < STROKE_DEFAULTS.minPointsForLine) return null;
+
+    const brush = { ...STROKE_DEFAULTS.brush, ...(item.brush || {}) };
+    if (Array.isArray(brush.pressureProfile)) brush.pressureProfile = brush.pressureProfile.map(clamp01);
+    const objects = this._createStrokeScene(brush);
+    this.parentGroup.add(objects.strokeGroup);
+    const worldPoints = localPoints.map((pt) => this.anchorManager.localToWorld(pt));
+    const pressures = objects.usesPressure
+      ? localPoints.map((_, i) => {
+          const profile = brush.pressureProfile || [];
+          if (i < profile.length) return clamp01(profile[i]);
+          return profile.length ? clamp01(profile[profile.length - 1]) : 0.5;
+        })
+      : null;
+    const stroke = {
+      id: item.id || `s_restored_${this.strokes.length + 1}`,
+      brush,
+      localPoints,
+      worldPoints,
+      pressures,
+      ...objects,
+    };
+    objects.strokeGroup.userData.strokeId = stroke.id;
+    this._syncGeometry(stroke);
+    if (Number.isInteger(index) && index >= 0 && index < this.strokes.length) this.strokes.splice(index, 0, stroke);
+    else this.strokes.push(stroke);
+    return stroke;
+  }
+
+  /**
    * 장면 복원 — 현재 앵커 원점 기준 로컬 좌표 목록으로 선 객체를 다시 만든다(앵커는 건드리지 않음).
    * 반환값: 복원한 선 개수
    */
@@ -460,38 +498,16 @@ export class StrokeManager {
 
     let restored = 0;
     for (const item of list || []) {
-      const localPoints = (item.points || [])
-        .filter((pt) => pt && (Array.isArray(pt) || typeof pt === "object"))
-        .map((pt) => (Array.isArray(pt) ? [pt[0], pt[1], pt[2]] : [pt.x, pt.y, pt.z]))
-        .filter((pt) => pt.every((v) => Number.isFinite(v)));
-      if (localPoints.length < STROKE_DEFAULTS.minPointsForLine) continue;
-
-      const brush = { ...STROKE_DEFAULTS.brush, ...(item.brush || {}) };
-      if (Array.isArray(brush.pressureProfile)) brush.pressureProfile = brush.pressureProfile.map(clamp01);
-      const objects = this._createStrokeScene(brush);
-      this.parentGroup.add(objects.strokeGroup);
-      const worldPoints = localPoints.map((pt) => this.anchorManager.localToWorld(pt));
-      const pressures = objects.usesPressure
-        ? localPoints.map((_, index) => {
-            const profile = brush.pressureProfile || [];
-            if (index < profile.length) return clamp01(profile[index]);
-            return profile.length ? clamp01(profile[profile.length - 1]) : 0.5;
-          })
-        : null;
-      const stroke = {
-        id: item.id || `s_restored_${restored + 1}`,
-        brush,
-        localPoints,
-        worldPoints,
-        pressures,
-        ...objects,
-      };
-      objects.strokeGroup.userData.strokeId = stroke.id;
-      this._syncGeometry(stroke);
-      this.strokes.push(stroke);
-      restored += 1;
+      if (this._addStrokeFromRecord(item)) restored += 1;
     }
     return restored;
+  }
+
+  /** 0.36.0 — 이력 되돌리기/다시 실행: 완성된 획 하나만 되살린다(다른 획·화면은 건드리지 않음) */
+  addRecord(item, index = null) {
+    if (!item) return null;
+    if (this.strokes.some((stroke) => stroke.id === item.id)) return null;
+    return this._addStrokeFromRecord(item, index);
   }
 
   _syncGeometry(stroke) {

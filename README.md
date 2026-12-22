@@ -1,6 +1,30 @@
-# AR 공간 플랫폼 — AI 명령 인터페이스 (Tool-Calling Layer) v0.35.0
+# AR 공간 플랫폼 — 개별 개체 되돌리기(델타 이력) v0.36.0
 
 > 저장소·URL(`ar-space-paint`)은 그대로 두고 UI 표기는 중립적인 **AR 공간 플랫폼(AR Space Platform)** 으로 정리했습니다(이름은 승주 님이 직접 정할 수 있게 열어 둠).
+
+v0.36.0은 **되돌리기/다시 실행을 전체 스냅샷 복원에서 개별 항목 델타 패치로 바꾼 수정 버전**입니다 — 스스로 움직이는 개체나 사용자가 건드리지 않은 개체가 되돌리기에 휩쓸려 예전 위치·모션 시각으로 되감기던 문제를 고칩니다.
+`APP_VERSION 0.36.0` · `SCHEMA_VERSION 8` (저장 형식 변화 없음 — 기존 v8 장면을 그대로 엽니다)
+
+## 0.36.0에 달라진 것 — 개별 객체 되돌리기 (Targeted Delta Undo/Redo)
+
+| 구분 | 이전 (v0.35.0) | 지금 (v0.36.0) |
+| --- | --- | --- |
+| 이력 단계 | 동작마다 장면 전체 스냅샷 | 직전 기준 스냅샷과 비교한 **델타 패치**(추가/삭제된 항목, 바뀐 항목의 바뀐 필드만) |
+| 되돌리기/다시 실행 | `zoneManager.removeAll()` · `entityManager.removeAll()` 후 전체 재생성 + `strokeManager.restoreStrokes(전체)` | 패치가 가리키는 항목·필드만 — `restoreOne`/`removeById`/`applyHistoryPatch`/`addRecord` |
+| 움직이는 개체 | 마지막 기록 시점의 `center`·`motionTime`·`pose` 로 되감김 | `runtime`(모션 재생 중) 표시가 붙은 쪽의 프레임 갱신 필드는 **비교·복원에서 제외** — 현재 위치·재생 시간 그대로 계속 |
+| 삭제된 개체 되살리기 | 스냅샷의 옛 값 | 삭제 직전 살아 있던 값(`_removedTail`)으로 복원해 움직이던 개체는 그 자리에서 이어 재생 |
+| AI 명령 되돌리기 | `undoHistory()` → 전체 복원 | 같은 델타 되돌리기 — 그 계획이 만진 구역·개체·반응만 되돌림 |
+| 함께 고친 버그 | 전체 복원이 `pose`(회전·배율·빌보드)를 잃어버림(`restore` 가 `e.pose`만 읽고 `list()`의 평면 필드는 무시) | `_fromRecord` 가 중첩 `pose`·평면 `rotationY` 등 두 형식을 모두 읽고, 델타 패치는 바뀐 필드만 덮어씀 |
+| 구조적 동작 | — | `전체 지우기`·`구역·개체 전체 삭제`·`전체 개체 숨김` 도 델타(삭제/추가된 전항목 + 바뀐 필드)로 기록되어 한 단계로 되돌아감. 템플릿/장면 불러오기는 기존처럼 이력 새로 시작 |
+
+- 구현: `src/core/history.js`(`diffSceneSnapshots`·`diffItemList`·`ENTITY_RUNTIME_FIELDS`·`HistoryManager` 가 단계별 `patch` 보관), `src/core/entity.js`(`listForHistory`·`restoreOne`·`applyHistoryPatch`·`_removedTail`), `src/core/zone.js`(`restoreOne`·`applyHistoryPatch`), `src/render/stroke.js`(`addRecord`·`_addStrokeFromRecord`), `src/core/xr-session.js`(`_applyHistoryPatch`, `undoHistory`/`redoHistory`).
+- 제외 필드: `center` · `motionTime` · `rotationX/Y/Z` · `scaleMul` · `billboard`(그 쪽 스냅샷이 `runtime` 일 때만). 정지 개체·정지된 개체의 편집은 예전처럼 before/after 가 모두 기록된다.
+- 검증: 헤드리스 테스트 **1733개 통과** (기존 1679 + 0.36.0 54개 추가 — 델타 유닛, 움직이는 개체 보호, 연속 편집 독립 되돌리기, 일시정지/재개, 삭제 복구, 모션 레이어/초기화, AI 계획·`scene.undo`, 획, 전체 숨김/전체 삭제). `cd .dev && node test.mjs`.
+- 알려진 한계: 연쇄 규칙(`chains`)·이미지/모델 자산(`assets`/`models`)은 기존처럼 이력 델타에 포함하지 않는다(구역·개체 참조만 되돌아감). 템플릿·장면 JSON 불러오기는 이력을 새로 시작한다.
+
+---
+
+## v0.35.0 — AI 명령 인터페이스 (Tool-Calling Layer)
 
 v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 — 결정론적 하단 엔진(구역·충돌·권한·보정·이력·렌더링)은 그대로 두고, 자연어 명령은 **검증된 Tool Registry 도구 호출(toolCalls)** 로만 상태를 바꿉니다.
 `APP_VERSION 0.35.0` · `SCHEMA_VERSION 8` (저장 형식 변화 없음 — 기존 v8 장면을 그대로 엽니다)

@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장, AI 명령 인터페이스 상수 정의
 
-export const APP_VERSION = "0.35.0";
+export const APP_VERSION = "0.36.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
@@ -104,7 +104,8 @@ export const SLATE_CONFIG = {
 };
 
 /**
- * 되돌리기 이력(0.9.0) — 장면 데이터 스냅샷을 쌓는다. 획 레코드는 구조 공유되어 점 배열이 복제되지 않는다.
+ * 되돌리기 이력(0.9.0, 0.36.0 델타 패치) — 단계마다 직전 기준 스냅샷과의 바뀐 항목·필드만 델타로 쌓는다.
+ * 획 레코드는 구조 공유되어 점 배열이 복제되지 않는다.
  */
 export const HISTORY_CONFIG = {
   maxSteps: 20,
