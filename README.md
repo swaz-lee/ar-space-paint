@@ -1,4 +1,39 @@
-# AR 공간 플랫폼 — 개별 개체 되돌리기(델타 이력) v0.36.0
+# AR 공간 플랫폼 — 새벽 4인 토론 고도화 v0.37.0 ~ v0.41.0 (거버넌스 · 동기화 · AI 계층 · 현장 안정성 · UX QA)
+
+> 저장소·URL(`ar-space-paint`)과 UI 표기 **AR 공간 플랫폼** 은 그대로입니다. `APP_VERSION 0.41.0` · `SCHEMA_VERSION 8` (저장 형식 변화 없음 — 기존 v8 장면·localStorage 데이터를 그대로 엽니다).
+
+2026-12-23 새벽, 승주 님 위임("더더욱 토론해서 발전시켜놔줄래? … 7시쯤 올테니 그전까지 토론하고 수정하고 발전시켜줘")으로
+4인 토론(PM·시스템 아키텍트·현장 기술자·서비스 전략가) → 설계 → 구현 → 헤드리스 테스트 → 배포를 6라운드 반복했습니다.
+
+| 버전 | 라운드 | 핵심 계약·기능 | 테스트(누적) |
+| --- | --- | --- | --- |
+| **v0.37.0** | 1. 권한·보안·감사 | **RBAC 역할**(일반 사용자/편집자/관리자/현장 기술자, `can(capability)` 단일 판단) · **관리 콘솔 PIN 잠금**(솔트+SHA-256, 시도 5회 제한 30초, 세션 타임아웃 자동 잠금, 잠그면 일반 사용자 뷰로 내려감) · **감사 로그**(시간·역할·행위·대상·전후 요약, 검색·행위 필터, JSON/CSV 내보내기, 최대 300건) · 도크 [🔐 권한·감사] 탭 + 뷰어 [🔒 잠금 해제] 모달 | 1805 |
+| **v0.38.0** | 2. 동기화·패치 교환 | **어댑터 계약** `LocalSceneAdapter`(기본) / `RemoteSceneAdapter`(HTTP 계약 구현·**서버 미연동**, endpoint 없으면 항상 `not_connected`, 409 충돌 계약) · **변경분(Patch) v1** 3-way 미니 기준(`before/after` 필드) 내보내기·가져오기 · **필드 단위 충돌 미리보기 + 병합**(로컬 유지 / 들어오는 값) · 움직이는 개체 런타임 필드는 패치에서 제외 | 1862 |
+| **v0.39.0** | 3. AI 명령 계층 | **연쇄 규칙 AI 도구 4종** `chain.list/create/toggle/delete`(+내장 파서) · **이력 델타에 연쇄 규칙 포함**(undo/redo로 규칙 생성·토글·삭제 복구) · **`entity.style` 확장**(배너 배경색, 모델 재질 프리셋·거칠기·금속성·발광) · **회전 OBB 충돌 검사**(SAT 바닥 사각형, 구역 이탈 포함) · **외부 LLM 어댑터 계약 v2**(Gemini `responseSchema`·functionDeclarations, OpenAI tools, 검증 파이프라인·오류 코드) · AI 쓰기 도구 RBAC 연동 | 1914 |
+| **v0.40.0** | 4. 현장 안정성 | **앵커 신뢰도 점수(0~100)** — 정확도·GPS 표본 흔들림(드리프트)·보정량·갱신 경과, 안내 문구 · 뷰어엔 최소 배지 1개(`📡 위치 기준 …`), 기술자 콘솔엔 상세 진단 · **성능 예산 가드**(개체·구역·획·점·모델·자산·추정 메모리·fps, warn/over 경고) · **세이프 모드**(그림·모델·포스터 숨김, 데이터 유지) · **오래된 획 정리**(25% 덜어내기, 되돌리기 1단계·감사) · 프레임 루프 세션 자동 잠금 확인 | 1950 |
+| **v0.41.0** | 5. 온보딩·IA·통합 QA | 허브 안내문(권한·감사·역할·PIN·Patch 반영) · 뷰어 상단 배지 줄바꿈(CSS) · 390px 도크 8버튼 라벨 규칙 · 뷰어 HUD 무결성 테스트 · UI element id 배선 QA(중복 id 0) · 새 사용자 여정 통합 테스트(템플릿→AI→Patch→GPS→PIN 잠금→감사) · 라이브 검증·스크린샷 | 1971 |
+
+### v0.37.0 ~ v0.41.0 새 파일·모듈
+
+| 파일 | 역할 |
+| --- | --- |
+| `src/core/governance.js` | RBAC 역할·권한 행렬, `SecurityManager`(PIN 해시·잠금·시도 제한·세션 타임아웃), `AuditLog`(기록·필터·JSON/CSV) |
+| `src/ui/security-console.js` | [🔐 권한·감사] 패널 UI + 잠금 해제 모달 |
+| `src/core/sync-adapter.js` | 어댑터 계약(`syncAdapterContract`), Local/Remote 어댑터, `createScenePatch`/`parseScenePatch`/`previewPatchMerge`/`mergePatchIntoScene` |
+| `src/ui/sync-panel.js` | 장면·공유 탭의 [🔄 동기화·변경분(Patch)] UI(미리보기·충돌 목록·정책 선택·병합/취소) |
+| `src/core/entity-obb.js` | 회전 개체 바닥 OBB(SAT) 충돌·구역 OBB 이탈 검사 |
+| `src/core/field-health.js` | `evaluateAnchorConfidence`(신뢰도·드리프트), `evaluatePerfBudget`(성능 예산·제안) |
+| `src/config.js` | `GOVERNANCE_CONFIG`, `FIELD_CONFIG` 추가 (기존 `AI_COMMAND_CONFIG`·`SCENE_CONFIG` 유지) |
+
+### 정직한 범위 표시 (가짜 서버/가짜 성공 없음)
+
+- **원격 동기화 서버**: 미연동. `RemoteSceneAdapter` 는 계약과 실제 HTTP 요청 코드만 있으며, endpoint 가 없으면 모든 호출이 `not_connected` 로 실패합니다. 실시간 동시 편집(CRDT/프레즌스)은 아직 아닙니다 — 리비전 기반 비동기 Patch 교환입니다.
+- **계정 인증·서버 RBAC**: 미연동. PIN 잠금은 이 브라우저(localStorage)에 솔트+SHA-256 해시로 저장하는 **로컬 잠금 문**이며, 실제 인증·권한 발급은 상용 서버(OAuth)가 맡습니다. `SecurityManager.setRole` 이 서버가 내려준 역할을 받는 자리입니다.
+- **외부 LLM**: 계약·요청 코드·JSON 스키마만 준비. 사용자가 키를 저장하고 [외부 AI로 해석]을 누를 때만 한 번 요청하며, 자동 전송·자동 실행은 없습니다. 실제 Gemini/OpenAI 호출 검증은 사용자 키가 있어야 합니다.
+- **실공간 앵커링**: 웹 MVP 범위 — GPS 정확도·표본 흔들림으로 추정한 신뢰도이며, ARCore/ARKit 앵커·클라우드 VPS/SLAM 신뢰도는 실기기 WebXR 과제입니다.
+- **레이아웃/스크롤**: 390×844 모바일 브라우저에서 확인했고, Safari/iOS 미검증 항목은 정리 문서 참고.
+
+---
 
 > 저장소·URL(`ar-space-paint`)은 그대로 두고 UI 표기는 중립적인 **AR 공간 플랫폼(AR Space Platform)** 으로 정리했습니다(이름은 승주 님이 직접 정할 수 있게 열어 둠).
 

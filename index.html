@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.40.0)</title>
+    <title>AR 공간 플랫폼 (v0.41.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1133,7 +1133,8 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
+        flex-wrap: wrap;
+        gap: 6px 8px;
       }
       .viewer-top-actions { display: flex; gap: 6px; align-items: center; }
       .viewer-top .badge {
@@ -1667,7 +1668,7 @@
 
       /* ===== 0.40.0 — 앵커 신뢰도 배지 + 성능 예산 ===== */
       .viewer-anchor-chip[hidden] { display: none; }
-      .viewer-anchor-chip { font-size: 10.5px; pointer-events: none; }
+      .viewer-anchor-chip { font-size: 10.5px; pointer-events: none; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .viewer-anchor-chip.level-good { border-color: rgba(124, 242, 156, 0.55); color: #d9ffe4; }
       .viewer-anchor-chip.level-fair { border-color: rgba(255, 209, 102, 0.55); color: #fff1cc; }
       .viewer-anchor-chip.level-poor { border-color: rgba(255, 107, 107, 0.65); color: #ffdada; }
@@ -1700,7 +1701,7 @@
             <button id="btn-hub-mode-admin" class="hub-role" type="button" data-hub-mode="admin">
               <span class="hub-role-icon">🛠</span>
               <strong>관리자 · 설계자 · 기술자</strong>
-              <span>공간 관리 콘솔 · 구역·권한·충돌 정책 · 개체 인벤토리 · 좌표 보정 · 제작 도구</span>
+              <span>공간 관리 콘솔 · 구역·개체·좌표 보정·제작 도구 + 권한·잠금·감사 로그 · 변경분(Patch) · AI 명령</span>
             </button>
           </div>
           <div id="hub-templates" class="hub-templates">
@@ -1722,13 +1723,13 @@
             <button id="btn-hub-ar" class="action-btn secondary" type="button">AR로 시작</button>
             <button id="btn-hub-close" class="chip-btn" type="button">닫기</button>
           </div>
-          <div id="hub-note" class="hub-note">역할을 고르면 그 모드로 열립니다. 고르지 않고 시작하면 관리자·설계자·기술자 모드(공간 관리 콘솔)로 엽니다.</div>
+          <div id="hub-note" class="hub-note">역할을 고르면 그 모드로 열립니다. 고르지 않고 시작하면 관리자·설계자·기술자 모드(공간 관리 콘솔)로 엽니다. 현장에서는 [🔐 권한·감사] 탭에서 역할(편집자 / 관리자 / 현장 기술자)을 고르고 PIN 잠금을 걸 수 있습니다.</div>
         </div>
       </div>
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.40.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.41.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
