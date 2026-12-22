@@ -42,6 +42,7 @@ import {
   DOCK_FAVORITE_CONFIG,
   MODEL_OPTIMIZE_CONFIG,
   ROOM_CONFIG,
+  AI_COMMAND_CONFIG,
   APP_VERSION,
   SCHEMA_VERSION,
 } from "../config.js";
@@ -206,6 +207,19 @@ import {
 import { SceneManager } from "../render/scene.js";
 import { StrokeManager, smoothPointEMA } from "../render/stroke.js";
 import { PointerInputManager } from "../input/pointer.js";
+import {
+  parseBuiltinCommand,
+  previewPlan as previewAIPlanContract,
+  executePlan as executeAIPlanContract,
+} from "./ai-tools.js";
+import {
+  loadLLMConfig,
+  saveLLMConfig,
+  clearLLMConfig,
+  describeLLMConfig,
+  isExternalConfigured,
+  requestExternalPlan,
+} from "./ai-llm.js";
 
 const TAP_MOVE_THRESHOLD = SESSION_CONFIG.tapMoveThresholdNdc; // NDC 기준 — 이보다 적게 움직이면 '탭'으로 본다
 const WARNING_FLASH_MS = 1500;
@@ -371,6 +385,14 @@ export class XRSessionController {
     this._lastXrRoomAt = 0;
     // AR 공간 플랫폼 2축 구조 (0.29.0) — 일반 사용자 뷰(viewer) / 관리자·설계자·기술자 콘솔(admin)
     this.platformMode = PLATFORM_MODES.ADMIN;
+    // AI 명령 인터페이스 (0.35.0) — 도구 호출 계획의 실행 기록(장면과 분리: 저장하지 않음)과 외부 AI 설정 요약
+    this._aiLog = [];
+    this._aiLogSeq = 0;
+    {
+      const externalConfig = loadLLMConfig(this.storage);
+      this._aiExternalSummary = describeLLMConfig(externalConfig);
+      this._aiExternalConfigured = isExternalConfigured(externalConfig);
+    }
     // 0.33.0 — 지난 번에 켜고 끈 카테고리·레이어를 기억해 그대로 다시 연다
     const initialViewerFilter = loadViewerFilter(this.storage);
     this.viewerCategories = initialViewerFilter.categories;
@@ -641,6 +663,11 @@ export class XRSessionController {
       diagnostics: this._lastDiagnostics ? { text: this._lastDiagnostics.text, copied: Boolean(this._lastDiagnostics.copied) } : null,
       clearZonesArmed: Boolean(this._pendingClearZonesUntil && Date.now() < this._pendingClearZonesUntil),
       geoFineStep: Boolean(this.geoFineStep),
+      ai: {
+        log: (this._aiLog || []).map((entry) => ({ ...entry })),
+        externalSummary: this._aiExternalSummary || AI_COMMAND_CONFIG.notice,
+        externalConfigured: Boolean(this._aiExternalConfigured),
+      },
     };
   }
 
@@ -1089,6 +1116,78 @@ export class XRSessionController {
     this._emitState();
     this._status(copied ? `진단 정보를 클립보드에 복사했습니다 — ${text}` : `진단 정보 — ${text}`);
     return { text, copied };
+  }
+
+  // ===================== AI 명령 인터페이스 (0.35.0) =====================
+  //  AI(내장 결정론적 파서 또는 선택 사항인 외부 LLM)는 Tool Registry 의 도구 호출(toolCalls)로만 상태를 바꾼다.
+  //  흐름: planAICommand(자연어→도구 호출) → previewAIPlan(dry-run 검증) → [실행] → executeAIPlan(이력에 기록, Undo 가능).
+
+  /** 내장 결정론적 한/영 파서 — 키 없이 오프라인으로 명령을 도구 호출 계획으로 바꾼다 */
+  planAICommand(text) {
+    return parseBuiltinCommand(this, text);
+  }
+
+  /** 계획 dry-run 미리보기 — 정규화된 params·대상·경고·충돌을 돌려준다(상태는 바꾸지 않는다) */
+  previewAIPlan(plan) {
+    return previewAIPlanContract(this, plan);
+  }
+
+  /** 계획 실행 — 모든 호출을 재검증한 뒤 순서대로 실행하고, 쓰기 도구가 있으면 이력에 한 번 기록한다(명령 하나 = 되돌리기 한 단계) */
+  executeAIPlan(plan, { preview = null } = {}) {
+    const outcome = executeAIPlanContract(this, plan, { preview });
+    if (outcome && outcome.ok) {
+      this._aiLogSeq += 1;
+      this._aiLog.unshift({
+        id: `ai_${this._aiLogSeq}`,
+        at: Date.now(),
+        input: plan && plan.input ? plan.input : "",
+        source: plan && plan.source ? plan.source : "builtin",
+        title: (plan && plan.title) || "명령",
+        summary: outcome.message || "",
+        readOnly: Boolean(outcome.readOnly),
+        undoRecorded: Boolean(outcome.undoRecorded),
+      });
+      if (this._aiLog.length > AI_COMMAND_CONFIG.maxLogEntries) this._aiLog.length = AI_COMMAND_CONFIG.maxLogEntries;
+      this._emitStateOnly();
+    }
+    return outcome;
+  }
+
+  getAILog() {
+    return (this._aiLog || []).map((entry) => ({ ...entry }));
+  }
+
+  /** 선택 사항인 외부 LLM 으로 명령 해석 — 설정돼 있을 때만, 사용자가 요청할 때만 한 번 보낸다 */
+  async planAICommandExternal(text) {
+    const config = loadLLMConfig(this.storage);
+    return requestExternalPlan(this, config, text);
+  }
+
+  getExternalAIConfig() {
+    const config = loadLLMConfig(this.storage);
+    return { config, summary: describeLLMConfig(config), configured: isExternalConfigured(config) };
+  }
+
+  /** 외부 AI 설정 저장(브라우저 localStorage 전용) — apiKey 를 비우면 저장된 키 유지 */
+  saveExternalAIConfig(input = {}) {
+    const saved = saveLLMConfig(this.storage, input);
+    this._aiExternalSummary = describeLLMConfig(saved);
+    this._aiExternalConfigured = isExternalConfigured(saved);
+    this._emitStateOnly();
+    return {
+      config: { ...saved, apiKey: undefined },
+      summary: this._aiExternalSummary,
+      configured: this._aiExternalConfigured,
+      saved: Boolean(saved.saved),
+    };
+  }
+
+  clearExternalAIConfig() {
+    const cleared = clearLLMConfig(this.storage);
+    this._aiExternalSummary = describeLLMConfig(cleared);
+    this._aiExternalConfigured = false;
+    this._emitStateOnly();
+    return { config: cleared, summary: this._aiExternalSummary, configured: false };
   }
 
   /** 선택 개체의 카테고리(광고·안내·위젯·아트) 변경 — 뷰어 카테고리 필터의 축 */

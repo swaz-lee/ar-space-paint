@@ -1,9 +1,29 @@
-# AR 공간 플랫폼 — 가상 사용자 5라운드 완료: 5라운드 반응 표시·접근성·상태 라벨·1cm 입력 (0.34.0)
+# AR 공간 플랫폼 — AI 명령 인터페이스 (Tool-Calling Layer) v0.35.0
 
 > 저장소·URL(`ar-space-paint`)은 그대로 두고 UI 표기는 중립적인 **AR 공간 플랫폼(AR Space Platform)** 으로 정리했습니다(이름은 승주 님이 직접 정할 수 있게 열어 둠).
 
-기존 v0.29.0의 2축 구조(일반 사용자 뷰 / 관리자·설계자·기술자 공간 관리 콘솔) 위에, 4명의 가상 사용자(일반 사용자 A·B, 관리자 C, 기술자 D)가 실제로 써 보며 찾은 불편함을 5라운드에 걸쳐 고쳤습니다.
-`APP_VERSION 0.34.0` · `SCHEMA_VERSION 8`
+v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 — 결정론적 하단 엔진(구역·충돌·권한·보정·이력·렌더링)은 그대로 두고, 자연어 명령은 **검증된 Tool Registry 도구 호출(toolCalls)** 로만 상태를 바꿉니다.
+`APP_VERSION 0.35.0` · `SCHEMA_VERSION 8` (저장 형식 변화 없음 — 기존 v8 장면을 그대로 엽니다)
+
+## 0.35.0에 새로 생긴 것 — AI 명령 인터페이스 (Tool-Calling Layer)
+
+| 구성 | 내용 |
+| --- | --- |
+| **Tool Registry** (`src/core/ai-tools.js`) | 19개 도구: `zone.list/create/update/delete` · `entity.list/create/update/delete/transform/style` · `trigger.set/clear` · `layer.visibility` · `scene.summary/switchMode/applyTemplate/undo/save` · `diagnostics.inspect`. 각 도구는 JSON Schema(타입·enum·필수·`additionalProperties:false`)와 `write/history/requiresRunning` 메타를 가진다 |
+| **검증(가드레일)** | `validateToolCall`(dry-run) → 정규화된 params·대상·preview·warnings·conflicts 반환. unknown tool · invalid params · 구역/개체 충돌(resolvePlacement·OBB SAT) · 잠긴 구역(`locked`) · 남의 구역/구역 안 개체(`foreign_owner`) · 일반 사용자 뷰 쓰기 차단(`viewer_mode`) · 세션 미실행(`not_running`) |
+| **실행기** | `previewPlan` → `[실행]` → `executePlan`. 실행 직전 모든 호출을 **다시 검증**하고 순서대로 엔진 메서드로 실행하며, 쓰기 명령 하나는 기존 이력에 **한 단계**만 기록한다(명령 하나 = 되돌리기 하나). |
+| **내장 결정론적 파서** | 키 없이 오프라인 동작. 한국어·영어 명령을 도구 호출 JSON 으로 변환하고, 모호한 입력("숨겨줘"·"반응 설정해줘")은 질문+제안 칩을 돌려준다. |
+| **외부 LLM 훅(선택)** | `src/core/ai-llm.js` — BYO Gemini / OpenAI 호환 JSON 엔드포인트. 설정(제공자·엔드포인트·모델·API 키)은 **브라우저 localStorage(`ar_space_paint:v2:aiExternal`)에만** 저장하고, `[외부 AI로 해석]`을 누를 때 한 번만 요청한다. 응답 JSON 은 Tool Registry 로 엄격 검증(깨진 JSON·허용되지 않은 도구·잘못된 params·개수 초과 → 계획 전체 거부). |
+| **모바일 관리 UI** (`src/ui/ai-command.js`) | 관리자 콘솔 도크에 **🤖 AI 명령** 탭(내부 상태: `AI_COMMAND_CONFIG.tabMode="ai"`). 입력 + 예시 칩 4종(안내 위젯 추가·광고 숨기기·장면 요약·진단 확인) → **Plan Preview Card**(도구 호출·대상·정규화 JSON·경고·충돌) → **[실행]/[취소]** → 결과 카드·실행 기록·[되돌리기]. 읽기 전용 질의는 바로 결과 표시. 접이식 `외부 AI 연결 설정`(기본 비활성·키는 비밀번호 입력). |
+| **일반 사용자 뷰** | AI 명령은 관리자 콘솔(`#hud .hud-bottom-column`) 안에만 있고, 일반 사용자 뷰(`#viewer-hud`)에는 어떤 AI·관리 UI 도 없다. |
+
+- 검증: 헤드리스 테스트 **1679개 통과** (기존 1474 + 0.35.0 205개 추가). `cd .dev && node test.mjs`.
+- 변경 파일: `index.html`, `src/config.js`, `src/core/xr-session.js`, `src/ui/hud.js`, 
+  신규 `src/core/ai-tools.js`, `src/core/ai-llm.js`, `src/ui/ai-command.js`.
+- 알려진 한계: 템플릿/장면 JSON 불러오기는 기존과 같이 이력을 새로 시작한다(`scene.applyTemplate` 은 되돌리기 불가 — preview 경고에 명시). 외부 LLM 응답 품질은 모델·키에 의존하며, 자동 전송·자동 실행은 하지 않는다. `layer.visibility`·`scene.switchMode` 는 장면 데이터가 아니라 뷰어 필터/모드라 이력에 남지 않는다.
+- 제미나이 리뷰용 정리 문서: `downloads/AR_공간_플랫폼_v0.35.0_AI명령인터페이스_정리.md`
+
+---
 
 ## 0.34.0에 달라진 것 — 5라운드: 반응 표시 목록·접근성·숨김 상태 라벨·1cm 수치 입력·진단 스냅
 

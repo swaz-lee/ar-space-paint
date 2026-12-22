@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.34.0)</title>
+    <title>AR 공간 플랫폼 (v0.35.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1382,6 +1382,228 @@
           font-size: 12px;
         }
       }
+      /* ===== 0.35.0 AI 명령 패널 ===== */
+      .tab-panel.ai-panel {
+        align-items: stretch;
+        text-align: left;
+        gap: 7px;
+      }
+      .tab-panel.ai-panel[hidden],
+      .tab-panel.ai-panel.is-hidden {
+        display: none;
+      }
+      .ai-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .ai-badge {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 999px;
+        border: 1px solid rgba(92, 225, 230, 0.45);
+        color: #9ff3f6;
+        background: rgba(92, 225, 230, 0.1);
+        white-space: nowrap;
+      }
+      .ai-input-row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        width: 100%;
+      }
+      .ai-input-row .text-input {
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: none;
+        text-align: left;
+      }
+      .ai-plan-btn {
+        flex: 0 0 auto;
+      }
+      .ai-chips,
+      .ai-suggestions {
+        justify-content: flex-start;
+      }
+      .ai-card {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 9px;
+        border-radius: 14px;
+        border: 1px solid rgba(92, 225, 230, 0.5);
+        background: rgba(14, 20, 28, 0.96);
+        pointer-events: auto;
+        text-align: left;
+        width: 100%;
+      }
+      .ai-card-muted {
+        border-color: rgba(255, 255, 255, 0.22);
+      }
+      .ai-card-blocked,
+      .ai-result-card.ai-card-blocked {
+        border-color: rgba(255, 77, 94, 0.65);
+      }
+      .ai-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .ai-card-title {
+        font-size: 12px;
+        font-weight: 800;
+        color: #e8eef6;
+      }
+      .ai-card-summary {
+        font-size: 11px;
+        color: #cfe3f1;
+        line-height: 1.4;
+      }
+      .ai-step {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 7px;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      .ai-step-blocked {
+        border-color: rgba(255, 77, 94, 0.55);
+      }
+      .ai-step-title {
+        font-size: 11.5px;
+        font-weight: 800;
+        color: #9ff3f6;
+      }
+      .ai-step-preview {
+        font-size: 11px;
+        color: #e8eef6;
+        font-weight: 600;
+      }
+      .ai-step-target,
+      .ai-hint,
+      .ai-result-note {
+        font-size: 10.5px;
+        color: #9fb0c8;
+      }
+      .ai-code {
+        margin: 0;
+        padding: 6px 7px;
+        border-radius: 8px;
+        background: rgba(6, 10, 16, 0.85);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        color: #cfe3f1;
+        font-size: 10px;
+        line-height: 1.35;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 120px;
+        overflow: auto;
+        user-select: text;
+      }
+      .ai-warning {
+        font-size: 10.5px;
+        color: #ffd166;
+        line-height: 1.35;
+      }
+      .ai-conflict {
+        font-size: 10.5px;
+        color: #ff8a95;
+        line-height: 1.35;
+      }
+      .ai-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .ai-run-btn {
+        background: #5ce1e6;
+        color: #091017;
+        border-color: #9ff3f6;
+        font-weight: 800;
+      }
+      .ai-result-card {
+        border-color: rgba(124, 242, 156, 0.5);
+      }
+      .ai-result-line {
+        font-size: 11px;
+        color: #e8eef6;
+        line-height: 1.4;
+        word-break: break-word;
+      }
+      .ai-log-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .ai-log {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        width: 100%;
+        max-height: 110px;
+        overflow-y: auto;
+      }
+      .ai-log-row {
+        padding: 4px 6px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.04);
+      }
+      .ai-log-line {
+        font-size: 10px;
+        color: #b9c8d9;
+        line-height: 1.35;
+        word-break: break-word;
+      }
+      .ai-log-empty {
+        text-align: left;
+      }
+      .ai-card .chip-btn {
+        pointer-events: auto;
+      }
+      .ai-external {
+        width: 100%;
+        font-size: 11px;
+        color: #cfe3f1;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+        padding-top: 6px;
+      }
+      .ai-external summary {
+        cursor: pointer;
+        font-weight: 700;
+        color: #9fb0c8;
+        font-size: 10.5px;
+        line-height: 1.4;
+      }
+      .ai-external-body {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding-top: 6px;
+      }
+      .ai-external-body .ctx-field {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .ai-external-body .ctx-field span {
+        flex: 0 0 58px;
+        font-size: 10.5px;
+        color: #9fb0c8;
+      }
+      .ai-external-body .ctx-field .text-input {
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: none;
+        text-align: left;
+      }
     </style>
     <script type="importmap">
       {
@@ -1436,7 +1658,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.34.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.35.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -1861,6 +2083,52 @@
             <div id="scene-status" class="hud-note">장면 · 아직 저장 없음</div>
           </div>
 
+          <!-- 0.35.0 AI 명령 인터페이스 — 자연어 → Tool Registry 검증 → Plan Preview → [실행]/[취소] -->
+          <div id="group-ai" class="tab-panel ai-panel" hidden>
+            <div class="ai-head">
+              <div class="drawer-section-title">AI 명령 — 자연어를 검증된 도구 호출로</div>
+              <span id="ai-planner-badge" class="ai-badge">내장 파서 · 키 없이 동작</span>
+            </div>
+            <div class="ai-input-row">
+              <input id="ai-command-input" class="text-input" type="text" maxlength="240" placeholder="예: 안내 위젯 추가해줘" autocomplete="off" enterkeyhint="send" aria-label="AI 명령 입력" />
+              <button id="btn-ai-plan" class="chip-btn ai-plan-btn" type="button">명령 해석</button>
+            </div>
+            <div id="ai-example-chips" class="chip-group ai-chips" role="group" aria-label="예시 명령">
+              <button class="chip-btn ai-chip" type="button" data-ai-example="guideWidget" data-ai-command="안내 위젯 추가해줘">안내 위젯 추가</button>
+              <button class="chip-btn ai-chip" type="button" data-ai-example="hideAd" data-ai-command="광고 레이어 숨겨줘">광고 숨기기</button>
+              <button class="chip-btn ai-chip" type="button" data-ai-example="summary" data-ai-command="현재 장면 요약해줘">장면 요약</button>
+              <button class="chip-btn ai-chip" type="button" data-ai-example="diagnostics" data-ai-command="진단 정보 보여줘">진단 확인</button>
+            </div>
+            <div id="ai-preview" class="ai-preview" hidden aria-live="polite"></div>
+            <div id="ai-result" class="ai-result" hidden aria-live="polite"></div>
+            <div class="ai-log-head">
+              <span class="drawer-section-title">실행 기록</span>
+              <button id="btn-ai-undo" class="chip-btn" type="button" disabled>되돌리기</button>
+            </div>
+            <div id="ai-log" class="ai-log"></div>
+            <details id="ai-external" class="ai-external">
+              <summary id="ai-external-summary">외부 AI 연결 설정 — 나중에 Gemini API 연결 가능 · 기본 내장 파서로 키 없이 동작</summary>
+              <div class="ai-external-body">
+                <div id="ai-external-notice" class="hud-note">키는 이 브라우저(localStorage)에만 저장되며 저장소·서버로 자동 전송하지 않습니다. [외부 AI로 해석]을 누를 때만 입력한 명령과 도구 스키마가 설정한 엔드포인트로 전송됩니다.</div>
+                <label class="ctx-field"><span>제공자</span>
+                  <select id="ai-provider" class="text-input">
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai-compatible">OpenAI 호환 JSON 엔드포인트</option>
+                  </select>
+                </label>
+                <label class="ctx-field"><span>엔드포인트</span><input id="ai-endpoint" class="text-input" type="url" inputmode="url" autocomplete="off" placeholder="https://generativelanguage.googleapis.com/v1beta" /></label>
+                <label class="ctx-field"><span>모델</span><input id="ai-model" class="text-input" type="text" autocomplete="off" placeholder="gemini-2.0-flash" /></label>
+                <label class="ctx-field"><span>API 키</span><input id="ai-api-key" class="text-input" type="password" autocomplete="off" placeholder="비워 두면 저장된 키 유지" /></label>
+                <div class="chip-group" role="group" aria-label="외부 AI 설정">
+                  <button id="btn-ai-save-external" class="chip-btn" type="button">저장</button>
+                  <button id="btn-ai-clear-external" class="chip-btn" type="button">키 삭제</button>
+                  <button id="btn-ai-external-run" class="chip-btn" type="button">외부 AI로 해석</button>
+                </div>
+                <div id="ai-external-status" class="hud-note">연결 안 됨 — 내장 파서로 동작합니다.</div>
+              </div>
+            </details>
+          </div>
+
             </div>
           </div>
 
@@ -1879,6 +2147,7 @@
             <button id="btn-edit-anchor" class="dock-btn" type="button"><span class="dock-icon">🎯</span><span class="dock-label">좌표 보정</span></button>
             <button id="btn-console-create" class="dock-btn" type="button"><span class="dock-icon">🧰</span><span class="dock-label">제작 도구</span></button>
             <button id="btn-edit-scene" class="dock-btn" type="button"><span class="dock-icon">🎬</span><span class="dock-label">장면·공유</span></button>
+            <button id="btn-edit-ai" class="dock-btn" type="button" title="AI 명령 — 자연어로 공간 관리"><span class="dock-icon">🤖</span><span class="dock-label">AI 명령</span></button>
             <button id="btn-ui-collapse" class="dock-btn dock-collapse" type="button" title="도구함 접기">펼치기</button>
           </div>
 
@@ -1960,6 +2229,7 @@
     <script type="module">
       import { XRSessionController } from "./src/core/xr-session.js";
       import { HudController } from "./src/ui/hud.js";
+      import { AICommandUI } from "./src/ui/ai-command.js";
 
       const containerEl = document.getElementById("app");
       const hudEl = document.getElementById("hud");
@@ -2373,6 +2643,7 @@
         },
       });
 
+      let aiUI = null;
       controller = new XRSessionController({
         container: containerEl,
         overlayRoot: hudEl,
@@ -2381,11 +2652,22 @@
         },
         onStateChange: (state) => {
           hud.setSessionState(state);
+          if (aiUI) aiUI.syncState(state);
         },
         onLongPress: (payload) => {
           hud.showLongPressRing(payload);
         },
       });
+
+      try {
+        aiUI = new AICommandUI({ controller });
+      } catch (err) {
+        const errorBadge = document.getElementById("error-badge");
+        if (errorBadge) {
+          errorBadge.hidden = false;
+          errorBadge.textContent = `오류 · AI 명령 패널 초기화 실패: ${err && err.message ? err.message : err}`;
+        }
+      }
 
       hud.setSessionState(controller.getStateSnapshot());
       hud.showHub();

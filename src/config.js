@@ -1,6 +1,6 @@
-// [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장 상수 정의
+// [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장, AI 명령 인터페이스 상수 정의
 
-export const APP_VERSION = "0.34.0";
+export const APP_VERSION = "0.35.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
@@ -959,5 +959,46 @@ export const SELECTION_CONFIG = {
   kindLabels: { entity: "개체", zone: "구역", stroke: "그린 선" },
   positionStepMeters: 0.05,
   sizeStepMeters: 0.05,
+};
+
+/**
+ * AI 명령 인터페이스 (0.35.0) — 하이브리드 AI-네이티브 구조.
+ *  - 결정론적 하단 엔진(구역·충돌·권한·이력·렌더링)은 그대로. AI 는 반드시 Tool Registry 의
+ *    검증된 도구 호출(toolCalls)을 통해서만 상태를 바꾼다.
+ *  - 기본은 키 없이 동작하는 내장 결정론적 파서. 외부 LLM(Gemini / OpenAI 호환)은 선택 사항이며
+ *    설정(키 포함)은 이 브라우저 localStorage 에만 저장하고 자동으로 아무 곳에도 보내지 않는다.
+ */
+export const AI_COMMAND_CONFIG = {
+  tabMode: "ai", // 도크의 AI 명령 탭(엔진 EDIT_MODES 와 분리된 HUD 전용 모드 값)
+  storageKey: "ar_space_paint:v2:aiExternal", // 브라우저 localStorage 전용 — 장면 JSON·저장소에 넣지 않는다
+  maxCommandLength: 240,
+  maxPlanTools: 4,
+  maxLogEntries: 8,
+  maxPromptChars: 12000,
+  builtinLabel: "내장 파서 · 키 없이 동작",
+  externalLabel: "외부 AI 연결됨",
+  notice: "나중에 Gemini API 연결 가능 · 기본 내장 파서로 키 없이 동작",
+  privacyNotice:
+    "키는 이 브라우저(localStorage)에만 저장되며 저장소·서버로 자동 전송하지 않습니다. [외부 AI로 해석]을 누를 때만 입력한 명령과 도구 스키마가 설정한 엔드포인트로 전송됩니다.",
+  providers: [
+    {
+      id: "gemini",
+      label: "Google Gemini",
+      defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta",
+      defaultModel: "gemini-2.0-flash",
+    },
+    {
+      id: "openai-compatible",
+      label: "OpenAI 호환 JSON 엔드포인트",
+      defaultEndpoint: "https://api.openai.com/v1",
+      defaultModel: "gpt-4o-mini",
+    },
+  ],
+  exampleChips: [
+    { id: "guideWidget", label: "안내 위젯 추가", command: "안내 위젯 추가해줘" },
+    { id: "hideAd", label: "광고 숨기기", command: "광고 레이어 숨겨줘" },
+    { id: "summary", label: "장면 요약", command: "현재 장면 요약해줘" },
+    { id: "diagnostics", label: "진단 확인", command: "진단 정보 보여줘" },
+  ],
 };
 
