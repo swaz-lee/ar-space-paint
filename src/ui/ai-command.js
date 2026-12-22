@@ -334,6 +334,11 @@ export class AICommandUI {
       card.appendChild(row);
     }
     this.previewEl.appendChild(card);
+    if (typeof this.previewEl.scrollIntoView === "function") {
+      try {
+        this.previewEl.scrollIntoView({ block: "nearest" });
+      } catch (_) {}
+    }
   }
 
   /** Plan Preview Card — 정확한 구조화 도구 호출(toolCalls)·대상·경고·충돌 + [실행]/[취소] */
@@ -353,6 +358,26 @@ export class AICommandUI {
     const summary = preview.summary || plan.summary || "";
     if (summary) card.appendChild(this._make("div", "ai-card-summary", summary));
 
+    // 모바일 세로 화면에서 스크롤 없이 바로 누를 수 있게 [실행]/[취소]를 카드 위쪽에 둔다
+    const actions = this._make("div", "ai-actions");
+    if (preview.canExecute) {
+      const runBtn = this._make("button", "chip-btn ai-run-btn", "실행");
+      runBtn.type = "button";
+      runBtn.dataset.aiAction = "run";
+      actions.appendChild(runBtn);
+    }
+    const cancelBtn = this._make("button", "chip-btn", "취소");
+    cancelBtn.type = "button";
+    cancelBtn.dataset.aiAction = "cancel";
+    actions.appendChild(cancelBtn);
+    if (preview.canExecute) {
+      actions.appendChild(this._make("span", "ai-hint", "실행 후 [되돌리기]로 되돌릴 수 있습니다"));
+    }
+    card.appendChild(actions);
+    if (!preview.canExecute) {
+      card.appendChild(this._make("div", "ai-conflict", "⛔ 충돌/오류가 있어 실행할 수 없습니다 — [취소] 후 명령을 고쳐 주세요."));
+    }
+
     const steps = Array.isArray(preview.steps) ? preview.steps : [];
     steps.forEach((step, index) => {
       const block = this._make("div", `ai-step${step.ok ? "" : " ai-step-blocked"}`);
@@ -361,8 +386,6 @@ export class AICommandUI {
       );
       if (step.preview) block.appendChild(this._make("div", "ai-step-preview", step.preview));
       if (step.targetLabel) block.appendChild(this._make("div", "ai-step-target", `대상: ${step.targetLabel}`));
-      const code = this._make("pre", "ai-code", JSON.stringify({ tool: step.tool, params: step.params }, null, 2));
-      block.appendChild(code);
       for (const warning of step.warnings || []) {
         block.appendChild(this._make("div", "ai-warning", `⚠ ${warning}`));
       }
@@ -372,28 +395,15 @@ export class AICommandUI {
       if (step.error && (!step.conflicts || step.conflicts.length === 0)) {
         block.appendChild(this._make("div", "ai-conflict", `⛔ ${step.error.message}`));
       }
+      block.appendChild(this._make("pre", "ai-code", JSON.stringify({ tool: step.tool, params: step.params }, null, 2)));
       card.appendChild(block);
     });
-
-    const actions = this._make("div", "ai-actions");
-    if (preview.canExecute) {
-      const runBtn = this._make("button", "chip-btn ai-run-btn", "실행");
-      runBtn.type = "button";
-      runBtn.dataset.aiAction = "run";
-      actions.appendChild(runBtn);
-    } else {
-      card.appendChild(this._make("div", "ai-conflict", "⛔ 충돌/오류가 있어 실행할 수 없습니다 — [취소] 후 명령을 고쳐 주세요."));
-    }
-    const cancelBtn = this._make("button", "chip-btn", "취소");
-    cancelBtn.type = "button";
-    cancelBtn.dataset.aiAction = "cancel";
-    actions.appendChild(cancelBtn);
-    if (preview.canExecute) {
-      const undoHint = this._make("span", "ai-hint", "실행 후 [되돌리기]로 되돌릴 수 있습니다");
-      actions.appendChild(undoHint);
-    }
-    card.appendChild(actions);
     this.previewEl.appendChild(card);
+    if (typeof this.previewEl.scrollIntoView === "function") {
+      try {
+        this.previewEl.scrollIntoView({ block: "nearest" });
+      } catch (_) {}
+    }
   }
 
   /** 실행 결과 카드 — 읽기 전용 질의의 답도 여기에 나온다 */
