@@ -219,6 +219,7 @@ import {
   describeLLMConfig,
   isExternalConfigured,
   requestExternalPlan,
+  describeLLMAdapterContract,
 } from "./ai-llm.js";
 import {
   SecurityManager,
@@ -228,6 +229,8 @@ import {
   roleCapabilities,
   ROLE_IDS,
 } from "./governance.js";
+import { checkEntityRotationFit as checkEntityRotationFitRule, entityFootprint, footprintsOverlap } from "./entity-obb.js";
+import { normalizeChainRule } from "./chain.js";
 import {
   LocalSceneAdapter,
   RemoteSceneAdapter,
@@ -1629,6 +1632,11 @@ export class XRSessionController {
     };
   }
 
+  /** 0.39.0 — 외부 LLM 어댑터 계약(요청·응답 스키마·검증 파이프라인) — 리뷰·연동용 */
+  getExternalAIContract() {
+    return describeLLMAdapterContract();
+  }
+
   clearExternalAIConfig() {
     const cleared = clearLLMConfig(this.storage);
     this._aiExternalSummary = describeLLMConfig(cleared);
@@ -2006,6 +2014,15 @@ export class XRSessionController {
         return false;
       }
     } else if (drag.mode === "rotate" && result.pose) {
+      // 0.39.0 — 회전 뒤 바닥 OBB 가 이웃 개체·구역과 겹치면 경고한다(수동 드래그는 막지 않고 알린다)
+      const fit = this.checkEntityRotationFit(entity, { rotationY: result.pose.rotationY });
+      if (fit.length > 0) {
+        this._flashWarning({
+          entityIds: fit.filter((item) => item.type === "entity").map((item) => item.id),
+          zoneIds: fit.filter((item) => item.type === "zone").map((item) => item.id),
+          message: `회전 주의 — ${fit.map((item) => item.label).join(", ")} 와(과) 겹칩니다.`,
+        });
+      }
       this.entityManager.setPose(entity.id, result.pose);
     }
     drag.changed = true;
@@ -3476,6 +3493,7 @@ export class XRSessionController {
       strokes: this.strokeManager.exportStrokesCached(),
       zones: this.zoneManager.list(),
       entities: this.entityManager.listForHistory(),
+      chains: this.chains,
       slate: this.slateManager.captureState(),
     });
   }
@@ -3581,6 +3599,28 @@ export class XRSessionController {
       this.entityManager.applyHistoryPatch(update.id, undo ? update.before : update.after, {
         runtime: undo ? update.beforeRuntime : update.afterRuntime,
       });
+    }
+
+    // 0.39.0 — 연쇄 규칙 델타: 추가·삭제·필드(토글/내용) 되돌리기
+    const chainsPatch = patch.chains || null;
+    if (chainsPatch) {
+      const chainAdds = undo ? chainsPatch.removed || [] : chainsPatch.added || [];
+      const chainRemoves = undo ? chainsPatch.added || [] : chainsPatch.removed || [];
+      for (const entry of chainRemoves) this.chains = this.chains.filter((rule) => rule.id !== entry.item.id);
+      for (const entry of [...chainAdds].sort((a, b) => a.index - b.index)) {
+        if (!this.chains.some((rule) => rule.id === entry.item.id)) {
+          const at = Math.min(Math.max(0, entry.index), this.chains.length);
+          this.chains.splice(at, 0, JSON.parse(JSON.stringify(entry.item)));
+        }
+      }
+      for (const update of chainsPatch.updated || []) {
+        const rule = this.chains.find((item) => item.id === update.id);
+        if (!rule) continue;
+        const fields = undo ? update.before : update.after;
+        for (const key of Object.keys(fields)) rule[key] = JSON.parse(JSON.stringify(fields[key]));
+      }
+      this.chainEngine.reset();
+      this.chainEngine.pruneTo(this.chains);
     }
 
     if (patch.slate) {
@@ -4581,9 +4621,12 @@ export class XRSessionController {
       this._status(`연쇄 규칙은 ${CHAIN_CONFIG.maxRules}개까지입니다 — [연쇄 지움]으로 정리한 뒤 다시 만들어 주세요.`);
       return null;
     }
+    function whenLabelOf(r) {
+      return CHAIN_CONFIG.eventLabels[r.when.type] || r.when.type;
+    }
     this.chains.push(rule);
     this.chainEngine.reset();
-    this._recordHistory("연쇄 규칙");
+    this._recordHistory("연쇄 규칙", { action: "chain.change", target: rule.id, before: `규칙 ${this.chains.length - 1}개`, after: `규칙 ${this.chains.length}개 · ${whenLabelOf(rule)} → ${rule.actions.map((a) => CHAIN_CONFIG.actionLabels[a.kind] || a.kind).join("/")}` });
     this._syncObjects();
     this._touchScene();
     const whenLabel = CHAIN_CONFIG.eventLabels[rule.when.type] || rule.when.type;
@@ -4596,6 +4639,92 @@ export class XRSessionController {
     return rule;
   }
 
+  /**
+   * 0.39.0 — 연쇄 규칙을 직접 만든다(AI 도구·향후 관리 UI 공용). 규칙은 normalizeChainRule 로 검증한다.
+   * raw: { trigger, zoneId?, entityId?, actions:[{kind, targetId?, value?}], cooldownMs?, once?, enabled? }
+   */
+  addChainRule(raw = {}, { record = true } = {}) {
+    if (!this._guard("edit", "chain.change", { target: "new" })) return { ok: false, code: "forbidden" };
+    if (this.chains.length >= CHAIN_CONFIG.maxRules) {
+      return { ok: false, code: "limit", message: `연쇄 규칙은 ${CHAIN_CONFIG.maxRules}개까지입니다.` };
+    }
+    const zoneIds = new Set(this.zoneManager.list().map((z) => z.id));
+    const entityIds = new Set(this.entityManager.list().map((e) => e.id));
+    const ruleInput = {
+      id: `c_${this.chains.length + 1}_${Date.now().toString(36)}`,
+      enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
+      when: { type: raw.trigger || raw.when?.type, zoneId: raw.zoneId ?? null, entityId: raw.entityId ?? null },
+      actions: raw.actions || [],
+      cooldownMs: raw.cooldownMs === undefined ? CHAIN_CONFIG.defaultCooldownMs : raw.cooldownMs,
+      once: Boolean(raw.once),
+    };
+    const rule = normalizeChainRule(ruleInput, { zoneIds, entityIds });
+    if (!rule) {
+      return { ok: false, code: "invalid_rule", message: "연쇄 규칙을 해석하지 못했습니다 — 트리거(구역/개체)와 동작 대상을 확인해 주세요." };
+    }
+    this.chains.push(rule);
+    this.chainEngine.reset();
+    this.chainEngine.pruneTo(this.chains);
+    const auditInfo = {
+      action: "chain.change",
+      target: rule.id,
+      before: `규칙 ${this.chains.length - 1}개`,
+      after: `규칙 ${this.chains.length}개 · ${CHAIN_CONFIG.eventLabels[rule.when.type] || rule.when.type} → ${rule.actions.map((a) => CHAIN_CONFIG.actionLabels[a.kind] || a.kind).join("/")}`,
+    };
+    if (record) this._recordHistory("연쇄 규칙", auditInfo);
+    else {
+      this._audit(auditInfo.action, auditInfo);
+      this._emitState();
+    }
+    this._syncObjects();
+    this._touchScene();
+    return { ok: true, rule };
+  }
+
+  setChainEnabled(id, enabled, { record = true } = {}) {
+    if (!this._guard("edit", "chain.change", { target: String(id) })) return { ok: false, code: "forbidden" };
+    const rule = this.chains.find((item) => item.id === id);
+    if (!rule) return { ok: false, code: "not_found", message: `연쇄 규칙 “${id}”을(를) 찾지 못했습니다.` };
+    const next = enabled === undefined ? rule.enabled === false : Boolean(enabled);
+    rule.enabled = next;
+    this.chainEngine.reset();
+    this.chainEngine.pruneTo(this.chains);
+    const auditInfo = { action: "chain.change", target: rule.id, before: next ? "꺼짐" : "켜짐", after: next ? "켜짐" : "꺼짐" };
+    if (record) this._recordHistory(next ? "연쇄 규칙 켬" : "연쇄 규칙 끔", auditInfo);
+    else {
+      this._audit(auditInfo.action, auditInfo);
+      this._emitState();
+    }
+    this._syncObjects();
+    this._touchScene();
+    return { ok: true, rule: { ...rule, when: { ...rule.when }, actions: rule.actions.map((a) => ({ ...a })) } };
+  }
+
+  removeChainRule(id, { record = true } = {}) {
+    if (!this._guard("edit", "chain.change", { target: String(id) })) return { ok: false, code: "forbidden" };
+    const rule = this.chains.find((item) => item.id === id);
+    if (!rule) return { ok: false, code: "not_found", message: `연쇄 규칙 “${id}”을(를) 찾지 못했습니다.` };
+    this.chains = this.chains.filter((item) => item.id !== id);
+    this.chainEngine.reset();
+    this.chainEngine.pruneTo(this.chains);
+    const auditInfo = { action: "chain.change", target: id, before: CHAIN_CONFIG.eventLabels[rule.when.type] || rule.when.type, after: "삭제" };
+    if (record) this._recordHistory("연쇄 규칙 삭제", auditInfo);
+    else {
+      this._audit(auditInfo.action, auditInfo);
+      this._emitState();
+    }
+    this._syncObjects();
+    this._touchScene();
+    return { ok: true, rule };
+  }
+
+  /** 0.39.0 — 회전(OBB) 충돌 검사: 이 개체를 회전·이동·크기 변경하면 부딪히는 이웃 개체·구역 */
+  checkEntityRotationFit(entityOrId, opts = {}) {
+    const entity = typeof entityOrId === "string" ? this.entityManager.get(entityOrId) : entityOrId;
+    if (!entity) return [];
+    return checkEntityRotationFitRule(this, entity, opts);
+  }
+
   clearChains() {
     if (this.chains.length === 0) {
       this._status("지울 연쇄 규칙이 없습니다.");
@@ -4604,7 +4733,7 @@ export class XRSessionController {
     const count = this.chains.length;
     this.chains = [];
     this.chainEngine.reset();
-    this._recordHistory("연쇄 지움");
+    this._recordHistory("연쇄 지움", { action: "chain.change", target: "all", before: `규칙 ${count}개`, after: "규칙 0개" });
     this._touchScene();
     this._status(`연쇄 규칙 ${count}개를 지웠습니다.`);
     this._emitState();

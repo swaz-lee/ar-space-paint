@@ -7,7 +7,139 @@
 //  three 비의존 — fetchImpl 주입으로 헤드리스 테스트 가능.
 
 import { AI_COMMAND_CONFIG } from "../config.js";
-import { buildToolSchemaPrompt, validateToolCall, listTools } from "./ai-tools.js";
+import { buildToolSchemaPrompt, validateToolCall, listTools, toolSchema } from "./ai-tools.js";
+
+export const LLM_CONTRACT_VERSION = 2;
+
+/**
+ * 0.39.0 — 외부 LLM 어댑터 계약(리뷰·연동용).
+ *  요청: 시스템 프롬프트(Tool Registry 스키마 텍스트) + 사용자 명령 + 장면 컨텍스트.
+ *  응답: JSON 문자열 하나 { toolCalls:[{tool, params}], summary, clarify } — 아래 planSchema 가 그 계약이다.
+ *  응답은 반드시 validateExternalPlan → Tool Registry validateToolCall(dry-run) → Plan Preview → [실행] → executePlan(RBAC·audit) 을 거친다.
+ */
+export function buildPlanResponseSchema() {
+  return {
+    type: "object",
+    properties: {
+      toolCalls: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            tool: { type: "string", description: "Tool Registry 에 등록된 도구 이름" },
+            params: { type: "object", description: "도구별 매개변수(스키마는 TOOL SCHEMA 참고)" },
+          },
+          required: ["tool"],
+          additionalProperties: false,
+        },
+      },
+      summary: { type: "string", description: "한 줄 요약" },
+      clarify: { type: "string", nullable: true, description: "모호할 때 되물을 질문, 아니면 null" },
+    },
+    required: ["toolCalls", "summary"],
+    additionalProperties: false,
+  };
+}
+
+function toGeminiType(type) {
+  if (Array.isArray(type)) {
+    const first = type.find((t) => t !== "null") || "string";
+    return { type: toGeminiType(first).type, nullable: type.includes("null") };
+  }
+  return { type: String(type || "object").toUpperCase() };
+}
+
+/** JSON Schema → Gemini responseSchema(대문자 타입) 변환 */
+export function toGeminiSchema(schema) {
+  if (!schema || typeof schema !== "object") return schema;
+  if (Array.isArray(schema)) return schema.map(toGeminiSchema);
+  const out = {};
+  if (schema.type) Object.assign(out, toGeminiType(schema.type));
+  if (schema.description) out.description = schema.description;
+  if (schema.enum) out.enum = schema.enum;
+  if (schema.properties) {
+    out.properties = {};
+    for (const [key, value] of Object.entries(schema.properties)) out.properties[key] = toGeminiSchema(value);
+  }
+  if (schema.required) out.required = schema.required;
+  if (schema.items) out.items = toGeminiSchema(schema.items);
+  if (schema.minItems !== undefined) out.minItems = schema.minItems;
+  if (schema.maxItems !== undefined) out.maxItems = schema.maxItems;
+  if (schema.nullable) out.nullable = true;
+  return out;
+}
+
+/** Gemini generationConfig.responseSchema — 계획 JSON 형식을 모델에 강제한다 */
+export function buildGeminiResponseSchema() {
+  return toGeminiSchema(buildPlanResponseSchema());
+}
+
+/** Tool Registry → Gemini functionDeclarations(향후 네이티브 함수 호출로 전환할 때의 계약) */
+export function buildGeminiFunctionDeclarations() {
+  return listTools().map((tool) => {
+    const schema = toolSchema(tool);
+    return { name: schema.name, description: schema.description, parameters: toGeminiSchema(schema.parameters) };
+  });
+}
+
+/** Tool Registry → OpenAI 호환 function tools */
+export function buildOpenAIFunctionTools() {
+  return listTools().map((tool) => ({ type: "function", function: toolSchema(tool) }));
+}
+
+/** 외부 LLM 어댑터 계약 문서(코드로 노출) — 제미나이 Pro/Ultra 리뷰용 */
+export function describeLLMAdapterContract() {
+  const planSchema = buildPlanResponseSchema();
+  return {
+    version: LLM_CONTRACT_VERSION,
+    status: "contract-ready · not auto-connected — 실제 호출은 사용자가 키를 저장하고 [외부 AI로 해석]을 누를 때만 한 번 일어난다",
+    providers: AI_COMMAND_CONFIG.providers.map((provider) => ({ id: provider.id, label: provider.label, defaultEndpoint: provider.defaultEndpoint, defaultModel: provider.defaultModel })),
+    request: {
+      gemini: {
+        method: "POST",
+        url: "{endpoint}/models/{model}:generateContent",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": "<localStorage 의 키>" },
+        body: { systemInstruction: "TOOL SCHEMA 텍스트", contents: [{ role: "user", parts: [{ text: "명령 + 장면 컨텍스트" }] }], generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: "buildGeminiResponseSchema()" } },
+      },
+      openaiCompatible: {
+        method: "POST",
+        url: "{endpoint}/chat/completions",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer <localStorage 의 키>" },
+        body: { model: "{model}", temperature: 0, response_format: { type: "json_object" }, messages: [{ role: "system", content: "TOOL SCHEMA 텍스트" }, { role: "user", content: "명령 + 장면 컨텍스트" }] },
+      },
+    },
+    response: {
+      geminiTextPath: "candidates[0].content.parts[].text",
+      openaiTextPath: "choices[0].message.content",
+      planSchema,
+      geminiResponseSchema: buildGeminiResponseSchema(),
+    },
+    toolSchema: {
+      count: listTools().length,
+      geminiFunctionDeclarations: buildGeminiFunctionDeclarations().length,
+      openaiFunctionTools: buildOpenAIFunctionTools().length,
+    },
+    validationPipeline: [
+      "extractResponseText(provider, payload)",
+      "parsePlanJSON(text)",
+      "validateExternalPlan(controller, raw, input)",
+      "Tool Registry validateToolCall(dry-run: 정규화·경고·충돌·RBAC)",
+      "Plan Preview Card → 사용자 [실행]",
+      "executePlan(한 번만 이력 기록 · 감사 로그 ai.plan.execute)",
+    ],
+    errorCodes: [
+      "not_configured", "no_fetch", "network_error", "http_error", "invalid_response", "empty_response",
+      "malformed_json", "invalid_format", "disallowed_tool", "invalid_params", "too_many_tools",
+      "forbidden", "console_locked", "viewer_mode", "not_running", "conflict",
+    ],
+    security: {
+      keyStorage: "localStorage only (ar_space_paint:v2:aiExternal) — 저장소·장면 JSON·서버로 자동 전송하지 않는다",
+      autoSend: false,
+      userActionOnly: true,
+      untrustedOutput: "모델이 돌려준 텍스트는 Tool Registry 로만 검증해 실행한다 — 자유 형식 코드·명령 실행 없음",
+    },
+  };
+}
 
 const DEFAULT_PROVIDER = "gemini";
 const STORAGE_KEY = AI_COMMAND_CONFIG.storageKey;
@@ -201,7 +333,7 @@ export function buildRequest(config, command, { controller = null } = {}) {
       body: {
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: { temperature: 0, responseMimeType: "application/json" },
+        generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: buildGeminiResponseSchema() },
       },
     };
   }

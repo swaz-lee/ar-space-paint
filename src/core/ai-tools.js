@@ -19,6 +19,8 @@ import {
   PLATFORM_CONFIG,
   MOTION_CONFIG,
   COLLISION_CONFIG,
+  CHAIN_CONFIG,
+  MODEL_EDIT_CONFIG,
 } from "../config.js";
 import { zoneToObb, obbIntersectInfo, obbPushOut, normalizeAngle } from "./obb.js";
 import {
@@ -31,7 +33,7 @@ import {
   toVec3,
 } from "./collision.js";
 import { normalizeTextSpec } from "./text-spec.js";
-import { setModelTint, normalizeModelStyle } from "./model-edit.js";
+import { setModelTint, normalizeModelStyle, setModelStylePreset } from "./model-edit.js";
 import {
   PLATFORM_MODES,
   categoryIds,
@@ -178,6 +180,20 @@ function resolveEntityTarget(controller, target) {
     };
   }
   return { error: { code: "not_found", message: `개체 “${t}”을(를) 찾지 못했습니다.` } };
+}
+
+function resolveChainTarget(controller, target) {
+  const rules = controller.chains || [];
+  if (rules.length === 0) return { error: { code: "no_chain", message: "연쇄 규칙이 없습니다 — 먼저 chain.create 로 만들어 주세요." } };
+  const t = typeof target === "string" ? target.trim() : "";
+  if (!t || t === "last" || t === "lastCreated") return { rule: rules[rules.length - 1] };
+  if (/^\d+$/.test(t)) {
+    const index = Number(t) - 1;
+    return rules[index] ? { rule: rules[index] } : { error: { code: "not_found", message: `연쇄 규칙 번호 ${t} 가 없습니다 (1~${rules.length}).` } };
+  }
+  const byId = rules.find((rule) => rule.id === t) || rules.find((rule) => rule.id.startsWith(t));
+  if (byId) return { rule: byId };
+  return { error: { code: "not_found", message: `연쇄 규칙 “${t}”을(를) 찾지 못했습니다 — chain.list 로 id 를 확인해 주세요.` } };
 }
 
 function zoneGuard(controller, zone) {
@@ -1136,6 +1152,22 @@ const RAW_TOOLS = [
           if (predicted.clamped) warnings.push("구역 경계 안으로 위치를 맞췄습니다.");
         }
       }
+      // 0.39.0 — 회전(OBB) 충돌 검사: 회전한 바닥 사각형이 이웃 개체·구역과 겹치면 충돌로 막는다
+      if (normalized.rotateRad !== undefined) {
+        const fitCenter = normalized.position || targetCenter;
+        const fitSize = normalized.size || targetSize;
+        const fit =
+          typeof controller.checkEntityRotationFit === "function"
+            ? controller.checkEntityRotationFit(entity, { center: fitCenter, size: fitSize, rotationY: normalized.rotateRad })
+            : [];
+        for (const item of fit) {
+          conflicts.push(
+            item.type === "zone"
+              ? `구역 “${item.label}” 밖으로 벗어납니다 — 회전을 줄이거나 구역을 키워 주세요.`
+              : `“${item.label}” 와(과) 겹칩니다 — 회전을 줄이거나 위치를 옮겨 주세요.`
+          );
+        }
+      }
       if (moved) changes.push(params.position !== undefined && normalized.position ? `위치 ${fmtVec(normalized.position)}` : `이동 ${fmtVec(normalized.move)}`);
       if (resized) changes.push(`크기 ${fmtSize(targetSize)}${params.scale !== undefined ? ` (${params.scale}배)` : ""}`);
       if (params.scale !== undefined) normalized.size = targetSize;
@@ -1175,17 +1207,23 @@ const RAW_TOOLS = [
 
   defineTool({
     name: "entity.style",
-    title: "개체 색 변경",
+    title: "개체 스타일 변경",
     category: "entity",
     write: true,
     history: true,
     requiresRunning: false,
-    description: "배너·스티커는 글자 색을, 3D 모델은 색 틴트를 바꾼다. color 를 주면 개체 종류에 맞게 적용된다.",
+    description:
+      "개체의 스타일을 바꾼다. 배너·스티커는 글자 색(textColor/color)·배경색(background), 3D 모델은 틴트(tint/color)·재질 프리셋(preset)·거칠기/금속성/발광(roughness/metalness/emissive)을 지원한다.",
     params: {
       target: TARGET_PARAM,
       color: S.str("색 #RRGGBB (배너·스티커=글자 색, 모델=틴트)"),
       textColor: S.str("글자 색 #RRGGBB (배너·스티커)"),
+      background: S.str("글자 배경 색 #RRGGBB (배너·스티커)"),
       tint: S.str("모델 틴트 #RRGGBB (3D 모델)"),
+      preset: S.enum(MODEL_EDIT_CONFIG.stylePresets.map((item) => item.id), "3D 모델 재질 프리셋"),
+      roughness: S.num("재질 거칠기 0~1 (3D 모델)"),
+      metalness: S.num("재질 금속성 0~1 (3D 모델)"),
+      emissive: S.num("재질 발광 0~1 (3D 모델)"),
     },
     required: [],
     validate(controller, params) {
@@ -1196,47 +1234,117 @@ const RAW_TOOLS = [
       if (guard) return { error: guard };
       const isTextKind = VARIABLE_TYPES.includes(entity.kind);
       const isModel = entity.kind === "model";
-      const hexInput = params.textColor ?? params.tint ?? params.color;
-      if (hexInput === undefined) {
-        return { error: { code: "invalid_params", message: "색을 지정해 주세요(color/textColor/tint, #RRGGBB)." } };
+      const materialKeys = ["preset", "roughness", "metalness", "emissive"].filter((key) => params[key] !== undefined);
+      const hexKeys = ["textColor", "background", "tint", "color"].filter((key) => params[key] !== undefined);
+      if (hexKeys.length === 0 && materialKeys.length === 0) {
+        return { error: { code: "invalid_params", message: "바꿀 스타일을 지정해 주세요 — color/textColor/background/tint/preset/roughness/metalness/emissive." } };
       }
-      const hex = parseHex(hexInput);
-      if (!hex) return { error: { code: "invalid_params", message: "색은 #RRGGBB 형식(예: #ffd166)이어야 합니다." } };
-      if (!isTextKind && !isModel) {
-        return {
-          error: {
-            code: "invalid_params",
-            message: "이 개체 종류는 색 설정을 지원하지 않습니다 — 배너·스티커(글자 색)와 3D 모델(틴트)만 바꿀 수 있습니다.",
-          },
-        };
+      const warnings = [];
+      const normalized = { target: entity.id };
+      const parts = [];
+      for (const key of hexKeys) {
+        const hex = parseHex(params[key]);
+        if (!hex) return { error: { code: "invalid_params", message: `${key} 색은 #RRGGBB 형식(예: #ffd166)이어야 합니다.` } };
+        if ((key === "textColor" || key === "background") && !isTextKind) {
+          return { error: { code: "invalid_params", message: `${key} 는 배너·스티커에만 쓸 수 있습니다 — 3D 모델은 tint/재질을 쓰세요.` } };
+        }
+        if ((key === "tint" || key === "color") && !isModel && !(key === "color" && isTextKind)) {
+          return {
+            error: {
+              code: "invalid_params",
+              message: "이 개체 종류는 색 설정을 지원하지 않습니다 — 배너·스티커(글자 색)와 3D 모델(틴트)만 바꿀 수 있습니다.",
+            },
+          };
+        }
+        if (isTextKind && !entity.text && (key === "textColor" || key === "background" || key === "color")) {
+          return { error: { code: "invalid_params", message: "문구가 없는 개체에는 글자 스타일을 적용할 수 없습니다." } };
+        }
       }
-      if (params.tint !== undefined && !isModel) {
-        return { error: { code: "invalid_params", message: "tint 는 3D 모델에만 쓸 수 있습니다 — 배너·스티커는 textColor 를 쓰세요." } };
+      if (params.textColor !== undefined) {
+        normalized.textColor = parseHex(params.textColor);
+        parts.push(`글자 색 ${normalized.textColor}`);
       }
-      if (params.textColor !== undefined && !isTextKind) {
-        return { error: { code: "invalid_params", message: "textColor 는 배너·스티커에만 쓸 수 있습니다 — 3D 모델은 tint 를 쓰세요." } };
+      if (params.background !== undefined) {
+        normalized.background = parseHex(params.background);
+        parts.push(`배경 ${normalized.background}`);
       }
-      if (isTextKind && !entity.text) {
-        return { error: { code: "invalid_params", message: "문구가 없는 개체에는 글자 색을 적용할 수 없습니다." } };
+      if (params.tint !== undefined || (params.color !== undefined && isModel)) {
+        normalized.tint = parseHex(params.tint !== undefined ? params.tint : params.color);
+        parts.push(`틴트 ${normalized.tint}`);
       }
-      const normalized = isModel ? { target: entity.id, tint: hex } : { target: entity.id, textColor: hex };
-      const label = isModel ? `3D 모델 틴트 ${hex}` : `글자 색 ${hex}`;
+      if (params.color !== undefined && isTextKind && params.textColor === undefined) {
+        normalized.textColor = parseHex(params.color);
+        parts.push(`글자 색 ${normalized.textColor}`);
+      }
+      if (materialKeys.length > 0 && !isModel) {
+        return { error: { code: "invalid_params", message: "preset/roughness/metalness/emissive 는 3D 모델에만 쓸 수 있습니다." } };
+      }
+      const presetIds = MODEL_EDIT_CONFIG.stylePresets.map((item) => item.id);
+      if (params.preset !== undefined) {
+        if (!presetIds.includes(params.preset)) {
+          return { error: { code: "invalid_params", message: `preset 은 ${presetIds.join(", ")} 중 하나여야 합니다.` } };
+        }
+        normalized.preset = params.preset;
+        parts.push(`재질 ${(MODEL_EDIT_CONFIG.stylePresets.find((item) => item.id === params.preset) || {}).label || params.preset}`);
+      }
+      for (const key of ["roughness", "metalness", "emissive"]) {
+        if (params[key] === undefined) continue;
+        const value = Number(params[key]);
+        if (!Number.isFinite(value)) return { error: { code: "invalid_params", message: `${key} 는 0~1 숫자여야 합니다.` } };
+        const clamped = clamp(value, 0, 1);
+        if (Math.abs(clamped - value) > 1e-6) warnings.push(`${key} 는 0~1 안으로 맞췄습니다.`);
+        normalized[key] = round2(clamped);
+        parts.push(`${key} ${round2(clamped)}`);
+      }
       return {
         params: normalized,
-        preview: `${entityLabelText(controller, entity)} ${label}`,
+        warnings,
+        preview: `${entityLabelText(controller, entity)} 스타일 — ${parts.join(" · ")}`,
         targetLabel: entityLabelText(controller, entity),
       };
     },
     run(controller, params) {
       const entity = controller.entityManager.get(params.target);
       if (!entity) return { ok: false, message: "개체를 찾지 못했습니다." };
-      if (params.textColor) {
-        entity.text = { ...entity.text, color: params.textColor };
-        return { ok: true, message: `글자 색을 ${params.textColor} 로 바꿨습니다.`, result: { entityId: entity.id, color: params.textColor } };
+      const done = [];
+      if (params.textColor || params.background) {
+        const nextText = { ...(entity.text || {}) };
+        if (params.textColor) {
+          nextText.color = params.textColor;
+          done.push(`글자 색 ${params.textColor}`);
+        }
+        if (params.background) {
+          nextText.background = params.background;
+          done.push(`배경 ${params.background}`);
+        }
+        entity.text = nextText;
       }
-      const nextStyle = setModelTint(entity.modelStyle || normalizeModelStyle(null), params.tint);
-      controller.entityManager.setModelStyle(entity.id, nextStyle);
-      return { ok: true, message: `모델 틴트를 ${params.tint} 로 바꿨습니다.`, result: { entityId: entity.id, tint: params.tint } };
+      const touchesModel =
+        params.tint !== undefined ||
+        params.preset !== undefined ||
+        params.roughness !== undefined ||
+        params.metalness !== undefined ||
+        params.emissive !== undefined;
+      if (touchesModel) {
+        let style = normalizeModelStyle(entity.modelStyle || null);
+        if (params.preset) style = setModelStylePreset(style, params.preset);
+        if (params.tint) style = setModelTint(style, params.tint);
+        const patch = {};
+        if (params.roughness !== undefined) patch.roughness = params.roughness;
+        if (params.metalness !== undefined) patch.metalness = params.metalness;
+        if (params.emissive !== undefined) patch.emissive = params.emissive;
+        const nextStyle = normalizeModelStyle({ ...style, ...patch });
+        controller.entityManager.setModelStyle(entity.id, nextStyle);
+        if (params.tint) done.push(`틴트 ${params.tint}`);
+        if (params.roughness !== undefined) done.push(`거칠기 ${nextStyle.roughness}`);
+        if (params.metalness !== undefined) done.push(`금속성 ${nextStyle.metalness}`);
+        if (params.emissive !== undefined) done.push(`발광 ${nextStyle.emissive}`);
+      }
+      return {
+        ok: true,
+        message: `${entityClassName(entity)} 스타일 — ${done.join(" · ")}`,
+        result: { entityId: entity.id, text: entity.text ? { ...entity.text } : null, modelStyle: entity.modelStyle ? { ...entity.modelStyle } : null },
+      };
     },
   }),
 
@@ -1691,9 +1799,238 @@ const RAW_TOOLS = [
       };
     },
   }),
-];
 
 // 충돌 정책·라벨은 config 의 MOTION_CONFIG 를 그대로 쓴다.
+
+  // ---------- 연쇄 규칙 (0.39.0) ----------
+  defineTool({
+    name: "chain.list",
+    title: "연쇄 규칙 목록",
+    category: "chain",
+    write: false,
+    history: false,
+    requiresRunning: false,
+    description: "현재 공간의 연쇄 규칙(트리거 → 동작)을 나열한다.",
+    params: {},
+    required: [],
+    validate() {
+      return { params: {}, preview: "연쇄 규칙 목록을 읽습니다." };
+    },
+    run(controller) {
+      const rules = controller.chains || [];
+      const lines = rules.map((rule, i) => {
+        const when = CHAIN_CONFIG.eventLabels[rule.when.type] || rule.when.type;
+        const target =
+          rule.when.zoneId
+            ? `(${(controller.zoneManager.get(rule.when.zoneId) || {}).label || rule.when.zoneId})`
+            : rule.when.entityId
+              ? `(${entityLabelText(controller, controller.entityManager.get(rule.when.entityId))})`
+              : "";
+        const acts = (rule.actions || [])
+          .map((a) => `${CHAIN_CONFIG.actionLabels[a.kind] || a.kind}${a.targetId ? `(${entityLabelText(controller, controller.entityManager.get(a.targetId))})` : ""}${a.kind === "speed" ? ` ×${a.value}` : ""}`)
+          .join(" + ");
+        return `${i + 1}) ${rule.id} ${rule.enabled === false ? "[꺼짐]" : "[켜짐]"} ${when}${target} → ${acts}`;
+      });
+      return {
+        message: rules.length === 0 ? "연쇄 규칙이 없습니다." : `연쇄 규칙 ${rules.length}개 — ${lines.join(" / ")}`,
+        result: { count: rules.length, rules: rules.map((rule) => JSON.parse(JSON.stringify(rule))) },
+      };
+    },
+  }),
+
+  defineTool({
+    name: "chain.create",
+    title: "연쇄 규칙 추가",
+    category: "chain",
+    write: true,
+    history: true,
+    requiresRunning: false,
+    description:
+      "트리거(구역 입장/퇴장, 개체 근접/이탈, 탭, 시선)가 일어나면 동작(보이기·숨기기·재생·정지·토글·강조·속도·이어 보내기)을 실행하는 연쇄 규칙을 만든다.",
+    params: {
+      trigger: S.enum(["zoneEnter", "zoneExit", "entityEnter", "entityExit", "tap", "gaze"], "언제 반응할지"),
+      zone: ZONE_TARGET_PARAM,
+      entity: TARGET_PARAM,
+      actions: {
+        type: "array",
+        items: { type: "object" },
+        description: "동작 목록 [{kind:'show'|'hide'|'play'|'pause'|'toggle'|'highlight'|'speed'|'emit', targetId|target, value?}] (최대 4개)",
+      },
+      cooldownMs: S.num("재발동 최소 간격 ms (0~60000, 기본 900)"),
+      once: S.bool("한 번만 실행할지(기본 false)"),
+      enabled: S.bool("만든 뒤 켜 둘지(기본 true)"),
+    },
+    required: ["trigger", "actions"],
+    validate(controller, params) {
+      const triggers = ["zoneEnter", "zoneExit", "entityEnter", "entityExit", "tap", "gaze"];
+      if (!triggers.includes(params.trigger)) {
+        return { error: { code: "invalid_params", message: `trigger 는 ${triggers.join(", ")} 중 하나여야 합니다.` } };
+      }
+      const rules = controller.chains || [];
+      if (rules.length >= CHAIN_CONFIG.maxRules) {
+        return { error: { code: "limit", message: `연쇄 규칙은 ${CHAIN_CONFIG.maxRules}개까지입니다 — 먼저 chain.delete 로 정리해 주세요.` } };
+      }
+      const warnings = [];
+      const isZoneTrigger = params.trigger === "zoneEnter" || params.trigger === "zoneExit";
+      let zoneId = null;
+      let entityId = null;
+      let triggerLabel = "";
+      if (isZoneTrigger) {
+        const resolvedZone = resolveZoneTarget(controller, params.zone === undefined ? "selected" : params.zone);
+        if (resolvedZone.error) return { error: resolvedZone.error };
+        zoneId = resolvedZone.zone.id;
+        triggerLabel = `${CHAIN_CONFIG.eventLabels[params.trigger]}(${resolvedZone.zone.label})`;
+      } else {
+        const resolvedEntity = resolveEntityTarget(controller, params.entity === undefined ? "selected" : params.entity);
+        if (resolvedEntity.error) return { error: resolvedEntity.error };
+        entityId = resolvedEntity.entity.id;
+        triggerLabel = `${CHAIN_CONFIG.eventLabels[params.trigger]}(${entityLabelText(controller, resolvedEntity.entity)})`;
+      }
+      if (!Array.isArray(params.actions) || params.actions.length === 0) {
+        return { error: { code: "invalid_params", message: "actions 는 최소 1개 이상의 동작 배열이어야 합니다." } };
+      }
+      if (params.actions.length > CHAIN_CONFIG.maxActionsPerRule) {
+        warnings.push(`동작은 한 규칙에 ${CHAIN_CONFIG.maxActionsPerRule}개까지 — 앞의 것만 씁니다.`);
+      }
+      const allowedActions = Object.values(CHAIN_CONFIG.ACTIONS);
+      const actions = [];
+      for (const raw of params.actions.slice(0, CHAIN_CONFIG.maxActionsPerRule)) {
+        if (!raw || typeof raw !== "object") return { error: { code: "invalid_params", message: "actions 각 항목은 {kind, targetId} 객체여야 합니다." } };
+        const kind = raw.kind;
+        if (!allowedActions.includes(kind)) {
+          return { error: { code: "invalid_params", message: `동작 kind 는 ${allowedActions.join(", ")} 중 하나여야 합니다.` } };
+        }
+        const targetRef = raw.targetId !== undefined ? raw.targetId : raw.target !== undefined ? raw.target : "selected";
+        const resolvedTarget = resolveEntityTarget(controller, targetRef);
+        if (resolvedTarget.error) return { error: resolvedTarget.error };
+        const guard = entityGuard(controller, resolvedTarget.entity);
+        if (guard) return { error: guard };
+        const action = { kind, targetId: resolvedTarget.entity.id };
+        if (kind === "speed") {
+          const value = raw.value === undefined ? 1 : Number(raw.value);
+          if (!Number.isFinite(value)) return { error: { code: "invalid_params", message: "speed 동작의 value 는 숫자(0.25~3)여야 합니다." } };
+          action.value = round2(clamp(value, 0.25, 3));
+        }
+        actions.push(action);
+      }
+      let cooldownMs = CHAIN_CONFIG.defaultCooldownMs;
+      if (params.cooldownMs !== undefined) {
+        const value = Number(params.cooldownMs);
+        if (!Number.isFinite(value)) return { error: { code: "invalid_params", message: "cooldownMs 는 숫자(ms)여야 합니다." } };
+        cooldownMs = Math.round(clamp(value, 0, 60000));
+      }
+      const actionText = actions
+        .map((a) => `${CHAIN_CONFIG.actionLabels[a.kind] || a.kind}(${entityLabelText(controller, controller.entityManager.get(a.targetId))})${a.kind === "speed" ? ` ×${a.value}` : ""}`)
+        .join(" + ");
+      const duplicate = rules.some(
+        (rule) =>
+          rule.when &&
+          rule.when.type === params.trigger &&
+          (rule.when.zoneId || null) === zoneId &&
+          (rule.when.entityId || null) === entityId &&
+          JSON.stringify(rule.actions) === JSON.stringify(actions)
+      );
+      if (duplicate) warnings.push("같은 연쇄 규칙이 이미 있습니다 — 중복된 규칙이 하나 더 생깁니다.");
+      return {
+        params: {
+          trigger: params.trigger,
+          zoneId,
+          entityId,
+          actions,
+          cooldownMs,
+          once: Boolean(params.once),
+          enabled: params.enabled === undefined ? true : Boolean(params.enabled),
+        },
+        warnings,
+        preview: `연쇄 규칙 생성 — ${triggerLabel} → ${actionText}${params.once ? " · 1회" : ""}`,
+        targetLabel: triggerLabel,
+      };
+    },
+    run(controller, params) {
+      const result = controller.addChainRule(params, { record: false });
+      if (!result.ok) return { ok: false, message: result.message || "연쇄 규칙을 만들지 못했습니다." };
+      const rule = result.rule;
+      const actionText = rule.actions.map((a) => CHAIN_CONFIG.actionLabels[a.kind] || a.kind).join(" · ");
+      return {
+        ok: true,
+        message: `연쇄 규칙 ${rule.id} 생성 — ${CHAIN_CONFIG.eventLabels[rule.when.type] || rule.when.type} → ${actionText}`,
+        result: { rule: JSON.parse(JSON.stringify(rule)) },
+      };
+    },
+  }),
+
+  defineTool({
+    name: "chain.toggle",
+    title: "연쇄 규칙 켜기/끄기",
+    category: "chain",
+    write: true,
+    history: true,
+    requiresRunning: false,
+    description: "연쇄 규칙 하나를 켜거나 끈다. enabled 를 생략하면 현재 상태를 반전한다.",
+    params: {
+      target: S.str("연쇄 규칙 대상: 'last'(기본, 마지막 규칙) | 번호(1부터) | id(c_…)"),
+      enabled: S.bool("켤지(true)/끌지(false) — 생략하면 반전"),
+    },
+    required: [],
+    validate(controller, params) {
+      const resolved = resolveChainTarget(controller, params.target);
+      if (resolved.error) return { error: resolved.error };
+      const rule = resolved.rule;
+      const next = params.enabled === undefined ? rule.enabled === false : Boolean(params.enabled);
+      return {
+        params: { target: rule.id, enabled: next },
+        preview: `연쇄 규칙 ${rule.id} ${next ? "켜기" : "끄기"} (${CHAIN_CONFIG.eventLabels[rule.when.type] || rule.when.type})`,
+        targetLabel: rule.id,
+      };
+    },
+    run(controller, params) {
+      const result = controller.setChainEnabled(params.target, params.enabled, { record: false });
+      if (!result.ok) return { ok: false, message: result.message || "연쇄 규칙을 바꾸지 못했습니다." };
+      return { ok: true, message: `연쇄 규칙 ${params.target} ${params.enabled ? "켬" : "끔"}`, result: { rule: result.rule } };
+    },
+  }),
+
+  defineTool({
+    name: "chain.delete",
+    title: "연쇄 규칙 삭제",
+    category: "chain",
+    write: true,
+    history: true,
+    requiresRunning: false,
+    description: "연쇄 규칙 하나를 지우거나, target 'all' 로 모든 규칙을 지운다.",
+    params: {
+      target: S.str("연쇄 규칙 대상: 'last'(기본) | 번호(1부터) | id(c_…) | 'all'(모두 삭제)"),
+    },
+    required: [],
+    validate(controller, params) {
+      const rules = controller.chains || [];
+      if (rules.length === 0) {
+        return { error: { code: "no_chain", message: "지울 연쇄 규칙이 없습니다." } };
+      }
+      const raw = typeof params.target === "string" ? params.target.trim().toLowerCase() : "last";
+      if (raw === "all" || raw === "모두" || raw === "전체") {
+        return { params: { target: "all" }, preview: `연쇄 규칙 ${rules.length}개 모두 삭제`, targetLabel: "모든 연쇄 규칙" };
+      }
+      const resolved = resolveChainTarget(controller, params.target);
+      if (resolved.error) return { error: resolved.error };
+      return {
+        params: { target: resolved.rule.id },
+        preview: `연쇄 규칙 ${resolved.rule.id} 삭제 (${CHAIN_CONFIG.eventLabels[resolved.rule.when.type] || resolved.rule.when.type})`,
+        targetLabel: resolved.rule.id,
+      };
+    },
+    run(controller, params) {
+      if (params.target === "all") {
+        const count = (controller.chains || []).length;
+        for (const rule of [...(controller.chains || [])]) controller.removeChainRule(rule.id, { record: false });
+        return { ok: true, message: `연쇄 규칙 ${count}개를 모두 삭제했습니다.`, result: { removed: count } };
+      }
+      const result = controller.removeChainRule(params.target, { record: false });
+      if (!result.ok) return { ok: false, message: result.message || "연쇄 규칙을 삭제하지 못했습니다." };
+      return { ok: true, message: `연쇄 규칙 ${params.target} 삭제`, result: { removed: 1 } };
+    },
+  }),
+];
 
 const TOOL_BY_NAME = new Map(RAW_TOOLS.map((tool) => [tool.name, tool]));
 
@@ -2261,6 +2598,24 @@ export function parseBuiltinCommand(controller, rawText) {
       summary: "개체 목록을 읽어 보여 줍니다.",
       toolCalls: [{ tool: "entity.list", params: category ? { category } : {} }],
       confidence: 0.9,
+    });
+  }
+
+  // ---------- 읽기: 연쇄 규칙 목록 (0.39.0) ----------
+  if (has(/연쇄|체인|chain/) && has(/목록|리스트|현황|보여|뭐|무엇|list|show/)) {
+    return makePlan(base, {
+      title: "연쇄 규칙 목록",
+      summary: "연쇄 규칙을 읽어 보여 줍니다.",
+      toolCalls: [{ tool: "chain.list", params: {} }],
+      confidence: 0.9,
+    });
+  }
+  if (has(/연쇄|체인|chain/) && has(/지워|지우|삭제|초기화|clear|delete|remove/)) {
+    return makePlan(base, {
+      title: "연쇄 규칙 모두 삭제",
+      summary: "모든 연쇄 규칙을 지웁니다.",
+      toolCalls: [{ tool: "chain.delete", params: { target: "all" } }],
+      confidence: 0.85,
     });
   }
 
