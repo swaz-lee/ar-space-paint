@@ -1048,7 +1048,9 @@ export class XRSessionController {
   }
 
   listAuditLog(filter = {}) {
-    if (!this._guard("auditView", "audit.view", { silent: true })) {
+    // 읽기 조회는 감사 기록을 남기지 않는다 — 권한 없는 역할의 패널 갱신이 '거부 기록 → 상태 갱신 → 다시 조회' 루프를 만들지 않도록
+    const verdict = this.security.can("auditView");
+    if (!verdict.allowed) {
       return { total: 0, allCount: this.audit.entries.length, entries: [], actions: [], denied: true };
     }
     const merged = { ...filter };
