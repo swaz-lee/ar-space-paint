@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.37.0)</title>
+    <title>AR 공간 플랫폼 (v0.38.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1648,6 +1648,22 @@
         .dock-btn { padding: 7px 2px; }
         .dock-btn .dock-label { font-size: 9px; }
       }
+
+      /* ===== 0.38.0 — 동기화·변경분(Patch) 패널 ===== */
+      .sync-section { width: 100%; border-radius: 12px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); padding: 6px 8px; }
+      .sync-section > summary { cursor: pointer; font-size: 11px; font-weight: 700; color: #cfe3f1; padding: 2px 0; }
+      .sync-section-body { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
+      .patch-preview { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 10px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.4); }
+      .patch-preview[hidden] { display: none; }
+      .patch-title { font-size: 11.5px; font-weight: 700; color: #e7f0f8; }
+      .patch-changes { display: flex; flex-direction: column; gap: 3px; max-height: 140px; overflow-y: auto; }
+      .patch-change { font-size: 10.5px; line-height: 1.4; color: #b8ccdd; word-break: break-word; }
+      .patch-conflicts { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 8px; background: rgba(255, 107, 107, 0.1); border: 1px solid rgba(255, 107, 107, 0.4); }
+      .patch-conflicts-title { font-size: 11px; font-weight: 700; color: #ffb3b3; }
+      .patch-conflict { padding: 4px 6px; border-radius: 6px; background: rgba(0,0,0,0.22); }
+      .patch-conflict-head { font-size: 10.5px; font-weight: 700; color: #ffe1e1; }
+      .patch-conflict-values { font-size: 10px; line-height: 1.4; color: #d6c2c2; word-break: break-word; }
+      .patch-apply { background: rgba(124, 242, 156, 0.22); border-color: rgba(124, 242, 156, 0.6); }
     </style>
     <script type="importmap">
       {
@@ -1702,7 +1718,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.37.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.38.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -2119,6 +2135,25 @@
               <button id="btn-collab" class="chip-btn" type="button">함께 보기</button>
               <button id="btn-walkthrough" class="chip-btn" type="button">워크스루</button>
             </div>
+            <!-- 0.38.0 동기화 어댑터·변경분(Patch) -->
+            <details id="sync-section" class="sync-section">
+              <summary>🔄 동기화·변경분(Patch) — 기기·사람 사이 맞추기</summary>
+              <div class="sync-section-body">
+                <div id="sync-status" class="hud-note">브라우저 로컬 저장소 · 변경분 기준 r1 · 원격 서버 미연동(어댑터 계약 준비됨)</div>
+                <label class="ctx-field"><span>저장 어댑터</span>
+                  <select id="sync-adapter-select" class="text-input">
+                    <option value="local">브라우저 로컬 저장소 (기본)</option>
+                    <option value="remote">원격 동기화 서버 (계약 · 미연동)</option>
+                  </select>
+                </label>
+                <div class="chip-group" role="group" aria-label="변경분(Patch)">
+                  <button id="btn-patch-export" class="chip-btn" type="button">변경분 내보내기</button>
+                  <button id="btn-patch-import" class="chip-btn" type="button">변경분 가져오기</button>
+                </div>
+                <input id="patch-import-file" type="file" accept="application/json,.json" hidden />
+                <div id="patch-preview" class="patch-preview" hidden></div>
+              </div>
+            </details>
             <div id="qr-panel" class="qr-panel" hidden></div>
             <div id="qr-caption" class="hud-note">QR · 장면 구조를 한 장에 담습니다</div>
             <div id="collab-status" class="hud-note">함께 보기 · 서버 없이 탭끼리 장면을 맞춥니다</div>
@@ -2333,6 +2368,7 @@
       import { HudController } from "./src/ui/hud.js";
       import { AICommandUI } from "./src/ui/ai-command.js";
       import { SecurityConsoleUI } from "./src/ui/security-console.js";
+      import { SyncPanelUI } from "./src/ui/sync-panel.js";
 
       const containerEl = document.getElementById("app");
       const hudEl = document.getElementById("hud");
@@ -2748,6 +2784,7 @@
 
       let aiUI = null;
       let securityUI = null;
+      let syncUI = null;
       controller = new XRSessionController({
         container: containerEl,
         overlayRoot: hudEl,
@@ -2758,6 +2795,7 @@
           hud.setSessionState(state);
           if (aiUI) aiUI.syncState(state);
           if (securityUI) securityUI.syncState(state);
+          if (syncUI) syncUI.syncState(state);
         },
         onLongPress: (payload) => {
           hud.showLongPressRing(payload);
@@ -2782,7 +2820,22 @@
           errorBadge.textContent = `오류 · 권한·감사 패널 초기화 실패: ${err && err.message ? err.message : err}`;
         }
       }
-      window.__arPlatform = { controller, hud, get aiUI() { return aiUI; }, get securityUI() { return securityUI; } };
+      try {
+        syncUI = new SyncPanelUI({ controller });
+      } catch (err) {
+        const errorBadge = document.getElementById("error-badge");
+        if (errorBadge) {
+          errorBadge.hidden = false;
+          errorBadge.textContent = `오류 · 동기화 패널 초기화 실패: ${err && err.message ? err.message : err}`;
+        }
+      }
+      window.__arPlatform = {
+        controller,
+        hud,
+        get aiUI() { return aiUI; },
+        get securityUI() { return securityUI; },
+        get syncUI() { return syncUI; },
+      };
 
       hud.setSessionState(controller.getStateSnapshot());
       hud.showHub();

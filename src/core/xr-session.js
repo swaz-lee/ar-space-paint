@@ -228,6 +228,18 @@ import {
   roleCapabilities,
   ROLE_IDS,
 } from "./governance.js";
+import {
+  LocalSceneAdapter,
+  RemoteSceneAdapter,
+  listSyncAdapters,
+  syncAdapterContract,
+  createScenePatch,
+  parseScenePatch,
+  previewPatchMerge,
+  mergePatchIntoScene,
+  patchHasChanges,
+  SYNC_CONTRACT_VERSION,
+} from "./sync-adapter.js";
 
 const TAP_MOVE_THRESHOLD = SESSION_CONFIG.tapMoveThresholdNdc; // NDC 기준 — 이보다 적게 움직이면 '탭'으로 본다
 const WARNING_FLASH_MS = 1500;
@@ -386,6 +398,14 @@ export class XRSessionController {
     this.security = new SecurityManager(this.storage);
     this.audit = new AuditLog(this.storage);
     this._lastAutoLockCheck = 0;
+    // 동기화 어댑터·변경분(Patch) (0.38.0) — 저장/불러오기를 어댑터 계약으로 분리, 기본은 로컬 어댑터
+    this.syncAdapter = new LocalSceneAdapter(this.storage, { saveImpl: saveToStorage, loadImpl: loadFromStorage });
+    this.remoteAdapter = new RemoteSceneAdapter({});
+    this._patchBaseScene = null;
+    this._patchBaseInfo = null;
+    this._pendingPatch = null;
+    this._lastPatchExport = null;
+    this._lastPatchMerge = null;
     // S펜·스타일러스 인식 (0.25.0) — 설정은 장면과 분리해 localStorage 에 둔다
     this.penTracker = new PenTracker(PEN_CONFIG, { storage: this.storage });
     this._penHover = null;
@@ -518,6 +538,8 @@ export class XRSessionController {
     this._restorePackedAtBoot();
     // 이력의 기준점은 앱을 열었을 때의 장면 — 첫 되돌리기가 빈 장면으로 가지 않게 한다
     this.history.reset(this._captureHistoryState(), HISTORY_CONFIG.initialLabel);
+    // 0.38.0 — 변경분(Patch) 기준 장면도 앱을 열었을 때의 장면에서 시작한다
+    this.resetPatchBase("앱 시작");
   }
 
   _resolveStorage() {
@@ -686,6 +708,7 @@ export class XRSessionController {
       },
       security: this._securityInfo(),
       audit: this._auditInfo(),
+      sync: this._syncInfo(),
     };
   }
 
@@ -880,6 +903,195 @@ export class XRSessionController {
     this._status(`감사 로그를 비웠습니다 (${removed}건).`);
     this._emitState();
     return { ok: true, removed };
+  }
+
+  // ===================== 동기화 어댑터·변경분(Patch) (0.38.0) =====================
+  //  저장/불러오기는 어댑터(LocalSceneAdapter 기본 · RemoteSceneAdapter 계약)를 거치고,
+  //  여러 기기·사람 사이에는 리비전 기준 변경분(Patch)만 주고받아 3-way 병합한다.
+
+  _syncInfo() {
+    const adapter = this.syncAdapter && typeof this.syncAdapter.getStatus === "function" ? this.syncAdapter.getStatus() : null;
+    const pending = this._pendingPatch ? this._pendingPatch.preview : null;
+    return {
+      contractVersion: SYNC_CONTRACT_VERSION,
+      adapterId: this.syncAdapter ? this.syncAdapter.id : "local",
+      adapter,
+      adapters: listSyncAdapters(),
+      remote: this.remoteAdapter ? this.remoteAdapter.getStatus() : null,
+      base: this._patchBaseInfo ? { ...this._patchBaseInfo } : null,
+      pendingPatch: pending ? { ...pending } : null,
+      lastExport: this._lastPatchExport ? { ...this._lastPatchExport } : null,
+      lastMerge: this._lastPatchMerge ? { ...this._lastPatchMerge } : null,
+    };
+  }
+
+  getSyncStatus() {
+    return this._syncInfo();
+  }
+
+  /** 리뷰·문서용 어댑터 계약(인터페이스·로컬/원격 기대 동작) */
+  getSyncAdapterContract() {
+    return syncAdapterContract();
+  }
+
+  /** 변경분(Patch)의 기준 장면을 지금 장면으로 다시 잡는다 */
+  resetPatchBase(label = "기준") {
+    const scene = this._buildSceneData({ bumpRevision: false });
+    this._patchBaseScene = JSON.parse(JSON.stringify(scene));
+    this._patchBaseInfo = { revision: scene.revision, at: Date.now(), label };
+    return { ...this._patchBaseInfo };
+  }
+
+  /** 어댑터 선택 — 현재는 로컬만 연결되어 있고 원격은 계약·미연동임을 정직하게 알린다 */
+  async setSyncAdapter(adapterId) {
+    if (adapterId === "local") {
+      this._status("로컬 저장소 어댑터를 사용합니다 — 이 기기의 브라우저에 자동 저장합니다.");
+      this._emitState();
+      return { ok: true, adapter: "local", status: this.syncAdapter.getStatus() };
+    }
+    if (adapterId === "remote" || adapterId === "http") {
+      const probe = await this.remoteAdapter.connect();
+      if (!probe.connected) {
+        this._status(probe.message || "원격 동기화 서버가 아직 연동되지 않았습니다.");
+        this._emitState();
+        return { ok: false, code: probe.code || "not_connected", adapter: "local", message: probe.message };
+      }
+      this.syncAdapter = this.remoteAdapter;
+      this._status("원격 동기화 어댑터에 연결했습니다.");
+      this._emitState();
+      return { ok: true, adapter: "remote" };
+    }
+    return { ok: false, code: "unknown_adapter", message: "알 수 없는 어댑터입니다." };
+  }
+
+  /** 원격 어댑터 연결 시도(엔드포인트 점검) — 서버 미연동 시 not_connected 를 그대로 돌려준다 */
+  async probeRemoteSync({ endpoint = null, token = null, fetchImpl = null } = {}) {
+    const adapter = new RemoteSceneAdapter({ endpoint, token, fetchImpl });
+    const result = await adapter.connect();
+    this._remoteProbe = { ...result, endpoint: adapter.endpoint, at: Date.now() };
+    this._emitStateOnly();
+    return { ...result, adapter: adapter.describe() };
+  }
+
+  /**
+   * 기준 장면 이후의 변경분(Patch)을 만든다. 성공하면 기준 장면을 지금 장면으로 옮겨 다음 내보내기는 증분이 된다.
+   * 반환: { ok, filename, json, patch } | { ok:false, reason }
+   */
+  exportScenePatch({ note = "" } = {}) {
+    if (!this._guard("sync", "sync.patch.export")) return { ok: false, code: "forbidden" };
+    if (!this._patchBaseScene) this.resetPatchBase("기준");
+    const base = this._patchBaseScene;
+    const target = this._buildSceneData({ bumpRevision: false });
+    const patch = createScenePatch(base, target, { note });
+    if (!patchHasChanges(patch)) {
+      this._status(`기준(r${this._patchBaseInfo ? this._patchBaseInfo.revision : "?"}) 이후 바뀐 내용이 없습니다 — 구역·개체·그림 등을 편집한 뒤 다시 내보내세요.`);
+      return { ok: false, reason: "empty", patch };
+    }
+    const s = patch.summary;
+    const filename = `ar-space-patch-${target.projectId || "project"}-r${patch.baseRevision ?? "?"}-to-r${patch.targetRevision ?? "?"}.json`;
+    const json = JSON.stringify(patch, null, 2);
+    this._lastPatchExport = {
+      at: Date.now(),
+      filename,
+      baseRevision: patch.baseRevision,
+      targetRevision: patch.targetRevision,
+      summary: s,
+      bytes: json.length,
+    };
+    this._patchBaseScene = JSON.parse(JSON.stringify(target));
+    this._patchBaseInfo = { revision: target.revision, at: Date.now(), label: "내보냄" };
+    this._audit("sync.patch.export", {
+      target: filename,
+      before: `기준 r${patch.baseRevision ?? "?"}`,
+      after: `r${patch.targetRevision ?? "?"} · 구역 ${s.zones.total} · 개체 ${s.entities.total} · 연쇄 ${s.chains.total} · 선 ${s.strokes.total} · 설정 ${s.settings}`,
+    });
+    this._status(`변경분(Patch)을 만들었습니다 — 구역 ${s.zones.total} · 개체 ${s.entities.total} · 연쇄 ${s.chains.total} · 선 ${s.strokes.total} · 설정 ${s.settings} (${filename})`);
+    this._emitState();
+    return { ok: true, filename, json, patch };
+  }
+
+  /**
+   * 변경분(Patch) JSON 문자열(또는 객체)을 받아 현재 장면과의 충돌을 미리 계산해 둔다(상태는 바꾸지 않는다).
+   */
+  importScenePatch(textOrObject) {
+    const parsed = parseScenePatch(textOrObject);
+    if (!parsed.ok) {
+      this._status(`변경분(Patch)을 읽지 못했습니다 — ${parsed.error}`);
+      return { ok: false, error: parsed.error };
+    }
+    const current = this._buildSceneData({ bumpRevision: false });
+    const preview = previewPatchMerge(current, parsed.patch);
+    this._pendingPatch = { patch: parsed.patch, preview, at: Date.now() };
+    const c = preview.counts;
+    this._status(
+      `변경분(Patch) 미리보기 — 적용 ${c.changes}건(추가 ${c.add} · 수정 ${c.update} · 삭제 ${c.remove})${c.conflicts > 0 ? ` · ⚠ 충돌 ${c.conflicts}건` : " · 충돌 없음"} — [병합 적용]이나 [취소]를 골라 주세요.`
+    );
+    this._emitState();
+    return { ok: true, preview, patch: parsed.patch };
+  }
+
+  discardScenePatch() {
+    if (!this._pendingPatch) return false;
+    this._pendingPatch = null;
+    this._status("받은 변경분(Patch)을 취소했습니다.");
+    this._emitState();
+    return true;
+  }
+
+  /**
+   * 대기 중인 변경분(Patch)을 현재 장면에 3-way 병합해 적용한다.
+   * conflictPolicy: "local"(기본, 충돌 필드는 로컬 유지) | "incoming"(충돌 필드도 들어오는 값으로)
+   */
+  applyScenePatchMerge({ conflictPolicy = "local" } = {}) {
+    if (!this._guard("sync", "sync.patch.denied", { target: "patch" })) return { ok: false, code: "forbidden" };
+    if (!this._pendingPatch) {
+      this._status("적용할 변경분(Patch)이 없습니다 — [변경분 가져오기]로 먼저 받아 주세요.");
+      return { ok: false, reason: "no_patch" };
+    }
+    const policy = conflictPolicy === "incoming" ? "incoming" : "local";
+    const patch = this._pendingPatch.patch;
+    const current = this._buildSceneData({ bumpRevision: false });
+    const beforeCounts = { zones: current.zones.length, entities: current.entities.length, chains: current.chains.length, strokes: current.strokes.length };
+    const merged = mergePatchIntoScene(current, patch, { conflictPolicy: policy });
+    // 병합 장면을 검증된 경로로 펼친다(스키마·좌표 검증·이력 재시작은 통째 교체와 동일한 규칙)
+    this._applyScene(merged.scene, { origin: merged.scene.anchor && merged.scene.anchor.localOrigin ? merged.scene.anchor.localOrigin : null });
+    this._projectId = merged.scene.projectId || this._projectId;
+    this._revision = Math.max(0, (patch.targetRevision || merged.scene.revision || 1) - 1);
+    this._sceneDirty = true;
+    this.flushSceneSave({ force: true });
+    const afterCounts = { zones: this.zoneManager.count(), entities: this.entityManager.count(), chains: this.chains.length, strokes: this.strokeManager.getStrokeCount() };
+    this._pendingPatch = null;
+    this._lastPatchMerge = {
+      at: Date.now(),
+      policy,
+      applied: merged.applied.length,
+      conflicts: merged.conflicts.length,
+      keptLocal: merged.keptLocal.length,
+      overwritten: merged.overwritten.length,
+      revision: this._revision,
+    };
+    this._patchBaseScene = JSON.parse(JSON.stringify(this._buildSceneData({ bumpRevision: false })));
+    this._patchBaseInfo = { revision: this._revision, at: Date.now(), label: "병합됨" };
+    this._audit("sync.patch.apply", {
+      target: patch.projectId || "patch",
+      before: `구역 ${beforeCounts.zones} · 개체 ${beforeCounts.entities} · 연쇄 ${beforeCounts.chains} · 선 ${beforeCounts.strokes}`,
+      after: `구역 ${afterCounts.zones} · 개체 ${afterCounts.entities} · 연쇄 ${afterCounts.chains} · 선 ${afterCounts.strokes} · 적용 ${merged.applied.length} · 충돌 ${merged.conflicts.length}(${policy === "incoming" ? "들어오는 값" : "로컬 유지"})`,
+    });
+    this._status(
+      `변경분(Patch)을 병합했습니다 — 적용 ${merged.applied.length}건${merged.conflicts.length > 0 ? ` · 충돌 ${merged.conflicts.length}건 ${policy === "incoming" ? "들어오는 값으로 덮음" : "로컬 유지"}` : " · 충돌 없음"} (r${this._revision})`
+    );
+    this._emitState();
+    return {
+      ok: true,
+      policy,
+      applied: merged.applied,
+      conflicts: merged.conflicts,
+      keptLocal: merged.keptLocal,
+      overwritten: merged.overwritten,
+      before: beforeCounts,
+      after: afterCounts,
+      revision: this._revision,
+    };
   }
 
   /** 아웃라이너(목록 패널) — 구역과 개체를 한 줄씩 */
@@ -5163,6 +5375,7 @@ export class XRSessionController {
     this._revision = Math.max(0, result.scene.revision - 1);
     this._sceneDirty = true;
     this.flushSceneSave({ force: true });
+    this.resetPatchBase("장면 가져옴");
     this._audit("scene.import", {
       target: result.scene.projectId,
       before: `구역 ${beforeImport.zones} · 개체 ${beforeImport.entities} · 선 ${beforeImport.strokes}`,
