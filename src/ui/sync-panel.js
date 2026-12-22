@@ -64,6 +64,7 @@ export class SyncPanelUI {
     on(this.btnExport, "click", () => {
       if (!this.controller) return;
       const res = this.controller.exportScenePatch();
+      this.syncState(this.controller.getStateSnapshot());
       if (res && res.ok) {
         const downloaded = downloadText(res.filename, res.json, "application/json");
         if (this.syncStatus) {
@@ -72,7 +73,6 @@ export class SyncPanelUI {
             : `변경분 준비됨 — ${res.filename} (이 환경에서는 파일 저장을 열 수 없음)`;
         }
       }
-      this.syncState(this.controller.getStateSnapshot());
     });
     on(this.btnImport, "click", () => {
       if (this.importFile && typeof this.importFile.click === "function") this.importFile.click();
@@ -116,9 +116,12 @@ export class SyncPanelUI {
         const select = this.previewEl.querySelector ? this.previewEl.querySelector("#patch-conflict-policy") : null;
         const policy = select ? select.value : "local";
         const res = this.controller.applyScenePatchMerge({ conflictPolicy: policy });
+        this._lastPreviewKey = "";
+        this.syncState(this.controller.getStateSnapshot());
         if (res && res.ok && this.syncStatus) {
           this.syncStatus.textContent = `병합 완료 — 적용 ${res.applied.length}건 · 충돌 ${res.conflicts.length}건(${res.policy === "incoming" ? "들어오는 값" : "로컬 유지"}) · r${res.revision}`;
         }
+        return;
       } else if (action === "cancel") {
         this.controller.discardScenePatch();
       }
@@ -211,8 +214,9 @@ export class SyncPanelUI {
     const base = sync.base || {};
     const pending = sync.pendingPatch || null;
     if (this.syncStatus && !pending) {
-      const pendingText = pending ? "" : "";
-      this.syncStatus.textContent = `${adapter.label || "로컬 저장소"}${adapter.connected === false ? " (연결 안 됨)" : ""} · 변경분 기준 r${base.revision ?? "?"} · 원격 서버 미연동(어댑터 계약 준비됨)${pendingText}`;
+      const last = sync.lastExport || null;
+      const lastText = last ? ` · 최근 내보냄 r${last.baseRevision ?? "?"}→r${last.targetRevision ?? "?"}` : "";
+      this.syncStatus.textContent = `${adapter.label || "로컬 저장소"}${adapter.connected === false ? " (연결 안 됨)" : ""} · 변경분 기준 r${base.revision ?? "?"} · 원격 서버 미연동(어댑터 계약 준비됨)${lastText}`;
     }
     if (pending) {
       const key = `${pending.createdAt}|${pending.counts ? pending.counts.changes : 0}|${pending.counts ? pending.counts.conflicts : 0}|${pending.targetRevision}`;
