@@ -756,11 +756,15 @@ export class XRSessionController {
 
   _strokePointCount() {
     const strokes = (this.strokeManager && this.strokeManager.strokes) || [];
+    // 상태 갱신마다 전 획을 다시 세지 않도록 (개수·처음·끝 id)로 캐시한다 — 완료된 획의 점 배열은 불변
+    const key = strokes.length === 0 ? "0" : `${strokes.length}|${strokes[0].id}|${strokes[strokes.length - 1].id}`;
+    if (this._strokePointCache && this._strokePointCache.key === key) return this._strokePointCache.value;
     let total = 0;
     for (const stroke of strokes) {
       const pts = stroke && (stroke.localPoints || stroke.points);
       if (Array.isArray(pts)) total += pts.length;
     }
+    this._strokePointCache = { key, value: total };
     return total;
   }
 
@@ -7081,6 +7085,9 @@ export class XRSessionController {
     this.geoManager.stop();
     this.sceneManager.setGeoAnchor({ visible: false });
     this.sceneManager.setContentOffset([0, 0, 0]);
+    // 0.42.0 — GPS 를 끄면 앵커 표본도 비운다(이전 fix 흔들림이 다음 보정 진단에 섞이지 않게)
+    this._anchorSamples = [];
+    this._anchorLastFixAt = 0;
     this._status("GPS 기준점을 껐습니다 — 로컬 구역 좌표로 계속 동작합니다.");
     this._emitState();
     return this.geoManager.status;
@@ -7090,6 +7097,8 @@ export class XRSessionController {
     if (this.geoManager.status === "simulated") {
       this.geoManager.stop();
       this.sceneManager.setGeoAnchor({ visible: false });
+      this._anchorSamples = [];
+      this._anchorLastFixAt = 0;
       this._status("시뮬레이션을 껐습니다.");
       this._touchScene();
     } else {

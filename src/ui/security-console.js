@@ -165,6 +165,18 @@ export class SecurityConsoleUI {
     });
     // 일반 사용자 뷰 상단 [🔒 콘솔 잠금 해제] → PIN 모달
     on(this.viewerUnlockChip, "click", () => this.openLockModal());
+    // 잠긴 상태에서 시작 허브로 관리자 모드를 고르려 하면 PIN 모달을 띄워 막다른 길을 없앤다
+    on(document.getElementById("btn-hub-mode-admin"), "click", () => {
+      if (this.controller && this.controller.getStateSnapshot().security && this.controller.getStateSnapshot().security.locked) this.openLockModal();
+    });
+    on(document.getElementById("btn-hub-preview"), "click", () => {
+      const snap = this.controller ? this.controller.getStateSnapshot() : null;
+      if (snap && snap.security && snap.security.locked && this._state && this._state.platformMode === "viewer") {
+        // 허브에서 관리자 역할을 고른 채 시작하려는 경우에만
+        const adminCard = document.getElementById("btn-hub-mode-admin");
+        if (adminCard && adminCard.classList && adminCard.classList.contains("active")) this.openLockModal();
+      }
+    });
     on(this.btnLockCancel, "click", () => this.closeLockModal());
     on(this.btnLockUnlock, "click", () => this._tryUnlock());
     on(this.lockPinInput, "keydown", (event) => {
