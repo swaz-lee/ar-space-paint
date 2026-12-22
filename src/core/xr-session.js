@@ -3041,6 +3041,30 @@ export class XRSessionController {
     return this.history.summary();
   }
 
+  /**
+   * 0.36.0 — 연쇄·반응·재생 토글이 엔진 쪽에서 바꾼 런타임 값(보임/숨김·재생 여부·속도·현재 자세)을
+   * 현재 이력의 기준 스냅샷에 반영한다. 그러지 않으면 다음 사용자 동작의 델타가 그 런타임 변화를
+   * 사용자 편집으로 잘못 담아, 되돌리기가 엉뚱한 개체를 건드릴 수 있다.
+   */
+  _syncHistoryBaselineEntity(id) {
+    const entry = this.history && typeof this.history.current === "function" ? this.history.current() : null;
+    if (!entry || !Array.isArray(entry.entities)) return;
+    const record = entry.entities.find((e) => e && e.id === id);
+    const live = this.entityManager.get(id);
+    if (!record || !live) return;
+    record.center = [live.center[0], live.center[1], live.center[2]];
+    record.motionTime = live.motionTime;
+    record.motion = live.motion || null;
+    record.motionPlaying = Boolean(live.motionPlaying);
+    record.rotationX = live.pose ? live.pose.rotationX || 0 : 0;
+    record.rotationY = live.pose ? live.pose.rotationY : 0;
+    record.rotationZ = live.pose ? live.pose.rotationZ || 0 : 0;
+    record.scaleMul = live.pose ? live.pose.scaleMul : 1;
+    record.billboard = Boolean(live.pose && live.pose.billboard);
+    record.hidden = Boolean(live.hidden);
+    record.runtime = Boolean(live.motion && live.motionPlaying);
+  }
+
   /** 이력 상태를 장면에 붙인다(획은 다시 만들어 붙이고, 구역·개체는 그대로 교체) — 0.36.0부터는 델타가 없는 예전 호출용 fallback */
   _applyHistoryState(state) {
     if (!state) return false;
@@ -3855,6 +3879,7 @@ export class XRSessionController {
     } else if (event.action === TRIGGER_CONFIG.ACTIONS.HIGHLIGHT) {
       this._highlightUntil.set(entity.id, Date.now() + TRIGGER_CONFIG.highlightMs);
     }
+    this._syncHistoryBaselineEntity(entity.id);
     this._syncObjects();
     if (event.phase === "enter" || event.phase === "tap" || event.phase === "gaze") {
       const label = entity.kind && ENTITY_CONFIG.labels[entity.kind] ? ENTITY_CONFIG.labels[entity.kind] : "개체";
@@ -4013,6 +4038,7 @@ export class XRSessionController {
         );
       }
       applied.push({ entity, action });
+      this._syncHistoryBaselineEntity(entity.id);
     }
 
     if (applied.length === 0) return 0;
@@ -6464,6 +6490,7 @@ export class XRSessionController {
       return false;
     }
     const updated = this.entityManager.toggleMotion(entity.id);
+    this._syncHistoryBaselineEntity(entity.id);
     this._touchScene();
     this._status(
       `${describeMotion(updated.motion)} ${updated.motionPlaying ? "재생" : "일시정지"}`
