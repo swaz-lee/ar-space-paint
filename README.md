@@ -12,7 +12,7 @@
 | **v0.39.0** | 3. AI 명령 계층 | **연쇄 규칙 AI 도구 4종** `chain.list/create/toggle/delete`(+내장 파서) · **이력 델타에 연쇄 규칙 포함**(undo/redo로 규칙 생성·토글·삭제 복구) · **`entity.style` 확장**(배너 배경색, 모델 재질 프리셋·거칠기·금속성·발광) · **회전 OBB 충돌 검사**(SAT 바닥 사각형, 구역 이탈 포함) · **외부 LLM 어댑터 계약 v2**(Gemini `responseSchema`·functionDeclarations, OpenAI tools, 검증 파이프라인·오류 코드) · AI 쓰기 도구 RBAC 연동 | 1914 |
 | **v0.40.0** | 4. 현장 안정성 | **앵커 신뢰도 점수(0~100)** — 정확도·GPS 표본 흔들림(드리프트)·보정량·갱신 경과, 안내 문구 · 뷰어엔 최소 배지 1개(`📡 위치 기준 …`), 기술자 콘솔엔 상세 진단 · **성능 예산 가드**(개체·구역·획·점·모델·자산·추정 메모리·fps, warn/over 경고) · **세이프 모드**(그림·모델·포스터 숨김, 데이터 유지) · **오래된 획 정리**(25% 덜어내기, 되돌리기 1단계·감사) · 프레임 루프 세션 자동 잠금 확인 | 1950 |
 | **v0.41.0** | 5. 온보딩·IA·통합 QA | 허브 안내문(권한·감사·역할·PIN·Patch 반영) · 뷰어 상단 배지 줄바꿈(CSS) · 390px 도크 8버튼 라벨 규칙 · 뷰어 HUD 무결성 테스트 · UI element id 배선 QA(중복 id 0) · 새 사용자 여정 통합 테스트(템플릿→AI→Patch→GPS→PIN 잠금→감사) · 라이브 검증·스크린샷 | 1971 |
-| **v0.42.0** | 6. 마감 수정 | 획 점 수 캐시(상태 갱신마다 전 획 재계산 방지) · GPS 끄기/시뮬레이션 종료 시 앵커 표본 초기화 · 잠긴 콘솔에서 시작 허브로 관리자 역할을 고르면 PIN 모달을 띄워 막다른 길 제거 · 상용화 로드맵 정리 문서 | 1980 |
+| **v0.42.0** | 6. 마감 수정 | 획 점 수 캐시(상태 갱신마다 전 획 재계산 방지) · GPS 끄기/시뮬레이션 종료 시 앵커 표본 초기화 · 잠긴 콘솔에서 시작 허브로 관리자 역할을 고르면 PIN 모달을 띄워 막다른 길 제거 · 역할 칩으로 편집자·기술자·일반 사용자에서 관리자로 복귀(PIN 있으면 PIN 확인, 데모는 감사 기록) · 권한 없는 감사 조회가 거부 기록을 되먹여 상태 갱신 루프를 만들던 버그 수정 · 동기화 패널 상태 문구 순서 정리 · 상용화 로드맵 정리 문서 | 1991 |
 
 ### v0.37.0 ~ v0.42.0 새 파일·모듈
 
@@ -478,8 +478,18 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 
 | 파일 | 책임 |
 | --- | --- |
-| `index.html` | 화면 골격·HUD(**도크 5개** — 그리기/3D모델/구역·동작/장면·공유/설정 + 접이식 도구함·선택 패널·조종판), importmap(`three@0.170.0` + `three/addons/`), 세로 화면 규칙 |
-| `src/config.js` | `APP_VERSION 0.28.0`·`SCHEMA_VERSION 7`·`MODEL_CONFIG`·`MODEL_EDIT_CONFIG`·`PEN_CONFIG`·`DOCK_FAVORITE_CONFIG`·`MODEL_OPTIMIZE_CONFIG`·`ROOM_CONFIG`·`GIZMO_CONFIG`·`PILOT_CONFIG`·`LONG_PRESS_CONFIG`·`SELECTION_CONFIG` |
+| `index.html` | 화면 골격·HUD(관리 콘솔 **도크 7개** — 공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유/AI 명령/권한·감사 + 접이식 도구함·선택 패널·조종판, 일반 사용자 뷰어 `#viewer-hud`, 시작 허브 `#start-hub`), importmap(`three@0.170.0` + `three/addons/`), 세로 화면 규칙 |
+| `src/config.js` | `APP_VERSION 0.42.0`·`SCHEMA_VERSION 8`·`PLATFORM_CONFIG`·`AI_COMMAND_CONFIG`·`GOVERNANCE_CONFIG`·`FIELD_CONFIG`·`MODEL_CONFIG`·`MODEL_EDIT_CONFIG`·`PEN_CONFIG`·`DOCK_FAVORITE_CONFIG`·`MODEL_OPTIMIZE_CONFIG`·`ROOM_CONFIG`·`GIZMO_CONFIG`·`PILOT_CONFIG`·`LONG_PRESS_CONFIG`·`SELECTION_CONFIG` |
+| `src/core/platform.js` | AR 공간 플랫폼 2축 구조(0.29.0) — 콘텐츠 카테고리 정규화·집계·뷰어 필터·관리 콘솔 섹션 목록 (three 비의존) |
+| `src/core/ai-tools.js` | AI 명령 인터페이스(0.35.0) — Tool Registry(23개 도구: `zone.*`·`entity.*`·`trigger.*`·`layer.visibility`·`scene.*`·`diagnostics.inspect`·`chain.*`), 검증 가드레일(dry-run), 실행기, 내장 결정론적 한/영 파서 (three 비의존) |
+| `src/core/ai-llm.js` | 외부 LLM 어댑터 계약 v2(0.35.0, 0.39.0) — BYO Gemini / OpenAI 호환 JSON 엔드포인트, 키는 localStorage 전용, 응답은 Tool Registry로 엄격 검증 |
+| `src/ui/ai-command.js` | 🤖 AI 명령 패널 UI(0.35.0) — 입력·예시 칩 → Plan Preview Card → [실행]/[취소] → 결과·기록·되돌리기, 접이식 외부 AI 연결 설정 |
+| `src/core/governance.js` | 거버넌스(0.37.0) — RBAC 역할·권한 행렬(`can(capability)`), `SecurityManager`(PIN 해시·잠금·시도 제한·세션 타임아웃), `AuditLog`(기록·필터·JSON/CSV) |
+| `src/ui/security-console.js` | 🔐 권한·감사 패널 UI(0.37.0) — 역할 칩·PIN 설정/잠금·감사 로그 + 뷰어 잠금 해제 모달 |
+| `src/core/sync-adapter.js` | 동기화 어댑터 계약(0.38.0) — `LocalSceneAdapter`/`RemoteSceneAdapter`(서버 미연동·`not_connected`), `createScenePatch`/`parseScenePatch`/`previewPatchMerge`/`mergePatchIntoScene` |
+| `src/ui/sync-panel.js` | 🔄 동기화·변경분(Patch) 패널 UI(0.38.0) — 내보내기/가져오기·충돌 미리보기·충돌 정책 선택·병합/취소 |
+| `src/core/entity-obb.js` | 회전 개체 바닥 OBB(SAT) 충돌·구역 OBB 이탈 검사(0.39.0, three 비의존) |
+| `src/core/field-health.js` | 현장 안정성(0.40.0) — `evaluateAnchorConfidence`(앵커 신뢰도·드리프트), `evaluatePerfBudget`(성능 예산·세이프 모드 제안) (three 비의존) |
 | `src/core/gaze.js` | 시선(Gaze) 판정 — 시선 허용 각·`GazeTracker` 응시 누적·래치·쿨다운 (three 비의존) |
 | `src/core/assets.js` | 이미지 자산 검증·정규화·조회 (data URL·길이·SVG 스크립트 거부, three 비의존) |
 | `src/core/asset-presets.js` | 내장 SVG 포스터 프리셋 6종 → data URL 자산 |
@@ -510,11 +520,11 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 | `src/core/walkthrough.js` | 1인칭 걷기 순수 계산(눈높이·충돌 경계·WASD 매핑) |
 | `src/render/text-texture.js` | 캔버스 텍스처로 배너 글자 그리기(캔버스 없으면 null) |
 | `src/core/slate.js` | 스케치판 순수 계산 — 기저·광선 교점·경계·히스테리시스 없는 판 상태 (three 비의존) |
-| `src/core/history.js` | 되돌리기/다시 실행 이력(스냅샷 구조 공유·단계/점 수 상한) |
+| `src/core/history.js` | 되돌리기/다시 실행 이력 — 단계별 델타 패치(0.36.0, 스냅샷 구조 공유·단계/점 수 상한·런타임 필드 제외) |
 | `src/core/interaction.js` | 개체 반응 상태기계 — 근접/탭·히스테리시스·쿨다운·동시 발화 상한 |
 | `src/core/share.js` | 장면 공유 코덱 — LZW·base64url·mm 양자화·해시 파싱 |
-| `src/core/scene-store.js` | 장면 직렬화/검증·`migrateToV2`~**`migrateToV7`**·좌표 변환·localStorage |
-| `src/core/xr-session.js` | 세션·프레임·입력 분기, 스케치판/반응/이력/공유 조율 |
+| `src/core/scene-store.js` | 장면 직렬화/검증·`migrateToV2`~**`migrateToV8`**·좌표 변환·localStorage |
+| `src/core/xr-session.js` | 세션·프레임·입력 분기, 스케치판/반응/이력/공유 조율 + 거버넌스(역할·잠금·감사)·동기화 어댑터·AI 명령 실행·앵커 신뢰도/성능 예산 조율 |
 | `src/core/entity.js` | 개체 CRUD·모션·**트리거(`normalizeTrigger`)**·복원 |
 | `src/core/motion.js` · `spatial-solver.js` · `zone.js` · `collision.js` · `geo-anchor.js` | 경로·충돌·구역·GPS 보정 (0.6.0 구조 유지) |
 | `src/render/scene.js` | 씬·구역(회전)/개체 메시·텍스트·**이미지** 텍스처·오차 링·붓끝·스케치판·반응 반경 링·면 하이라이트·경로 고스트·**시선 응시 링·무대 테마(조명·안개·바닥)·글로우·그림자** |
@@ -548,7 +558,7 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 ## 검증 (로컬 자동 검사)
 
 - 모듈·마크업 검사(`work/verify/check-graph.mjs`): import·명명 심볼·DOM id·스키마 일치·모듈별 API/마크업 검사 — **77/77 통과**
-- 헤드리스 동작 검사(`.dev/test.mjs`, three.js 실제 모듈 + WebGLRenderer 목): **1212/1212 통과**
+- 헤드리스 동작 검사(`.dev/test.mjs`, three.js 실제 모듈 + WebGLRenderer 목): **1991/1991 통과** (v0.42.0 · 스키마 8 기준)
   - 0.8.0: 스케치판 단위(기저·교점·경계·분할·추종·힌트) + 통합 59건
   - 0.9.0: 이력·지우개·색/굵기·접기 33건
   - 0.10.0: 반응 상태기계·트리거 저장/마이그레이션 43건
@@ -565,11 +575,25 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
   - 0.26.0: 도크 즐겨찾기 로직·컨트롤러·HUD·실행 라우팅 34건
   - 0.27.0: 모델 분석·OBJ 감면·glTF/GLB 감면·텍스처 압축 콜백·업로드 통합·보고 24건
   - 0.28.0: 방 정규화/프리셋/경계·평면 추정·파일럿 사각형 경계·컨트롤러·XR 평면·HUD·도구함/패널 겹침 보완 36건 (0.23 크기 검사 1건 갱신 포함 총 183건 추가 → 1212)
+  - 0.29.0: 2축 구조(허브·일반 사용자 뷰·관리 콘솔)·콘텐츠 카테고리 레이어·스키마 v8 마이그레이션(`migrateToV8`) 98건 (→ 1310)
+  - 0.30.0: 가상 사용자 1라운드 — 빈 뷰어 안내·예시 장면, 뷰어 성능 문구, 0개 카테고리 칩, 전체 숨기기/보이기, 콘솔 요약·기준점 진단 41건 (→ 1351)
+  - 0.31.0: 2라운드 — 뷰어 '방금 반응' 줄, 카테고리 일괄 숨김/보이기, 필터 접기, 진단 정보 복사 41건 (→ 1392)
+  - 0.32.0: 3라운드 — 뷰어 콘텐츠 목록, 필터 가려짐 안내, 전체 삭제 2단계 확인, 정밀 스냅 1cm·5° 34건 (→ 1426)
+  - 0.33.0: 4라운드 — 뷰어 필터 기억, 인벤토리 목록, 개체 탭 충돌 정책 칩, 0.05m 미세 보정 29건 (→ 1455)
+  - 0.34.0: 5라운드 — 반응 표시 목록, `aria-pressed`, 숨김 상태 라벨, 0.01m 수치 입력, 진단 스냅 상태 19건 (→ 1474)
+  - 0.35.0: AI 명령 인터페이스 — Tool Registry(19개 도구)·검증 가드레일·내장 한/영 파서·외부 LLM 훅·Plan Preview Card UI 205건 (→ 1679)
+  - 0.36.0: 개별 항목 델타 되돌리기/다시 실행 — 움직이는 개체 런타임 필드 보호·삭제 복구·AI 명령 되돌리기 54건 (→ 1733)
+  - 0.37.0: 거버넌스 — RBAC 역할·관리 콘솔 PIN 잠금·세션 타임아웃·감사 로그(JSON/CSV 내보내기) 72건 (→ 1805)
+  - 0.38.0: 동기화 어댑터 계약(Local/Remote)·변경분(Patch) v1·필드 단위 3-way 충돌 미리보기·병합 57건 (→ 1862)
+  - 0.39.0: AI 계층 고도화 — 연쇄 규칙 도구 4종·이력 델타에 연쇄 규칙 포함·`entity.style` 확장·회전 OBB 충돌·외부 LLM 계약 v2 52건 (→ 1914)
+  - 0.40.0: 현장 안정성 — 앵커 신뢰도 점수·성능 예산 가드·세이프 모드·오래된 획 정리 36건 (→ 1950)
+  - 0.41.0: 온보딩·IA·통합 QA — 허브 안내문·뷰어 무결성·UI element id 배선·새 사용자 여정 통합 21건 (→ 1971)
+  - 0.42.0: 마감 수정 — 획 점 수 캐시·GPS 종료 시 앵커 표본 초기화·잠긴 콘솔 허브 우회 PIN 안내·역할 칩 복귀·권한 없는 감사 조회 루프 수정·390px 뷰어 상단 배지 줄바꿈 방지 20건 (→ 1991)
 
 ## 개발용 검사 실행
 
 ```bash
-cd .dev && node test.mjs                  # 헤드리스 동작 검사(1212)
+cd .dev && node test.mjs                  # 헤드리스 동작 검사(1991)
 node ../work/verify/check-graph.mjs ..    # 모듈/마크업 검사(77)
 ```
 
