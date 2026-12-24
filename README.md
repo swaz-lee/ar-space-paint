@@ -574,3 +574,5 @@ node ../work/verify/check-graph.mjs ..    # 모듈/마크업 검사(77)
 ```
 
 `.dev/` 는 배포에 포함되지 않습니다(`.gitignore` + `.nojekyll`).
+
+> AI 코딩 에이전트와 함께 작업할 때는 [`AGENTS.md`](AGENTS.md)와 [`.gemini/GEMINI.md`](.gemini/GEMINI.md)를 참고하세요.
