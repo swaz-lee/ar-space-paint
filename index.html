@@ -1813,6 +1813,9 @@
       .marker-sheet-list:empty { display: none; }
       .marker-sheet-chip.active { background: rgba(124, 242, 156, 0.2); border-color: rgba(124, 242, 156, 0.65); }
       .lock-card-row .chip-btn[hidden] { display: none; }
+      /* 좁은 화면에서도 뷰어 진입 버튼·마커 안내줄이 잘리지 않게(0.44.0) */
+      #btn-viewer-marker { max-width: none; }
+      #marker-summary, #marker-health, #marker-transform, #marker-sheet-current, #marker-qr-meta, .marker-sheet-list .hud-note { white-space: normal; line-height: 1.45; word-break: break-word; overflow: visible; text-overflow: clip; }
     </style>
     <script type="importmap">
       {
