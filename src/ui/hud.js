@@ -1912,9 +1912,8 @@ export class HudController {
   _renderMarkerZoneOptions(marker) {
     const select = this.markerZoneSelect;
     if (!select || typeof document === "undefined" || typeof document.createElement !== "function") return;
-    if (Array.isArray(select.children)) {
-      while (select.children.length > 0 && typeof select.removeChild === "function") select.removeChild(select.children[0]);
-    }
+    // 자식 option 을 모두 비운 뒤 새로 만든다(FakeEl 배열·실제 DOM HTMLCollection 둘 다)
+    while (select.children && select.children.length > 0 && typeof select.removeChild === "function") select.removeChild(select.children[0]);
     const current = this._lastMarkerSelectedAnchor ? this._lastMarkerSelectedAnchor.zoneId || "" : "";
     const addOption = (value, label) => {
       const option = document.createElement("option");
@@ -1930,9 +1929,8 @@ export class HudController {
   _renderMarkerList(marker) {
     const container = this.markerListEl;
     if (!container || typeof document === "undefined" || typeof document.createElement !== "function") return;
-    if (Array.isArray(container.children)) {
-      while (container.children.length > 0 && typeof container.removeChild === "function") container.removeChild(container.children[0]);
-    }
+    // 목록을 비우고 다시 그린다(FakeEl 배열·실제 DOM HTMLCollection 둘 다)
+    while (container.children && container.children.length > 0 && typeof container.removeChild === "function") container.removeChild(container.children[0]);
     const list = marker.anchors || [];
     if (list.length === 0) {
       const empty = document.createElement("div");
@@ -2031,9 +2029,7 @@ export class HudController {
     if (this.btnSheetMarkerClear) this._setHidden(this.btnSheetMarkerClear, !marker.applied);
     const container = this.markerSheetList;
     if (container && typeof document !== "undefined" && typeof document.createElement === "function") {
-      if (Array.isArray(container.children)) {
-        while (container.children.length > 0 && typeof container.removeChild === "function") container.removeChild(container.children[0]);
-      }
+      while (container.children && container.children.length > 0 && typeof container.removeChild === "function") container.removeChild(container.children[0]);
       const list = marker.anchors || [];
       if (list.length === 0) {
         const note = document.createElement("div");

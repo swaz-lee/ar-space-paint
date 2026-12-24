@@ -3094,7 +3094,8 @@
           if (controller) controller.resetMarkerAnchorOffset(null);
         },
         onMarkerZoneLink: (zoneId) => {
-          if (controller) controller.updateMarkerAnchor(null, { zoneId });
+          // 고른 마커가 있을 때만 연결 구역을 바꾼다(없을 때는 다음 [마커 앵커 추가]에 이 구역이 쓰인다)
+          if (controller && controller.getStateSnapshot().marker.selectedId) controller.updateMarkerAnchor(null, { zoneId });
         },
         onMarkerSimulate: (id) => {
           if (controller) controller.simulateMarkerRecognition(id || null);
