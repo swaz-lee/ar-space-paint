@@ -97,7 +97,7 @@ cd .dev && node test.mjs
 
 ## 6. 커밋·배포 규칙
 
-- **Conventional Commits**: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`. 기존 이력처럼 한국어 요약을 쓰고, 버전 관련 변경이면 `(v0.43.0)`을 붙입니다. 예: `docs: add ECC-based AGENTS.md and .gemini/GEMINI.md guidelines`, `fix(v0.43.0): ...`.
+- **Conventional Commits**: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`. 기존 이력처럼 한국어 요약을 쓰고, 버전 관련 변경이면 `(v0.44.0)`을 붙입니다. 예: `docs: add ECC-based AGENTS.md and .gemini/GEMINI.md guidelines`, `fix(v0.44.0): ...`.
 - 한 커밋 = 한 목적. 테스트 통과 후 커밋합니다. 임시 검증 파일은 커밋 전에 제거합니다.
 - **`main` 푸시 = 배포**입니다. 푸시 후 GitHub Pages 배포 성공과 라이브 URL을 확인합니다. GitHub Pages 캐시는 ~10분 남을 수 있습니다.
 - `.nojekyll`이 있어 Jekyll을 거치지 않고 루트 파일을 정적으로 서빙합니다. `.gemini/`·`AGENTS.md` 같은 점 폴더/문서는 앱 런타임 자원(`index.html`, `src/`)에 포함되지 않으므로 서빙·동작에 영향이 없습니다. 다만 커밋·푸시되는 파일은 공개 저장소에 보이므로 민감정보를 넣지 않습니다.
