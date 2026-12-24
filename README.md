@@ -1,6 +1,39 @@
-# AR 공간 플랫폼 — v0.43.0 개체 드래그 안정화 · 방향키(D-pad) 정밀 이동 (이전: v0.37.0 ~ v0.42.0 새벽 4인 토론 고도화)
+# AR 공간 플랫폼 — v0.44.0 QR·마커 현장 고정(Anchor) (이전: v0.43.0 개체 드래그 안정화 · 방향키(D-pad) 정밀 이동)
 
-> 저장소·URL(`ar-space-paint`)과 UI 표기 **AR 공간 플랫폼** 은 그대로입니다. `APP_VERSION 0.43.0` · `SCHEMA_VERSION 8` (저장 형식 변화 없음 — 기존 v8 장면·localStorage 데이터를 그대로 엽니다).
+> 저장소·URL(`ar-space-paint`)과 UI 표기 **AR 공간 플랫폼** 은 그대로입니다. `APP_VERSION 0.44.0` · `SCHEMA_VERSION 8` (형식 호환 — `anchor.markers` 추가 필드만 더했고, 이 필드가 없는 기존 v8 장면·localStorage 데이터·백업은 **빈 목록으로 그대로** 열립니다).
+
+## v0.44.0에 달라진 것 — QR·마커 현장 고정(Anchor) · 완전 0원
+
+직전 대화에서 ① QR·마커 기반 현장 고정 ② Supabase 클라우드 동기화 ③ 실제 Gemini API 연결 순으로 제안했고, 승주 님이 *"부탁해, 만약 돈 나갈거같으면 말해주고"* 라고 맡겼습니다. 이번 v0.44.0은 **비용 0원·외부 계정/유료 API 없이** 바로 동작하는 ① QR·마커 현장 고정만 다룹니다(가입·결제·키 발급·클라우드 프로젝트 생성 없음).
+
+현장(바닥·벽·입구)에 붙인 **QR 마커를 '장면의 어느 자리·어느 방향'으로 등록**해 두고, 마커가 인식되면 그 기준으로 **장면 원점(anchor origin)을 다시 계산**해 현장에 고정하는 기능입니다.
+
+| 구성 | 내용 |
+| --- | --- |
+| **마커 앵커 데이터 모델** | `{ id, label, zoneId, worldOffset:{x,y,z}, yawDeg, physicalSizeM, codePayload, createdAt }` — 장면 JSON의 `anchor.markers[]` 에 저장(스키마 8 유지, 없던 장면은 `[]`). `worldOffset` = 마커 중심의 **장면 로컬 좌표(m)**, `yawDeg` = 마커 정면이 향하는 장면 로컬 방향(0° = 장면 +Z — 장면을 마주 보는 쪽), `physicalSizeM` = 실제 인쇄한 QR 한 변(m). 순수 모듈 `src/core/markerAnchor.js`(three·DOM 비의존) |
+| **표준 QR 페이로드** | `arspace://anchor?v=1&scene=<projectId>&zone=<zoneId>&id=<anchorId>[&label=…]` — `encodeMarkerPayload`(파라미터 순서 고정·결정론적) / `decodeMarkerPayload`(스킴·URL 쿼리·순수 `k=v` 텍스트 허용). 버전 불일치·모르는/중복 파라미터·깨진 인코딩·범위 밖 식별자는 `{ ok:false, code }` 로 거부. **QR에는 식별자만** 담아 오프셋·방향을 고쳐도 다시 인쇄하지 않아도 됩니다 |
+| **원점 보정 변환** | `resolveAnchorTransform({ anchor, detection, previousOrigin })` → `origin.rotationY = markerYawWorld − yawDeg`, `origin.position = markerPosWorld − R(origin.rotationY)·worldOffset` (장면 로컬→월드 공식의 정확한 역변환, 순수 함수). 보정량 `shiftM`·`rotationDeltaDeg` 도 함께 반환 |
+| **실기기 스캔** | 브라우저 내장 `BarcodeDetector`(Android Chrome) + `getUserMedia` 카메라가 있으면 **[QR 카메라 스캔]** — 250ms 주기로 QR을 읽어 코드로 마커를 찾고, **화면상 상자 위치·겉보기 크기**로 마커 자세를 근사(`estimateMarkerDetection`: 가정 화각 60°, `physicalSizeM`)해 적용합니다. 미지원 브라우저(데스크톱·구형·iOS Safari)에서는 버튼이 비활성 + 까닭 안내 |
+| **수동·테스트 경로** | **[테스트 마커 인식]** — 등록 위치에서 기본 오차(0.3m·−0.2m·+5°)만큼 어긋나 보였다고 가정하는 시뮬레이션 인식(`simulated:true`, 항상 '테스트(시뮬레이션)'로 표시). **마커 코드 직접 입력**(페이로드 전체 또는 `m_…` id). **[보정 해제]** — 적용 전 원점으로 되돌림 |
+| **테스트용 QR 카드** | 마커를 고르면 표준 QR(기존 `src/core/qr.js` 인코더 — 외부 라이브러리·CDN 없음)을 즉시 생성: 카드에 QR 인라인 이미지(SVG data URL)·크기·버전·바이트, **[QR PNG 저장]**(모듈 격자 12px + 이름·크기 캡션) / **[QR SVG 저장]**. '실제 크기'로 인쇄 후 자로 재어 크기를 맞추라는 안내 포함 |
+| **2축 구조 유지** | **일반 사용자 뷰**: 상단에 **[📍 QR 스캔으로 위치 맞추기]** 버튼 1개만. 누르면 시트에서 카메라 스캔·코드 입력·이 공간 마커 칩(테스트 인식)만 제공하고, 적용은 **이 세션에서만**(장면 데이터·감사 로그 변경 없음, `sessionOnly`). **관리자·설계자·기술자 콘솔 → 좌표 보정 탭**: 마커 앵커 추가/선택/삭제, 이름·구역 연결, 크기 ±5cm, 방향 ±15°, 위치 X/Y/Z ±5cm·'위치 0', 코드 입력, 테스트 인식/카메라 스캔/보정 해제, 앵커 신뢰도·보정 상태, 테스트용 QR 카드 |
+| **권한·감사·이력** | 등록·수정·삭제·적용은 `can('anchor')` + viewer 모드 차단(`_guardMarker`, 거부 시 감사 `denied`). 민감 행위 감사 기록 `anchor.marker.add/update/remove/apply/clear`(전후 요약 포함). 마커 목록은 **개별 항목 델타 되돌리기**(0.36.0 방식)에 포함 — 등록·수정·삭제를 한 단계씩 undo/redo. 원점을 바꾸는 '적용'은 로컬 좌표계가 바뀌므로 이력을 새로 시작(`마커 앵커 적용` 기준점) |
+| **앵커 신뢰도(anchorHealth)** | `evaluateMarkerAnchorHealth` — 코드 유효성·장면 일치·구역 연결·QR 크기(10~30cm 권장)·보정량(`shiftM`)·방향 보정·시뮬레이션 여부·경과(10분)로 0~100점 추정(`양호/보통/주의`), 시뮬레이션은 '보통'을 넘지 않음. 뷰어 배지 문구 `📍 마커 기준 맞춤 / 보통 / 주의 / (테스트)` |
+
+- 검증: 헤드리스 테스트 **2150개 통과**(2052 + 0.44.0 **98개** 추가 — 인코딩/디코딩 결정론·거부 코드 14종, 레지스트리 정규화·한계·수정/삭제, `resolveAnchorTransform` 항등·이동·보정량, 시뮬레이션 인식, 겉보기 크기 자세 추정, anchorHealth 8종, QR 생성, scene-store `anchor.markers` 왕복·구버전 v8/v1 호환·불량 항목 경고, history 마커 델타, 컨트롤러 등록/수정/적용/해제/코드/RBAC·잠금·viewer 세션 적용/저장·재부팅 복원/BarcodeDetector 스텁 스캔 루프, HUD 렌더·콜백·QR 저장·뷰어 시트, 마크업·배선·CSS). `cd .dev && node test.mjs`.
+- 모듈·마크업 검사(`work/verify/check-graph.mjs`): **87/87 통과**(v0.44.0 — `markerAnchor` 순수성·마커 마크업 29개 id·배치·컨트롤러/HUD/scene-store 배선·QR 카드 CSS 7건 추가).
+- 변경 파일: `index.html`, `src/config.js`, `src/core/markerAnchor.js`(신규), `src/core/scene-store.js`, `src/core/history.js`, `src/core/xr-session.js`, `src/ui/hud.js`, `README.md`, `AGENTS.md`, `.gemini/GEMINI.md`.
+- **알려진 한계(정직 표기)**: 실제 카메라 스캔은 `BarcodeDetector`(Android Chrome 등)에서만 동작한다 — 데스크톱·iOS Safari는 미지원(테스트 인식·코드 입력만 가능). `BarcodeDetector` 는 3D 자세를 주지 않으므로 카메라 인식의 위치·방향은 **화면상 크기·위치 기반 근사 추정**(정밀 SLAM·ARCore 앵커 아님)이며, 마커 방향은 '카메라를 바라보는 쪽'으로 가정한다. 실기기(Android Chrome 카메라)에서의 거리 정확도·인쇄 크기 오차 보정은 **미검증**이며, 헤드리스 검증은 스텁 `BarcodeDetector` 와 미리보기 카메라 기준이다. 시뮬레이션 인식은 실제 카메라 측정이 아니다.
+
+### 다음 단계 메모 — Supabase 무료 티어(0원) 클라우드 동기화를 붙일 때 연결 지점
+
+이번 버전에서는 **계정·프로젝트를 만들지 않았습니다**. 나중에 무료 티어로 붙일 때의 연결 지점만 적어 둡니다:
+
+- `src/core/sync-adapter.js` 의 `RemoteSceneAdapter`(생성 시 `{ endpoint, fetchImpl, headers, token }`)가 이미 HTTP 계약(`GET/PUT` + `If-Match` 리비전, 409 충돌)을 구현합니다 — endpoint 가 없으면 `not_connected` 로 실패합니다. Supabase 를 쓰면 **Edge Function(또는 REST RPC) 하나를 endpoint** 로 두고, 그 안에서 Supabase 테이블에 장면 JSON(`projectId`·`revision`·`savedAt`·`anchor.markers` 포함)을 저장하는 모양이 가장 작습니다.
+- `xr-session.js` 의 어댑터 선택(`sync-adapter-select`)·`syncAdapter`/`remoteAdapter` 와 `src/ui/sync-panel.js` 가 그대로 UI 연결점입니다. 인증 토큰은 `RemoteSceneAdapter.headers` 로만 넘기고 저장소·장면 JSON·공유 URL 에 넣지 않습니다(키·토큰 하드코딩 금지).
+- 마커 앵커는 변경분(Patch v1)의 `ops` 대상 밖(`anchor.markers`)이므로, 클라우드로 옮길 때는 장면 전체 저장(`PUT`) 또는 `ops` 에 `markers` 를 더하는 확장이 필요합니다.
+
+---
 
 ## v0.43.0에 달라진 것 — 「끌어서 옮기기」 안정화 + 방향키 정밀 이동
 
@@ -517,7 +550,8 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 | 파일 | 책임 |
 | --- | --- |
 | `index.html` | 화면 골격·HUD(관리 콘솔 **도크 7개** — 공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유/AI 명령/권한·감사 + 접이식 도구함·선택 패널·조종판, 일반 사용자 뷰어 `#viewer-hud`, 시작 허브 `#start-hub`), importmap(`three@0.170.0` + `three/addons/`), 세로 화면 규칙 |
-| `src/config.js` | `APP_VERSION 0.43.0`·`SCHEMA_VERSION 8`·`PLATFORM_CONFIG`·`AI_COMMAND_CONFIG`·`GOVERNANCE_CONFIG`·`FIELD_CONFIG`·`MODEL_CONFIG`·`MODEL_EDIT_CONFIG`·`PEN_CONFIG`·`DOCK_FAVORITE_CONFIG`·`MODEL_OPTIMIZE_CONFIG`·`ROOM_CONFIG`·`GIZMO_CONFIG`·`PILOT_CONFIG`·`LONG_PRESS_CONFIG`·`SELECTION_CONFIG`·`NUDGE_CONFIG` |
+| `src/config.js` | `APP_VERSION 0.44.0`·`SCHEMA_VERSION 8`·`PLATFORM_CONFIG`·`AI_COMMAND_CONFIG`·`GOVERNANCE_CONFIG`·`FIELD_CONFIG`·`MODEL_CONFIG`·`MODEL_EDIT_CONFIG`·`PEN_CONFIG`·`DOCK_FAVORITE_CONFIG`·`MODEL_OPTIMIZE_CONFIG`·`ROOM_CONFIG`·`GIZMO_CONFIG`·`PILOT_CONFIG`·`LONG_PRESS_CONFIG`·`SELECTION_CONFIG`·`NUDGE_CONFIG`·`MARKER_CONFIG` |
+| `src/core/markerAnchor.js` | QR·마커 현장 고정(Anchor) 순수 로직(0.44.0) — 마커 레지스트리 정규화·생성·수정·삭제, 페이로드 인코딩/디코딩, `resolveAnchorTransform`(마커 인식→장면 원점 보정), 시뮬레이션·카메라 상자 자세 추정, `evaluateMarkerAnchorHealth`, 표준 QR 생성, 마커 목록 이력 델타 (three·DOM 비의존) |
 | `src/core/nudge.js` | 선택 개체 정밀 이동(방향키) 순수 계산(0.43.0) — 카메라 수평 기준(`cameraHeadingBasis`), 방향별 오프셋(`nudgeDelta`), 보폭 정규화(`normalizeNudgeStep`), 좌표 클램프(`applyNudgeDelta`) (three 비의존) |
 | `src/core/platform.js` | AR 공간 플랫폼 2축 구조(0.29.0) — 콘텐츠 카테고리 정규화·집계·뷰어 필터·관리 콘솔 섹션 목록 (three 비의존) |
 | `src/core/ai-tools.js` | AI 명령 인터페이스(0.35.0) — Tool Registry(23개 도구: `zone.*`·`entity.*`·`trigger.*`·`layer.visibility`·`scene.*`·`diagnostics.inspect`·`chain.*`), 검증 가드레일(dry-run), 실행기, 내장 결정론적 한/영 파서 (three 비의존) |
@@ -596,8 +630,8 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 
 ## 검증 (로컬 자동 검사)
 
-- 모듈·마크업 검사(`work/verify/check-graph.mjs`): import·명명 심볼·DOM id·스키마 일치·모듈별 API/마크업 검사 — **77/77 통과**
-- 헤드리스 동작 검사(`.dev/test.mjs`, three.js 실제 모듈 + WebGLRenderer 목): **2052/2052 통과** (v0.43.0 · 스키마 8 기준)
+- 모듈·마크업 검사(`work/verify/check-graph.mjs`): import·명명 심볼·DOM id·스키마 일치·모듈별 API/마크업 검사 — **87/87 통과**
+- 헤드리스 동작 검사(`.dev/test.mjs`, three.js 실제 모듈 + WebGLRenderer 목): **2150/2150 통과** (v0.44.0 · 스키마 8 기준)
   - 0.8.0: 스케치판 단위(기저·교점·경계·분할·추종·힌트) + 통합 59건
   - 0.9.0: 이력·지우개·색/굵기·접기 33건
   - 0.10.0: 반응 상태기계·트리거 저장/마이그레이션 43건
@@ -629,12 +663,13 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
   - 0.41.0: 온보딩·IA·통합 QA — 허브 안내문·뷰어 무결성·UI element id 배선·새 사용자 여정 통합 21건 (→ 1971)
   - 0.42.0: 마감 수정 — 획 점 수 캐시·GPS 종료 시 앵커 표본 초기화·잠긴 콘솔 허브 우회 PIN 안내·역할 칩 복귀·권한 없는 감사 조회 루프 수정·390px 뷰어 상단 배지 줄바꿈 방지 20건 (→ 1991)
   - 0.43.0: 개체 드래그 안정화(꾹 누르기 타이머 차단·다른 개체 통과 후 드롭 판정·포인터 취소·짧은 끌기·1단계 이력·윤곽선 오선택 수정) + 방향키(D-pad) 정밀 이동(카메라 기준·Y축·보폭·연속 이동 버스트·개별 델타 undo·권한/소유권 가드·HUD) 61건 (→ 2052)
+  - 0.44.0: QR·마커 현장 고정(Anchor) — 페이로드 인코딩/디코딩·마커 레지스트리·원점 보정 변환·테스트/카메라 자세 추정·anchorHealth·테스트용 QR 카드(PNG/SVG 저장)·scene-store `anchor.markers` 호환·마커 델타 undo/redo·RBAC/감사·뷰어 세션 적용·HUD/마크업/배선 98건 (→ 2150)
 
 ## 개발용 검사 실행
 
 ```bash
-cd .dev && node test.mjs                  # 헤드리스 동작 검사(2052)
-node ../work/verify/check-graph.mjs ..    # 모듈/마크업 검사(80)
+cd .dev && node test.mjs                  # 헤드리스 동작 검사(2150)
+node ../work/verify/check-graph.mjs ..    # 모듈/마크업 검사(87)
 ```
 
 `.dev/` 는 배포에 포함되지 않습니다(`.gitignore` + `.nojekyll`).
