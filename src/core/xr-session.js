@@ -46,6 +46,7 @@ import {
   AI_COMMAND_CONFIG,
   GOVERNANCE_CONFIG,
   FIELD_CONFIG,
+  MARKER_CONFIG,
   APP_VERSION,
   SCHEMA_VERSION,
 } from "../config.js";
@@ -215,6 +216,7 @@ import {
   materializeScene,
   sceneSummary,
   createProjectId,
+  worldToLocalPoint,
 } from "./scene-store.js";
 import { SceneManager } from "../render/scene.js";
 import { StrokeManager, smoothPointEMA } from "../render/stroke.js";
@@ -244,6 +246,23 @@ import {
 import { checkEntityRotationFit as checkEntityRotationFitRule, entityFootprint, footprintsOverlap } from "./entity-obb.js";
 import { normalizeChainRule } from "./chain.js";
 import { evaluateAnchorConfidence, evaluatePerfBudget } from "./field-health.js";
+import {
+  createMarkerAnchor,
+  updateMarkerAnchor as updateMarkerAnchorRecord,
+  removeMarkerAnchor as removeMarkerAnchorRecord,
+  findMarkerAnchor,
+  findMarkerAnchorByCode,
+  resolveAnchorTransform,
+  simulateMarkerDetection,
+  estimateMarkerDetection,
+  evaluateMarkerAnchorHealth,
+  describeMarkerAnchors,
+  describeMarkerTransform,
+  describeMarkerOrigin,
+  formatMarkerSizeCm,
+  buildMarkerAnchorQr,
+  applyMarkerListPatch,
+} from "./markerAnchor.js";
 import {
   LocalSceneAdapter,
   RemoteSceneAdapter,
@@ -290,6 +309,21 @@ export class XRSessionController {
     this._anchorSamples = [];
     this._anchorLastFixAt = 0;
     this.safeMode = false;
+    // 0.44.0 — QR·마커 현장 고정(Anchor): 마커 레지스트리(장면 anchor.markers 에 저장)와 적용 상태
+    this.markerAnchors = [];
+    this._markerState = {
+      selectedId: null,
+      activeId: null,
+      appliedAt: 0,
+      detection: null,
+      transform: null,
+      source: "",
+      simulated: false,
+      sessionOnly: false,
+      message: "",
+      beforeOrigin: null,
+    };
+    this._markerScan = null; // 카메라 QR 스캔 상태 { stream, timer, detector, video }
     this._lowFpsNotified = false;
     // 공간 가상 스케치판(0.8.0) — 판 계산·상태는 slate.js 가 맡고 컨트롤러는 호출만 한다
     this.slateManager = new SlateManager(SLATE_CONFIG);
@@ -741,6 +775,8 @@ export class XRSessionController {
       audit: this._auditInfo(),
       sync: this._syncInfo(),
       field: this._fieldInfo(),
+      // 0.44.0 — QR·마커 현장 고정(앵커 목록·보정 상태·신뢰도·스캔 지원 여부)
+      marker: this._markerInfo(),
     };
   }
 
@@ -805,6 +841,7 @@ export class XRSessionController {
   _fieldInfo() {
     const anchor = this.getAnchorConfidence();
     const perf = this.getPerfBudget();
+    const markerHealth = this.getMarkerAnchorHealth();
     return {
       anchor,
       // 일반 사용자 뷰에 띄우는 최소 배지 — 위치 보정이 켜져 있을 때만 글자가 있다
@@ -813,6 +850,9 @@ export class XRSessionController {
       perf,
       safeMode: Boolean(this.safeMode),
       safeModeAvailable: Boolean(this.security && this.security.can("perf").allowed),
+      markerHealth,
+      viewerMarkerBrief: markerHealth.viewerBrief || "",
+      viewerMarkerLevel: markerHealth.level || "unknown",
     };
   }
 
@@ -866,6 +906,568 @@ export class XRSessionController {
     this._status(`오래된 획 ${removeCount}개를 덜어냈습니다 — 획 ${keep}개 · 점 ${afterPoints.toLocaleString("ko-KR")}개 (되돌리기로 복구 가능).`);
     this._emitState();
     return { ok: true, removed: removeCount, remaining: keep, beforePoints, afterPoints, removedIds };
+  }
+
+  // ===================== QR·마커 현장 고정(Anchor) (0.44.0) =====================
+
+  _markerProjectId() {
+    if (!this._projectId) this._projectId = createProjectId();
+    return this._projectId;
+  }
+
+  _markerZones() {
+    return this.zoneManager.list().map((zone) => ({ id: zone.id, label: zone.label }));
+  }
+
+  /** 마커 앵커를 바꿀 수 있는지 — viewer 모드에서는 항상 막고, 관리 콘솔에서는 can('anchor') */
+  _markerCanEdit() {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      return {
+        allowed: false,
+        code: "viewer_mode",
+        message: "일반 사용자 뷰에서는 마커 앵커를 바꿀 수 없습니다 — 관리자·설계자·기술자 모드에서 하세요.",
+      };
+    }
+    const verdict = this.security.can("anchor");
+    if (!verdict.allowed) return { allowed: false, code: verdict.code, message: verdict.message };
+    return { allowed: true, code: "ok", message: "" };
+  }
+
+  /** 마커 앵커 변경 권한 가드 — 막히면 상태줄로 알리고 거부 기록을 남긴다 */
+  _guardMarker(action, target = "") {
+    if (this.security && this.security.getState().pinSet && !this.security.getState().locked) this.touchConsoleActivity();
+    const verdict = this._markerCanEdit();
+    if (verdict.allowed) return true;
+    this._status(verdict.message);
+    this._audit(action, { target, result: "denied", detail: `anchor: ${verdict.message}` });
+    this._emitStateOnly();
+    return false;
+  }
+
+  /** 브라우저 내장 BarcodeDetector + 카메라 접근이 있는지 (Android Chrome 등) */
+  isMarkerScanSupported() {
+    try {
+      if (typeof window === "undefined" || typeof window.BarcodeDetector !== "function") return false;
+      if (typeof navigator === "undefined" || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") return false;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  getMarkerAnchors() {
+    return this.markerAnchors.map((a) => ({ ...a, worldOffset: { ...a.worldOffset } }));
+  }
+
+  /** 마커 앵커 신뢰도 — 인식·보정 상태를 점수(0~100)로 추정한다(실측 SLAM 아님) */
+  getMarkerAnchorHealth(anchorId = null) {
+    const st = this._markerState;
+    const id = anchorId || st.activeId || st.selectedId;
+    const anchor = findMarkerAnchor(this.markerAnchors, id);
+    if (!anchor) return evaluateMarkerAnchorHealth({ anchor: null, nowMs: Date.now() });
+    const applied = st.activeId === anchor.id && Boolean(st.appliedAt);
+    return evaluateMarkerAnchorHealth({
+      anchor,
+      sceneId: this._projectId || "",
+      zoneIds: this.zoneManager.list().map((zone) => zone.id),
+      applied,
+      transform: applied ? st.transform : null,
+      simulated: applied ? Boolean(st.simulated) : false,
+      source: applied ? st.source : "",
+      appliedAt: applied ? st.appliedAt : null,
+      nowMs: Date.now(),
+    });
+  }
+
+  _markerInfo() {
+    const st = this._markerState;
+    const zones = this._markerZones();
+    const activeAnchor = findMarkerAnchor(this.markerAnchors, st.activeId);
+    const selectedAnchor = findMarkerAnchor(this.markerAnchors, st.selectedId);
+    const health = this.getMarkerAnchorHealth(st.activeId || st.selectedId);
+    const healthList = {};
+    for (const anchor of this.markerAnchors) {
+      const h = this.getMarkerAnchorHealth(anchor.id);
+      healthList[anchor.id] = { level: h.level, label: h.label, score: h.score, available: h.available };
+    }
+    const verdict = this._markerCanEdit();
+    return {
+      count: this.markerAnchors.length,
+      anchors: this.markerAnchors.map((a) => ({ ...a, worldOffset: { ...a.worldOffset } })),
+      zones,
+      selectedId: st.selectedId,
+      selectedAnchor: selectedAnchor ? { ...selectedAnchor, worldOffset: { ...selectedAnchor.worldOffset } } : null,
+      activeId: st.activeId,
+      activeAnchor: activeAnchor ? { ...activeAnchor, worldOffset: { ...activeAnchor.worldOffset } } : null,
+      applied: Boolean(st.activeId && st.appliedAt),
+      sessionOnly: Boolean(st.sessionOnly),
+      simulated: Boolean(st.simulated),
+      source: st.source || "",
+      message: st.message || "",
+      summary: describeMarkerAnchors(this.markerAnchors, st.activeId, st.selectedId, zones),
+      health,
+      healthDetail: health.detail || "",
+      healthLevel: health.level || "unknown",
+      healthLabel: health.label || "",
+      healthList,
+      transform: st.transform
+        ? { ...st.transform, origin: st.transform.origin ? { position: [...st.transform.origin.position], rotationY: st.transform.origin.rotationY } : null }
+        : null,
+      transformSummary: st.transform ? describeMarkerTransform(st.transform) : "마커 보정 상태 — 아직 적용 전",
+      canEdit: verdict.allowed,
+      canEditReason: verdict.allowed ? "" : verdict.message,
+      scanSupported: this.isMarkerScanSupported(),
+      scanning: Boolean(this._markerScan),
+      historyLabels: { ...MARKER_CONFIG.history },
+    };
+  }
+
+  /** 새 마커 기본 위치(장면 로컬) — 선택한 구역 중심, 없으면 카메라 자리(바닥 투영), 없으면 원점 */
+  _defaultMarkerWorldOffset() {
+    const origin = this.anchorManager.origin;
+    const zone = this.zoneManager.get(this.zoneManager.selectedId);
+    if (zone && Array.isArray(zone.center)) return worldToLocalPoint(zone.center, origin);
+    const cam = this.sceneManager && this.sceneManager.camera;
+    if (cam && cam.position && Number.isFinite(cam.position.x)) {
+      const local = worldToLocalPoint([cam.position.x, cam.position.y, cam.position.z], origin);
+      return [local[0], 0, local[2]];
+    }
+    return [0, 0, 0];
+  }
+
+  /** + 마커 앵커 추가 — 현재 장면 원점 기준으로 마커 자리·구역·크기를 등록한다 */
+  addMarkerAnchor(input = {}) {
+    const label = typeof input.label === "string" ? input.label.trim() : "";
+    if (!this._guardMarker("anchor.marker.add", label ? `마커 ${label}` : "새 마커")) return { ok: false, code: "forbidden" };
+    const zonesBefore = this.zoneManager.list();
+    const zoneIdInput = input.zoneId !== undefined ? input.zoneId : this.zoneManager.selectedId || null;
+    let zoneId = null;
+    if (zoneIdInput !== null && zoneIdInput !== undefined && zoneIdInput !== "") {
+      const zone = this.zoneManager.get(zoneIdInput);
+      if (!zone) {
+        this._status("연결할 구역을 찾을 수 없습니다.");
+        return { ok: false, code: "zone_not_found", message: "연결할 구역을 찾을 수 없습니다." };
+      }
+      zoneId = zone.id;
+    }
+    const worldOffset = input.worldOffset !== undefined ? input.worldOffset : this._defaultMarkerWorldOffset();
+    const created = createMarkerAnchor(
+      { ...input, zoneId, worldOffset },
+      { sceneId: this._markerProjectId(), existing: this.markerAnchors }
+    );
+    if (!created.ok) {
+      this._status(created.message);
+      return created;
+    }
+    this.markerAnchors = [...this.markerAnchors, created.anchor];
+    this._markerState.selectedId = created.anchor.id;
+    const zoneLabel = zoneId ? zonesBefore.find((z) => z.id === zoneId)?.label || zoneId : "구역 없음";
+    this._recordHistory(MARKER_CONFIG.history.addLabel, {
+      action: "anchor.marker.add",
+      target: `${created.anchor.id} ${created.anchor.label}`,
+      before: `마커 ${this.markerAnchors.length - 1}개`,
+      after: `마커 ${this.markerAnchors.length}개 · ${created.anchor.label} (${zoneLabel} · ${formatMarkerSizeCm(created.anchor.physicalSizeM)} · ${created.anchor.yawDeg}°)`,
+      detail: created.anchor.codePayload,
+    });
+    this._touchScene();
+    this._status(
+      `마커 앵커를 등록했습니다 — '${created.anchor.label}' (${zoneLabel} · ${formatMarkerSizeCm(created.anchor.physicalSizeM)}) · 테스트용 QR 카드를 인쇄해 현장 자리에 붙이세요.`
+    );
+    return { ok: true, anchor: { ...created.anchor, worldOffset: { ...created.anchor.worldOffset } } };
+  }
+
+  selectMarkerAnchor(id) {
+    const anchor = findMarkerAnchor(this.markerAnchors, id);
+    if (!anchor) {
+      this._status("마커 앵커를 찾을 수 없습니다.");
+      return false;
+    }
+    this._markerState.selectedId = anchor.id;
+    this._emitStateOnly();
+    return true;
+  }
+
+  /** 마커 앵커 수정 — 이름·구역·크기·방향·위치(절대값 또는 증분) */
+  updateMarkerAnchor(id, patch = {}) {
+    const anchor = findMarkerAnchor(this.markerAnchors, id || this._markerState.selectedId);
+    if (!anchor) {
+      this._status("수정할 마커 앵커를 선택하세요.");
+      return { ok: false, code: "not_found", message: "수정할 마커 앵커를 선택하세요." };
+    }
+    if (!this._guardMarker("anchor.marker.update", `${anchor.id} ${anchor.label}`)) return { ok: false, code: "forbidden" };
+    if (patch && patch.zoneId !== undefined && patch.zoneId !== null && patch.zoneId !== "") {
+      if (!this.zoneManager.get(patch.zoneId)) {
+        this._status("연결할 구역을 찾을 수 없습니다.");
+        return { ok: false, code: "zone_not_found", message: "연결할 구역을 찾을 수 없습니다." };
+      }
+    }
+    const result = updateMarkerAnchorRecord(this.markerAnchors, anchor.id, patch, { sceneId: this._markerProjectId() });
+    if (!result.ok) {
+      this._status(result.message);
+      return result;
+    }
+    if (!result.changed) {
+      this._emitStateOnly();
+      return { ok: true, changed: false, anchor: { ...result.anchor, worldOffset: { ...result.anchor.worldOffset } } };
+    }
+    this.markerAnchors = this.markerAnchors.map((a) => (a.id === anchor.id ? result.anchor : a));
+    const fmt = (a) => `${a.label} · ${a.zoneId || "구역 없음"} · ${formatMarkerSizeCm(a.physicalSizeM)} · ${a.yawDeg}° · (${a.worldOffset.x}, ${a.worldOffset.y}, ${a.worldOffset.z})`;
+    this._recordHistory(MARKER_CONFIG.history.updateLabel, {
+      action: "anchor.marker.update",
+      target: `${anchor.id} ${result.anchor.label}`,
+      before: fmt(anchor),
+      after: fmt(result.anchor),
+      detail: result.anchor.codePayload,
+    });
+    this._touchScene();
+    return { ok: true, changed: true, anchor: { ...result.anchor, worldOffset: { ...result.anchor.worldOffset } } };
+  }
+
+  nudgeMarkerAnchorSize(id, direction) {
+    return this.updateMarkerAnchor(id, { sizeDeltaM: (direction < 0 ? -1 : 1) * MARKER_CONFIG.sizeStepM });
+  }
+
+  rotateMarkerAnchorYaw(id, direction) {
+    return this.updateMarkerAnchor(id, { yawDeltaDeg: (direction < 0 ? -1 : 1) * MARKER_CONFIG.yawStepDeg });
+  }
+
+  nudgeMarkerAnchorOffset(id, axis, sign) {
+    return this.updateMarkerAnchor(id, { nudge: { axis, deltaM: (sign < 0 ? -1 : 1) * MARKER_CONFIG.offsetStepM } });
+  }
+
+  resetMarkerAnchorOffset(id) {
+    return this.updateMarkerAnchor(id, { worldOffset: { x: 0, y: 0, z: 0 } });
+  }
+
+  removeMarkerAnchor(id) {
+    const anchor = findMarkerAnchor(this.markerAnchors, id || this._markerState.selectedId);
+    if (!anchor) {
+      this._status("삭제할 마커 앵커를 선택하세요.");
+      return { ok: false, code: "not_found", message: "삭제할 마커 앵커를 선택하세요." };
+    }
+    if (!this._guardMarker("anchor.marker.remove", `${anchor.id} ${anchor.label}`)) return { ok: false, code: "forbidden" };
+    const result = removeMarkerAnchorRecord(this.markerAnchors, anchor.id);
+    if (!result.ok) {
+      this._status(result.message);
+      return result;
+    }
+    this.markerAnchors = result.list;
+    if (this._markerState.selectedId === anchor.id) {
+      this._markerState.selectedId = this.markerAnchors.length ? this.markerAnchors[0].id : null;
+    }
+    if (this._markerState.activeId === anchor.id) {
+      this._markerState = {
+        ...this._markerState,
+        activeId: null,
+        appliedAt: 0,
+        detection: null,
+        transform: null,
+        source: "",
+        simulated: false,
+        sessionOnly: false,
+        beforeOrigin: null,
+        message: "",
+      };
+    }
+    this._recordHistory(MARKER_CONFIG.history.removeLabel, {
+      action: "anchor.marker.remove",
+      target: `${anchor.id} ${anchor.label}`,
+      before: `마커 ${this.markerAnchors.length + 1}개 · ${anchor.label}`,
+      after: `마커 ${this.markerAnchors.length}개`,
+    });
+    this._touchScene();
+    this._status(`마커 앵커를 삭제했습니다 — '${anchor.label}' (등록된 QR은 더 이상 이 장면에서 인식되지 않습니다).`);
+    return { ok: true, removed: result.removed };
+  }
+
+  /**
+   * 마커 인식 결과로 장면 원점을 보정한다.
+   *  - 관리자·설계자·기술자 모드: can('anchor') 필요 · 장면 원점(localOrigin)을 바꿔 저장 · 감사 기록
+   *  - 일반 사용자 뷰(viewer 모드): 이 세션에서만 시야 위치를 맞춘다(장면 데이터는 바꾸지 않음)
+   */
+  applyMarkerAnchor(anchorId, { detection = null, source = null } = {}) {
+    const anchor = findMarkerAnchor(this.markerAnchors, anchorId);
+    if (!anchor) {
+      this._status("마커 앵커를 찾을 수 없습니다.");
+      return { ok: false, code: "not_found", message: "마커 앵커를 찾을 수 없습니다." };
+    }
+    const viewerMode = this.platformMode === PLATFORM_MODES.VIEWER;
+    if (!viewerMode && !this._guardMarker("anchor.marker.apply", `${anchor.id} ${anchor.label}`)) {
+      return { ok: false, code: "forbidden" };
+    }
+    const originBefore = {
+      position: [...this.anchorManager.origin.position],
+      rotationY: this.anchorManager.origin.rotationY || 0,
+    };
+    const det = detection || simulateMarkerDetection({ anchor, origin: originBefore });
+    const resolved = resolveAnchorTransform({ anchor, detection: det, previousOrigin: originBefore });
+    if (!resolved.ok) {
+      this._status(resolved.message);
+      return resolved;
+    }
+    const effectiveSource = source || (det.source === "camera" ? "camera" : det.simulated ? "simulate" : "code");
+    const localScene = this._buildSceneData({ bumpRevision: false });
+    localScene.anchor.localOrigin = { position: [...resolved.origin.position], rotationY: resolved.origin.rotationY };
+    this._applyScene(localScene, { origin: localScene.anchor.localOrigin, preserveGeo: true });
+    this.history.reset(this._captureHistoryState(), MARKER_CONFIG.history.applyLabel);
+    const now = Date.now();
+    this._markerState = {
+      selectedId: anchor.id,
+      activeId: anchor.id,
+      appliedAt: now,
+      detection: { ...det },
+      transform: resolved,
+      source: effectiveSource,
+      simulated: Boolean(resolved.simulated),
+      sessionOnly: viewerMode,
+      beforeOrigin: originBefore,
+      message: "",
+    };
+    const sourceText = resolved.simulated ? "테스트(시뮬레이션) 인식" : effectiveSource === "camera" ? "카메라 QR 인식" : "코드 입력";
+    if (viewerMode) {
+      this._status(
+        `QR 마커로 위치를 맞췄습니다 — '${anchor.label}' (${sourceText}) · 이 세션에서만 적용되며 장면 데이터는 바뀌지 않습니다.`
+      );
+    } else {
+      this._touchScene();
+      this._audit("anchor.marker.apply", {
+        target: `${anchor.id} ${anchor.label}`,
+        before: describeMarkerOrigin(originBefore),
+        after: describeMarkerOrigin(resolved.origin),
+        detail: `${sourceText} · 보정 ${resolved.shiftM.toFixed(2)}m / ${resolved.rotationDeltaDeg.toFixed(1)}°`,
+      });
+      this._status(
+        `마커 앵커를 적용했습니다 — '${anchor.label}' (${sourceText}) · ${describeMarkerOrigin(resolved.origin)} · 보정 ${resolved.shiftM.toFixed(2)}m / ${resolved.rotationDeltaDeg.toFixed(1)}°`
+      );
+    }
+    this._emitState();
+    return {
+      ok: true,
+      anchorId: anchor.id,
+      origin: { position: [...resolved.origin.position], rotationY: resolved.origin.rotationY },
+      transform: resolved,
+      sessionOnly: viewerMode,
+    };
+  }
+
+  /** 마커 코드(페이로드 또는 마커 id) 직접 입력으로 위치 맞추기 — 자세는 테스트(시뮬레이션) 인식 */
+  applyMarkerCode(text, { detection = null, source = null } = {}) {
+    const found = findMarkerAnchorByCode(this.markerAnchors, text);
+    if (!found.ok) {
+      this._status(found.message);
+      return { ok: false, code: found.code, message: found.message };
+    }
+    const effectiveSource = source || (detection && detection.source === "camera" ? "camera" : "simulate");
+    return this.applyMarkerAnchor(found.anchor.id, { detection, source: effectiveSource });
+  }
+
+  /** [테스트 마커 인식] — 선택·적용 중인 마커를 시뮬레이션 인식으로 적용 */
+  simulateMarkerRecognition(anchorId = null) {
+    const id = anchorId || this._markerState.selectedId || this._markerState.activeId;
+    if (!id) {
+      this._status("먼저 마커 앵커를 등록하거나 선택하세요.");
+      return { ok: false, code: "not_found" };
+    }
+    return this.applyMarkerAnchor(id, { source: "simulate" });
+  }
+
+  /** 적용 중인 마커 보정을 해제하고 적용 전 원점으로 되돌린다 */
+  clearMarkerAlignment() {
+    const st = this._markerState;
+    if (!st.activeId) {
+      this._status("적용 중인 마커 보정이 없습니다.");
+      return { ok: false, code: "inactive" };
+    }
+    const viewerMode = this.platformMode === PLATFORM_MODES.VIEWER;
+    if (!viewerMode && !this._guardMarker("anchor.marker.clear", st.activeId)) return { ok: false, code: "forbidden" };
+    const activeId = st.activeId;
+    if (st.beforeOrigin) {
+      const localScene = this._buildSceneData({ bumpRevision: false });
+      localScene.anchor.localOrigin = {
+        position: [...st.beforeOrigin.position],
+        rotationY: st.beforeOrigin.rotationY || 0,
+      };
+      this._applyScene(localScene, { origin: localScene.anchor.localOrigin, preserveGeo: true });
+      this.history.reset(this._captureHistoryState(), "마커 보정 해제");
+    }
+    this._markerState = {
+      ...this._markerState,
+      activeId: null,
+      appliedAt: 0,
+      detection: null,
+      transform: null,
+      source: "",
+      simulated: false,
+      sessionOnly: false,
+      beforeOrigin: null,
+      message: "",
+    };
+    if (!viewerMode) {
+      this._touchScene();
+      this._audit("anchor.marker.clear", { target: activeId, before: "적용 중", after: "해제" });
+    }
+    this._status("마커 보정을 해제하고 이전 원점으로 되돌렸습니다.");
+    this._emitState();
+    return { ok: true };
+  }
+
+  /** 마커 QR 생성(표준 QR) — HUD 카드·저장용 */
+  getMarkerQr(anchorId = null) {
+    const anchor = findMarkerAnchor(this.markerAnchors, anchorId || this._markerState.selectedId);
+    if (!anchor) return { ok: false, code: "not_found", message: "QR을 만들 마커 앵커를 선택하세요." };
+    const qr = buildMarkerAnchorQr(anchor);
+    if (!qr.ok) return qr;
+    return { ...qr, anchor: { ...anchor, worldOffset: { ...anchor.worldOffset } } };
+  }
+
+  /** 현재 카메라 자세(월드) — BarcodeDetector 감지 상자로 마커 위치를 근사할 때 쓴다 */
+  _cameraPoseForMarker() {
+    const cam = this.sceneManager && this.sceneManager.camera;
+    if (!cam) return null;
+    try {
+      if (typeof cam.updateMatrixWorld === "function") cam.updateMatrixWorld();
+    } catch (_) {}
+    const m = cam.matrixWorld && cam.matrixWorld.elements;
+    if (!m) return null;
+    const right = [m[0], m[1], m[2]];
+    const up = [m[4], m[5], m[6]];
+    const forward = [-m[8], -m[9], -m[10]];
+    const pos = cam.position && Number.isFinite(cam.position.x) ? [cam.position.x, cam.position.y, cam.position.z] : [m[12], m[13], m[14]];
+    if (![...right, ...up, ...forward, ...pos].every((v) => typeof v === "number" && Number.isFinite(v))) return null;
+    return { position: pos, forward, right, up };
+  }
+
+  /** BarcodeDetector 감지 결과 하나 → 마커 자세 근사 → 적용 준비 */
+  _markerDetectionFromScan(anchor, result, frameWidth, frameHeight) {
+    const cameraPose = this._cameraPoseForMarker();
+    if (!cameraPose) return { ok: false, code: "no_camera_pose", message: "카메라 자세를 읽을 수 없습니다." };
+    const box = result && result.boundingBox ? result.boundingBox : null;
+    const corners = result && Array.isArray(result.cornerPoints) ? result.cornerPoints : null;
+    const estimated = estimateMarkerDetection({
+      boundingBox: box,
+      corners,
+      frameWidth,
+      frameHeight,
+      physicalSizeM: anchor.physicalSizeM,
+      cameraPose,
+      fovDeg: MARKER_CONFIG.defaultFovDeg,
+    });
+    return estimated;
+  }
+
+  /**
+   * 카메라 QR 실시간 스캔 시작 — BarcodeDetector 지원 브라우저(Android Chrome)에서만.
+   * 감지되면 코드로 마커를 찾아 화면상 위치·크기로 근사 자세를 계산해 적용하고 스캔을 멈춘다.
+   */
+  async startMarkerScan() {
+    if (this._markerScan) {
+      this.stopMarkerScan();
+      return { ok: false, code: "stopped" };
+    }
+    if (!this.isMarkerScanSupported()) {
+      const message = "이 브라우저는 카메라 QR 인식(BarcodeDetector)을 지원하지 않습니다 — [테스트 마커 인식]이나 코드 직접 입력을 쓰세요.";
+      this._status(message);
+      this._emitStateOnly();
+      return { ok: false, code: "unsupported", message };
+    }
+    let stream = null;
+    let video = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+      video = typeof document !== "undefined" && typeof document.getElementById === "function" ? document.getElementById("marker-scan-video") : null;
+      if (video) {
+        video.srcObject = stream;
+        video.hidden = false;
+        if (typeof video.play === "function") {
+          try {
+            const played = video.play();
+            if (played && typeof played.catch === "function") played.catch(() => {});
+          } catch (_) {}
+        }
+      }
+    } catch (_) {
+      try {
+        if (stream && typeof stream.getTracks === "function") stream.getTracks().forEach((track) => track.stop());
+      } catch (__) {}
+      const message = "카메라를 열지 못했습니다 — 카메라 권한을 허용했는지 확인해 주세요.";
+      this._status(message);
+      return { ok: false, code: "camera_failed", message };
+    }
+    let detector = null;
+    try {
+      detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+    } catch (_) {
+      try {
+        detector = new window.BarcodeDetector();
+      } catch (__) {
+        try {
+          stream.getTracks().forEach((track) => track.stop());
+        } catch (___) {}
+        this._status("QR 인식기를 만들지 못했습니다 — [테스트 마커 인식]을 쓰세요.");
+        return { ok: false, code: "detector_failed" };
+      }
+    }
+    const scan = { stream, video, detector, timer: null, busy: false, lastMessage: "" };
+    this._markerScan = scan;
+    scan.timer = setInterval(async () => {
+      if (!this._markerScan || this._markerScan !== scan || scan.busy) return;
+      if (!video || (typeof video.readyState === "number" && video.readyState < 2)) return;
+      scan.busy = true;
+      try {
+        const codes = await detector.detect(video);
+        const hit = Array.isArray(codes) ? codes.find((c) => c && typeof c.rawValue === "string" && c.rawValue) : null;
+        if (!hit) return;
+        const found = findMarkerAnchorByCode(this.markerAnchors, hit.rawValue);
+        if (!found.ok) {
+          if (scan.lastMessage !== found.message) {
+            scan.lastMessage = found.message;
+            this._status(`QR을 읽었지만 이 장면의 마커가 아닙니다 — ${found.message}`);
+          }
+          return;
+        }
+        const frameWidth = Number(video.videoWidth) || 0;
+        const frameHeight = Number(video.videoHeight) || 0;
+        const estimated = this._markerDetectionFromScan(found.anchor, hit, frameWidth, frameHeight);
+        if (this._markerScan) this.stopMarkerScan({ silent: true });
+        if (estimated.ok) {
+          this.applyMarkerAnchor(found.anchor.id, { detection: estimated, source: "camera" });
+        } else {
+          this._status(`QR은 읽었지만 카메라 자세를 계산하지 못해 코드 입력으로 처리합니다 — ${estimated.message || ""}`);
+          this.applyMarkerAnchor(found.anchor.id, { detection: null, source: "simulate" });
+        }
+      } catch (_) {
+        // 감지 실패 프레임은 무시하고 다음 주기에 다시 시도
+      } finally {
+        scan.busy = false;
+      }
+    }, MARKER_CONFIG.scanIntervalMs);
+    this._status("QR 마커 스캔 중 — 현장에 붙인 QR을 카메라에 비춰 주세요.");
+    this._emitState();
+    return { ok: true };
+  }
+
+  stopMarkerScan({ silent = false } = {}) {
+    const scan = this._markerScan;
+    if (!scan) return false;
+    this._markerScan = null;
+    try {
+      if (scan.timer) clearInterval(scan.timer);
+    } catch (_) {}
+    try {
+      if (scan.stream && typeof scan.stream.getTracks === "function") scan.stream.getTracks().forEach((track) => track.stop());
+    } catch (_) {}
+    try {
+      if (scan.video) {
+        if (typeof scan.video.pause === "function") scan.video.pause();
+        scan.video.srcObject = null;
+        scan.video.hidden = true;
+      }
+    } catch (_) {}
+    if (!silent) {
+      this._status("QR 마커 스캔을 멈췄습니다.");
+      this._emitState();
+    }
+    return true;
   }
 
   // ===================== 거버넌스 (0.37.0) — RBAC·콘솔 잠금·감사 로그 =====================
@@ -3709,6 +4311,7 @@ export class XRSessionController {
       zones: this.zoneManager.list(),
       entities: this.entityManager.listForHistory(),
       chains: this.chains,
+      markers: this.markerAnchors,
       slate: this.slateManager.captureState(),
     });
   }
@@ -3762,6 +4365,7 @@ export class XRSessionController {
     this.entityManager.removeAll();
     if (Array.isArray(state.zones) && state.zones.length > 0) this.zoneManager.restore(state.zones);
     if (Array.isArray(state.entities) && state.entities.length > 0) this.entityManager.restore(state.entities);
+    if (Array.isArray(state.markers)) this.markerAnchors = state.markers.map((a) => ({ ...a, worldOffset: { ...a.worldOffset } }));
     this.strokeManager.restoreStrokes(state.strokes || []);
     if (state.slate) this.slateManager.applyCapturedState(state.slate);
     this._syncObjects();
@@ -3841,6 +4445,29 @@ export class XRSessionController {
     if (patch.slate) {
       const slateState = undo ? patch.slate.before : patch.slate.after;
       if (slateState) this.slateManager.applyCapturedState(slateState);
+    }
+
+    // 0.44.0 — 마커 앵커 델타: 등록·수정·삭제 되돌리기(그 마커만 되돌린다)
+    if (patch.markers) {
+      this.markerAnchors = applyMarkerListPatch(this.markerAnchors, patch.markers, undo);
+      const st = this._markerState;
+      if (st.selectedId && !this.markerAnchors.some((a) => a.id === st.selectedId)) {
+        this._markerState = { ...st, selectedId: this.markerAnchors.length ? this.markerAnchors[0].id : null };
+      }
+      if (st.activeId && !this.markerAnchors.some((a) => a.id === st.activeId)) {
+        this._markerState = {
+          ...this._markerState,
+          activeId: null,
+          appliedAt: 0,
+          detection: null,
+          transform: null,
+          source: "",
+          simulated: false,
+          sessionOnly: false,
+          beforeOrigin: null,
+          message: "",
+        };
+      }
     }
 
     this._syncObjects();
@@ -5605,6 +6232,7 @@ export class XRSessionController {
       chains: this.chains,
       assets: this.assets,
       models: this.models,
+      markers: this.markerAnchors,
       settings: { gridSnap: this.gridSnap, template: this.sceneTemplate || null, theme: this.stageTheme, creatorName: this.creatorName, room: this.room },
       projectId: this._projectId,
       revision,
@@ -5780,6 +6408,8 @@ export class XRSessionController {
       this.chains = materialized.chains || [];
       this.assets = Array.isArray(materialized.assets) ? materialized.assets : [];
       this.models = Array.isArray(materialized.models) ? materialized.models : [];
+      // 0.44.0 — QR·마커 현장 고정 앵커(장면 로컬 오프셋). 앵커가 없던 기존 v8 장면은 빈 목록으로 시작한다
+      this.markerAnchors = Array.isArray(materialized.markers) ? materialized.markers : [];
       this._lastModelOptimize = null;
       this.room = normalizeRoom(materialized.settings && materialized.settings.room);
       this._strokeSelection = null;
@@ -5829,6 +6459,24 @@ export class XRSessionController {
       this._manualOverrideUntil.clear();
       // 장면을 통째로 바꿨으니 이력도 여기서부터 새로 시작한다(엉뚱한 상태로 되돌리지 않게)
       this.history.reset(this._captureHistoryState(), "장면 불러옴");
+      // 0.44.0 — 원점이 바뀌었으므로 마커 '적용' 상태는 초기화(등록 목록은 장면에서 다시 읽었다). 호출자가 적용 직후 상태를 다시 세팅할 수 있다
+      const keepMarkerSelected = this.markerAnchors.some((a) => a.id === this._markerState.selectedId)
+        ? this._markerState.selectedId
+        : this.markerAnchors.length
+          ? this.markerAnchors[0].id
+          : null;
+      this._markerState = {
+        selectedId: keepMarkerSelected,
+        activeId: null,
+        appliedAt: 0,
+        detection: null,
+        transform: null,
+        source: "",
+        simulated: false,
+        sessionOnly: false,
+        beforeOrigin: null,
+        message: "",
+      };
       return materialized;
     } finally {
       this._applyingScene = false;
@@ -8538,6 +9186,7 @@ export class XRSessionController {
     }
 
     this.geoManager.stop();
+    this.stopMarkerScan({ silent: true });
     this.sceneManager.setGeoAnchor({ visible: false });
     this.sceneManager.setContentOffset([0, 0, 0]);
     this._lastGeoStatus = null;

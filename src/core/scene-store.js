@@ -35,6 +35,7 @@ import { normalizeModels } from "./models.js";
 import { normalizeModelEdit } from "./model-edit.js";
 import { normalizeRoom } from "./room.js";
 import { normalizeCategory } from "./platform.js";
+import { normalizeMarkerAnchors } from "./markerAnchor.js";
 
 const COORDINATE_SPACE = {
   basis: "local-anchor",
@@ -283,6 +284,7 @@ export function exportSceneData({
   chains = [],
   assets = [],
   models = [],
+  markers = [],
   settings = null,
   projectId = null,
   revision = 1,
@@ -290,6 +292,7 @@ export function exportSceneData({
   savedAt = null,
 } = {}) {
   const origin = normalizeOrigin(anchor);
+  const projectIdValue = projectId || createProjectId();
 
   const localZones = (zones || []).map((z) => ({
     id: z.id,
@@ -361,13 +364,15 @@ export function exportSceneData({
   return {
     schemaVersion: SCENE_CONFIG.schemaVersion,
     appVersion,
-    projectId: projectId || createProjectId(),
+    projectId: projectIdValue,
     revision: Number.isFinite(revision) ? Math.max(1, Math.floor(revision)) : 1,
     savedAt: savedAt || new Date().toISOString(),
     coordinateSpace: { ...COORDINATE_SPACE },
     anchor: {
       localOrigin: origin,
       geoHint,
+      // 0.44.0 — QR·마커 현장 고정 앵커. 이 필드가 없는 기존 v8 장면도 그대로 열린다(기본값 [])
+      markers: normalizeMarkerAnchors(markers, { sceneId: projectIdValue }),
     },
     zones: localZones,
     entities: localEntities,
@@ -463,6 +468,7 @@ export function migrateToV2(raw) {
             rotationY: isFiniteNumber(raw.anchor?.rotationY) ? raw.anchor.rotationY : 0,
           },
           geoHint: defaultGeoHint(),
+          markers: [],
         },
         zones: Array.isArray(raw.zones) ? raw.zones : [],
         entities: Array.isArray(raw.entities) ? raw.entities : [],
@@ -486,6 +492,7 @@ export function migrateToV2(raw) {
       anchor: {
         localOrigin: normalizeOrigin(anchorRaw.localOrigin || anchorRaw.origin || raw.anchor),
         geoHint: anchorRaw.geoHint || anchorRaw.geo || defaultGeoHint(),
+        markers: Array.isArray(anchorRaw.markers) ? anchorRaw.markers : [],
       },
       zones: raw.zones,
       entities: raw.entities,
@@ -1023,20 +1030,26 @@ export function importSceneData(raw) {
   const strokes = sanitizeStrokes(candidate.strokes, warnings);
   const geoHint = sanitizeGeo(candidate.anchor?.geoHint, warnings);
   const origin = normalizeOrigin(candidate.anchor?.localOrigin);
+  const projectId =
+    typeof candidate.projectId === "string" && candidate.projectId
+      ? candidate.projectId
+      : createProjectId();
+  const markers = normalizeMarkerAnchors(candidate.anchor?.markers, { sceneId: projectId });
+  if (Array.isArray(candidate.anchor?.markers) && markers.length < candidate.anchor.markers.length) {
+    warnings.push(`마커 앵커 ${candidate.anchor.markers.length - markers.length}개를 건너뛰었습니다(형식이 올바르지 않거나 중복).`);
+  }
 
   const scene = {
     schemaVersion: SCENE_CONFIG.schemaVersion,
     appVersion: typeof candidate.appVersion === "string" ? candidate.appVersion : APP_VERSION,
-    projectId:
-      typeof candidate.projectId === "string" && candidate.projectId
-        ? candidate.projectId
-        : createProjectId(),
+    projectId,
     revision: Number.isFinite(candidate.revision) ? Math.max(1, Math.floor(candidate.revision)) : 1,
     savedAt: typeof candidate.savedAt === "string" ? candidate.savedAt : new Date().toISOString(),
     coordinateSpace: { ...COORDINATE_SPACE },
     anchor: {
       localOrigin: origin,
       geoHint,
+      markers,
     },
     zones,
     entities,
@@ -1121,6 +1134,8 @@ export function materializeScene(scene, origin = null, warnings = []) {
     strokes,
     assets: (scene?.assets || []).map((asset) => ({ ...asset })),
     models: (scene?.models || []).map((model) => ({ ...model })),
+    // 0.44.0 — QR·마커 현장 고정 앵커(장면 로컬 오프셋 그대로; 원점을 다시 맞춰도 로컬 값은 변하지 않는다)
+    markers: normalizeMarkerAnchors(scene?.anchor?.markers, { sceneId: scene?.projectId || "" }),
     chains: (scene?.chains || []).map((rule) => ({
       ...rule,
       when: { ...rule.when },
@@ -1174,6 +1189,7 @@ export function sceneSummary(scene) {
     zoneCount: Array.isArray(scene?.zones) ? scene.zones.length : 0,
     entityCount: Array.isArray(scene?.entities) ? scene.entities.length : 0,
     strokeCount: Array.isArray(scene?.strokes) ? scene.strokes.length : 0,
+    markerCount: Array.isArray(scene?.anchor?.markers) ? scene.anchor.markers.length : 0,
   };
 }
 

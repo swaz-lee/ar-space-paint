@@ -2,6 +2,7 @@
 
 import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG, AI_COMMAND_CONFIG, GOVERNANCE_CONFIG, NUDGE_CONFIG } from "../config.js";
 import { PLATFORM_MODES, categoryChipLabel, categoryLabel, categoryIcon, describeAnchorDetail, adminConsoleSummaryLine, describeViewerReaction } from "../core/platform.js";
+import { buildMarkerAnchorQr, formatMarkerSizeCm } from "../core/markerAnchor.js";
 
 const LAYER_ORDER = [
   MOTION_CONFIG.LAYERS.SPIN,
@@ -149,6 +150,19 @@ export class HudController {
     onNudgeRepeat,
     onNudgeEnd,
     onNudgeStep,
+    // 0.44.0 — QR·마커 현장 고정(마커 앵커)
+    onMarkerAdd,
+    onMarkerDelete,
+    onMarkerSelect,
+    onMarkerSize,
+    onMarkerYaw,
+    onMarkerOffset,
+    onMarkerOffsetReset,
+    onMarkerZoneLink,
+    onMarkerSimulate,
+    onMarkerScan,
+    onMarkerCodeApply,
+    onMarkerClearApply,
   } = {}) {
     this._onSelectPlatformMode = onSelectPlatformMode || null;
     this._onViewerSelect = onViewerSelect || null;
@@ -501,6 +515,22 @@ export class HudController {
       .filter((entry) => Boolean(entry.el));
     this._nudgeHold = null;
     this._lastNudge = null;
+
+    // 0.44.0 — QR·마커 현장 고정: 관리 콘솔 [좌표 보정] 탭의 마커 앵커 영역 + 일반 사용자 [QR 스캔으로 위치 맞추기] 시트
+    this._initMarkerControls({
+      onMarkerAdd,
+      onMarkerDelete,
+      onMarkerSelect,
+      onMarkerSize,
+      onMarkerYaw,
+      onMarkerOffset,
+      onMarkerOffsetReset,
+      onMarkerZoneLink,
+      onMarkerSimulate,
+      onMarkerScan,
+      onMarkerCodeApply,
+      onMarkerClearApply,
+    });
 
     // 0.24.0 — 모델 편집 심화(재질·색 틴트·파츠·컷) 컨텍스트 패널 그룹
     this.contextModelEdit = document.getElementById("context-model-edit");
@@ -1707,6 +1737,397 @@ export class HudController {
     if (this.qrCaptionEl) this.qrCaptionEl.textContent = qr.message || "QR · 장면 구조를 한 장에 담습니다";
   }
 
+  // ===================== 0.44.0 — QR·마커 현장 고정(마커 앵커) UI =====================
+
+  _initMarkerControls(callbacks = {}) {
+    this.markerSummaryEl = document.getElementById("marker-summary");
+    this.markerLabelInput = document.getElementById("marker-label-input");
+    this.markerZoneSelect = document.getElementById("marker-zone-select");
+    this.markerListEl = document.getElementById("marker-list");
+    this.btnMarkerAdd = document.getElementById("btn-marker-add");
+    this.btnMarkerDelete = document.getElementById("btn-marker-delete");
+    this.markerSizeLabel = document.getElementById("marker-size-label");
+    this.markerYawLabel = document.getElementById("marker-yaw-label");
+    this.btnMarkerSizeMinus = document.getElementById("btn-marker-size-minus");
+    this.btnMarkerSizePlus = document.getElementById("btn-marker-size-plus");
+    this.btnMarkerYawMinus = document.getElementById("btn-marker-yaw-minus");
+    this.btnMarkerYawPlus = document.getElementById("btn-marker-yaw-plus");
+    this.markerOffsetButtons = [
+      { el: document.getElementById("btn-marker-x-minus"), axis: "x", sign: -1 },
+      { el: document.getElementById("btn-marker-x-plus"), axis: "x", sign: 1 },
+      { el: document.getElementById("btn-marker-y-minus"), axis: "y", sign: -1 },
+      { el: document.getElementById("btn-marker-y-plus"), axis: "y", sign: 1 },
+      { el: document.getElementById("btn-marker-z-minus"), axis: "z", sign: -1 },
+      { el: document.getElementById("btn-marker-z-plus"), axis: "z", sign: 1 },
+    ].filter((entry) => Boolean(entry.el));
+    this.btnMarkerOffsetReset = document.getElementById("btn-marker-offset-reset");
+    this.markerCodeInput = document.getElementById("marker-code-input");
+    this.btnMarkerCodeApply = document.getElementById("btn-marker-code-apply");
+    this.btnMarkerSimulate = document.getElementById("btn-marker-simulate");
+    this.btnMarkerScan = document.getElementById("btn-marker-scan");
+    this.btnMarkerClearApply = document.getElementById("btn-marker-clear-apply");
+    this.markerHealthEl = document.getElementById("marker-health");
+    this.markerTransformEl = document.getElementById("marker-transform");
+    this.markerQrTitleEl = document.getElementById("marker-qr-title");
+    this.markerQrMetaEl = document.getElementById("marker-qr-meta");
+    this.markerQrBox = document.getElementById("marker-qr-box");
+    this.markerQrImage = document.getElementById("marker-qr-image");
+    this.btnMarkerQrPng = document.getElementById("btn-marker-qr-png");
+    this.btnMarkerQrSvg = document.getElementById("btn-marker-qr-svg");
+    this.markerScanBox = document.getElementById("marker-scan-box");
+    this.markerScanVideo = document.getElementById("marker-scan-video");
+    this.btnMarkerScanStop = document.getElementById("btn-marker-scan-stop");
+    this.btnViewerMarker = document.getElementById("btn-viewer-marker");
+    this.markerSheet = document.getElementById("marker-sheet");
+    this.markerSheetCurrent = document.getElementById("marker-sheet-current");
+    this.markerSheetList = document.getElementById("marker-sheet-list");
+    this.btnSheetMarkerScan = document.getElementById("btn-sheet-marker-scan");
+    this.sheetMarkerCodeInput = document.getElementById("sheet-marker-code-input");
+    this.btnSheetMarkerCodeApply = document.getElementById("btn-sheet-marker-code-apply");
+    this.btnSheetMarkerClear = document.getElementById("btn-sheet-marker-clear");
+    this.btnSheetMarkerClose = document.getElementById("btn-sheet-marker-close");
+    this._onMarkerSelect = callbacks.onMarkerSelect || null;
+    this._onMarkerSimulate = callbacks.onMarkerSimulate || null;
+    this._markerQrCache = { key: "", qr: null };
+    this._lastMarkerSelectedAnchor = null;
+    this._lastMarkerSig = "";
+    this._lastMarkerSelectedId = undefined;
+    this._lastMarkerSheetSig = "";
+    this._markerSheetOpen = false;
+
+    this._bind(this.btnMarkerAdd, () => {
+      const label = this.markerLabelInput ? String(this.markerLabelInput.value || "").trim() : "";
+      const zoneId = this.markerZoneSelect ? String(this.markerZoneSelect.value || "") : "";
+      if (callbacks.onMarkerAdd) callbacks.onMarkerAdd({ label, zoneId: zoneId || null });
+      if (this.markerLabelInput) this.markerLabelInput.value = "";
+    });
+    this._bind(this.btnMarkerDelete, () => callbacks.onMarkerDelete && callbacks.onMarkerDelete());
+    this._bind(this.btnMarkerSizeMinus, () => callbacks.onMarkerSize && callbacks.onMarkerSize(-1));
+    this._bind(this.btnMarkerSizePlus, () => callbacks.onMarkerSize && callbacks.onMarkerSize(1));
+    this._bind(this.btnMarkerYawMinus, () => callbacks.onMarkerYaw && callbacks.onMarkerYaw(-1));
+    this._bind(this.btnMarkerYawPlus, () => callbacks.onMarkerYaw && callbacks.onMarkerYaw(1));
+    for (const entry of this.markerOffsetButtons) {
+      this._bind(entry.el, () => callbacks.onMarkerOffset && callbacks.onMarkerOffset(entry.axis, entry.sign));
+    }
+    this._bind(this.btnMarkerOffsetReset, () => callbacks.onMarkerOffsetReset && callbacks.onMarkerOffsetReset());
+    if (this.markerZoneSelect && typeof this.markerZoneSelect.addEventListener === "function") {
+      this.markerZoneSelect.addEventListener("change", () => {
+        if (!callbacks.onMarkerZoneLink) return;
+        const zoneId = this.markerZoneSelect ? String(this.markerZoneSelect.value || "") : "";
+        callbacks.onMarkerZoneLink(zoneId || null);
+      });
+    }
+    this._bind(this.btnMarkerCodeApply, () => {
+      const text = this.markerCodeInput ? String(this.markerCodeInput.value || "") : "";
+      if (callbacks.onMarkerCodeApply) callbacks.onMarkerCodeApply(text);
+    });
+    this._bind(this.btnMarkerSimulate, () => callbacks.onMarkerSimulate && callbacks.onMarkerSimulate());
+    this._bind(this.btnMarkerScan, () => callbacks.onMarkerScan && callbacks.onMarkerScan());
+    this._bind(this.btnMarkerScanStop, () => callbacks.onMarkerScan && callbacks.onMarkerScan());
+    this._bind(this.btnMarkerClearApply, () => callbacks.onMarkerClearApply && callbacks.onMarkerClearApply());
+    this._bind(this.btnMarkerQrSvg, () => this._saveMarkerQr("svg"));
+    this._bind(this.btnMarkerQrPng, () => this._saveMarkerQr("png"));
+    this._bind(this.btnViewerMarker, () => this._openMarkerSheet());
+    this._bind(this.btnSheetMarkerClose, () => this._closeMarkerSheet());
+    this._bind(this.btnSheetMarkerScan, () => callbacks.onMarkerScan && callbacks.onMarkerScan());
+    this._bind(this.btnSheetMarkerClear, () => callbacks.onMarkerClearApply && callbacks.onMarkerClearApply());
+    this._bind(this.btnSheetMarkerCodeApply, () => {
+      const text = this.sheetMarkerCodeInput ? String(this.sheetMarkerCodeInput.value || "") : "";
+      if (callbacks.onMarkerCodeApply) callbacks.onMarkerCodeApply(text);
+    });
+  }
+
+  _openMarkerSheet() {
+    this._markerSheetOpen = true;
+    this._lastMarkerSheetSig = "";
+    if (this.markerSheet) this._setHidden(this.markerSheet, false);
+  }
+
+  _closeMarkerSheet() {
+    this._markerSheetOpen = false;
+    if (this.markerSheet) this._setHidden(this.markerSheet, true);
+  }
+
+  /** 0.44.0 — 마커 앵커 영역 렌더: 요약·목록·조정 버튼·신뢰도·보정 상태·테스트용 QR 카드 + 뷰어 시트 */
+  _renderMarkerSection(marker, isViewer = false) {
+    if (!this.markerSummaryEl) return;
+    if (this.markerScanBox) this._setHidden(this.markerScanBox, !(marker && marker.scanning));
+    if (!marker) return;
+    const anchors = Array.isArray(marker.anchors) ? marker.anchors : [];
+    const sig = JSON.stringify([
+      marker.count,
+      marker.selectedId,
+      marker.activeId,
+      marker.canEdit,
+      anchors.map((a) => [a.id, a.label, a.zoneId, a.physicalSizeM, a.yawDeg, a.worldOffset.x, a.worldOffset.y, a.worldOffset.z]),
+      marker.zones,
+      marker.healthList,
+    ]);
+    if (sig !== this._lastMarkerSig) {
+      this._lastMarkerSig = sig;
+      this.markerSummaryEl.textContent = marker.summary || "";
+      this._renderMarkerZoneOptions(marker);
+      this._renderMarkerList(marker);
+    }
+    const selected = marker.selectedAnchor || null;
+    this._lastMarkerSelectedAnchor = selected;
+    const canEdit = Boolean(marker.canEdit);
+    const hasSelected = Boolean(selected);
+    const hasActive = Boolean(marker.activeId);
+    if (this._lastMarkerSelectedId !== marker.selectedId) {
+      this._lastMarkerSelectedId = marker.selectedId;
+      if (this.markerZoneSelect && typeof document !== "undefined" && document.activeElement !== this.markerZoneSelect) {
+        this.markerZoneSelect.value = selected ? selected.zoneId || "" : "";
+      }
+    }
+    this._setDisabled(this.btnMarkerAdd, !canEdit);
+    this._setDisabled(this.btnMarkerDelete, !canEdit || !hasSelected);
+    for (const btn of [this.btnMarkerSizeMinus, this.btnMarkerSizePlus, this.btnMarkerYawMinus, this.btnMarkerYawPlus, this.btnMarkerOffsetReset]) {
+      this._setDisabled(btn, !canEdit || !hasSelected);
+    }
+    for (const entry of this.markerOffsetButtons || []) this._setDisabled(entry.el, !canEdit || !hasSelected);
+    this._setDisabled(this.btnMarkerSimulate, !hasSelected || (!isViewer && !canEdit));
+    this._setDisabled(this.btnMarkerClearApply, !hasActive);
+    if (this.btnMarkerScan) {
+      this._setDisabled(this.btnMarkerScan, !marker.scanSupported);
+      this.btnMarkerScan.title = marker.scanSupported
+        ? "카메라로 현장 QR 마커를 비춰 인식합니다"
+        : "이 브라우저는 카메라 QR 인식(BarcodeDetector)을 지원하지 않습니다 — [테스트 마커 인식]이나 코드 직접 입력을 쓰세요";
+      this.btnMarkerScan.textContent = marker.scanning ? "스캔 멈추기" : "QR 카메라 스캔";
+    }
+    if (this.markerSizeLabel) this.markerSizeLabel.textContent = selected ? `크기 ${formatMarkerSizeCm(selected.physicalSizeM)}` : "크기 —";
+    if (this.markerYawLabel) this.markerYawLabel.textContent = selected ? `방향 ${selected.yawDeg}°` : "방향 —";
+    if (this.markerHealthEl) {
+      this.markerHealthEl.textContent = marker.healthDetail || "";
+      if (this.markerHealthEl.classList) {
+        this.markerHealthEl.classList.toggle("poor", marker.healthLevel === "poor");
+        this.markerHealthEl.classList.toggle("good", marker.healthLevel === "good");
+      }
+    }
+    if (this.markerTransformEl) this.markerTransformEl.textContent = marker.transformSummary || "마커 보정 상태 — 아직 적용 전";
+    this._renderMarkerQrCard(marker);
+    this._renderMarkerViewer(marker);
+  }
+
+  _renderMarkerZoneOptions(marker) {
+    const select = this.markerZoneSelect;
+    if (!select || typeof document === "undefined" || typeof document.createElement !== "function") return;
+    if (Array.isArray(select.children)) {
+      while (select.children.length > 0 && typeof select.removeChild === "function") select.removeChild(select.children[0]);
+    }
+    const current = this._lastMarkerSelectedAnchor ? this._lastMarkerSelectedAnchor.zoneId || "" : "";
+    const addOption = (value, label) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    };
+    addOption("", "구역 연결 없음");
+    for (const zone of marker.zones || []) addOption(zone.id, zone.label || zone.id);
+    select.value = current;
+  }
+
+  _renderMarkerList(marker) {
+    const container = this.markerListEl;
+    if (!container || typeof document === "undefined" || typeof document.createElement !== "function") return;
+    if (Array.isArray(container.children)) {
+      while (container.children.length > 0 && typeof container.removeChild === "function") container.removeChild(container.children[0]);
+    }
+    const list = marker.anchors || [];
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "marker-empty";
+      empty.textContent = "등록된 마커가 없습니다 — [＋ 마커 앵커 추가]로 현장 QR 마커를 등록하세요";
+      container.appendChild(empty);
+      return;
+    }
+    const zoneName = (zoneId) => {
+      if (!zoneId) return "구역 없음";
+      const zone = (marker.zones || []).find((z) => z.id === zoneId);
+      return zone ? zone.label : zoneId;
+    };
+    for (const anchor of list) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `marker-row${anchor.id === marker.selectedId ? " active" : ""}${anchor.id === marker.activeId ? " is-applied" : ""}`;
+      row.dataset.markerId = anchor.id;
+      const health = marker.healthList && marker.healthList[anchor.id];
+      const status = anchor.id === marker.activeId ? "● 적용 중" : health && health.available ? `· ${health.label} ${health.score}점` : "";
+      row.textContent = `${anchor.label} · ${zoneName(anchor.zoneId)} · ${formatMarkerSizeCm(anchor.physicalSizeM)} · ${anchor.yawDeg}° ${status}`.trim();
+      if (typeof row.addEventListener === "function") {
+        row.addEventListener("click", () => this._onMarkerSelect && this._onMarkerSelect(anchor.id));
+      }
+      container.appendChild(row);
+    }
+  }
+
+  _renderMarkerQrCard(marker) {
+    const selected = marker.selectedAnchor || null;
+    if (!selected) {
+      if (this.markerQrBox) this._setHidden(this.markerQrBox, true);
+      if (this.markerQrTitleEl) this.markerQrTitleEl.textContent = "테스트용 QR 카드";
+      if (this.markerQrMetaEl) this.markerQrMetaEl.textContent = "마커를 등록하면 QR이 만들어집니다";
+      this._setDisabled(this.btnMarkerQrPng, true);
+      this._setDisabled(this.btnMarkerQrSvg, true);
+      this._markerQrCache = { key: "", qr: null };
+      return;
+    }
+    const key = selected.codePayload || "";
+    if (this._markerQrCache.key !== key) {
+      const qr = buildMarkerAnchorQr(selected);
+      this._markerQrCache = { key, qr: qr.ok ? qr : null };
+      if (qr.ok && this.markerQrImage) {
+        this.markerQrImage.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(qr.svg)}`;
+        this.markerQrImage.alt = `마커 QR — ${selected.label}`;
+      }
+    }
+    const qr = this._markerQrCache.qr;
+    const ready = Boolean(qr);
+    if (this.markerQrBox) this._setHidden(this.markerQrBox, !ready);
+    if (this.markerQrTitleEl) this.markerQrTitleEl.textContent = `테스트용 QR 카드 — ${selected.label}`;
+    if (this.markerQrMetaEl) {
+      this.markerQrMetaEl.textContent = ready
+        ? `${formatMarkerSizeCm(selected.physicalSizeM)} 정사각형으로 인쇄 · QR v${qr.version} · ${qr.byteLength}바이트`
+        : "QR을 만들지 못했습니다";
+    }
+    this._setDisabled(this.btnMarkerQrPng, !ready);
+    this._setDisabled(this.btnMarkerQrSvg, !ready);
+  }
+
+  _renderMarkerViewer(marker) {
+    if (this.btnViewerMarker) {
+      this.btnViewerMarker.textContent = marker.applied && marker.sessionOnly ? "📍 위치 맞춤됨" : "📍 QR 스캔으로 위치 맞추기";
+    }
+    if (!this.markerSheet) return;
+    const sig = JSON.stringify([
+      marker.count,
+      marker.selectedId,
+      marker.activeId,
+      marker.applied,
+      marker.sessionOnly,
+      marker.simulated,
+      marker.scanning,
+      marker.scanSupported,
+      marker.summary,
+      (marker.activeAnchor && marker.activeAnchor.label) || "",
+    ]);
+    if (sig === this._lastMarkerSheetSig) return;
+    this._lastMarkerSheetSig = sig;
+    if (this.markerSheetCurrent) {
+      if (marker.applied && marker.activeAnchor) {
+        const source = marker.simulated ? "테스트 인식" : marker.source === "camera" ? "카메라 QR 인식" : "코드 입력";
+        this.markerSheetCurrent.textContent = `적용 중 — ${marker.activeAnchor.label} (${source})${marker.sessionOnly ? " · 이 세션에서만" : ""}`;
+      } else {
+        this.markerSheetCurrent.textContent = "적용 중인 마커 없음";
+      }
+    }
+    if (this.btnSheetMarkerScan) {
+      this._setDisabled(this.btnSheetMarkerScan, !marker.scanSupported);
+      this.btnSheetMarkerScan.textContent = marker.scanning ? "스캔 멈추기" : "📷 QR 카메라 스캔";
+      this.btnSheetMarkerScan.title = marker.scanSupported
+        ? "카메라로 현장 QR을 비춰 주세요"
+        : "이 브라우저는 카메라 QR 인식(BarcodeDetector)을 지원하지 않습니다 — 아래 마커 목록·코드 입력을 쓰세요";
+    }
+    if (this.btnSheetMarkerClear) this._setHidden(this.btnSheetMarkerClear, !marker.applied);
+    const container = this.markerSheetList;
+    if (container && typeof document !== "undefined" && typeof document.createElement === "function") {
+      if (Array.isArray(container.children)) {
+        while (container.children.length > 0 && typeof container.removeChild === "function") container.removeChild(container.children[0]);
+      }
+      const list = marker.anchors || [];
+      if (list.length === 0) {
+        const note = document.createElement("div");
+        note.className = "hud-note";
+        note.textContent = "이 공간에는 아직 등록된 QR 마커가 없습니다 — 관리자 모드의 [좌표 보정]에서 [＋ 마커 앵커 추가]로 등록하세요.";
+        container.appendChild(note);
+      } else {
+        const title = document.createElement("div");
+        title.className = "hud-note";
+        title.textContent = "이 공간의 마커 — 카메라 인식이 안 될 때 눌러서 테스트 인식(시뮬레이션):";
+        container.appendChild(title);
+        for (const anchor of list) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = `chip-btn marker-sheet-chip${anchor.id === marker.activeId ? " active" : ""}`;
+          chip.dataset.markerId = anchor.id;
+          chip.textContent = `${anchor.id === marker.activeId ? "●" : "○"} ${anchor.label}`;
+          if (typeof chip.addEventListener === "function") {
+            chip.addEventListener("click", () => this._onMarkerSimulate && this._onMarkerSimulate(anchor.id));
+          }
+          container.appendChild(chip);
+        }
+      }
+    }
+  }
+
+  _downloadBlob(blob, filename) {
+    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function" || typeof document.createElement !== "function") return false;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    if (typeof link.click === "function") link.click();
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_) {}
+    }, 1000);
+    return true;
+  }
+
+  /** 테스트용 QR 카드 저장 — SVG(인쇄소·문서용) 또는 PNG(모듈 격자 + 이름·크기 캡션) */
+  _saveMarkerQr(kind = "png") {
+    const qr = this._markerQrCache && this._markerQrCache.qr;
+    const anchor = this._lastMarkerSelectedAnchor;
+    if (!qr || !anchor) return false;
+    try {
+      if (kind === "svg") {
+        if (typeof Blob === "undefined") return false;
+        const saved = this._downloadBlob(new Blob([qr.svg], { type: "image/svg+xml" }), `marker-${anchor.id}.svg`);
+        if (saved && this.markerQrMetaEl) this.markerQrMetaEl.textContent = "QR SVG를 저장했습니다 — 문서·인쇄소에 넘겨 인쇄하세요";
+        return saved;
+      }
+      if (typeof document === "undefined" || typeof document.createElement !== "function" || typeof Blob === "undefined") return false;
+      const canvas = document.createElement("canvas");
+      if (!canvas || typeof canvas.getContext !== "function") return false;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return false;
+      const scale = 12;
+      const quiet = qr.quietZone || 4;
+      const modules = qr.size + quiet * 2;
+      const captionH = 64;
+      canvas.width = modules * scale;
+      canvas.height = modules * scale + captionH;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#0b1220";
+      for (let row = 0; row < qr.size; row += 1) {
+        for (let col = 0; col < qr.size; col += 1) {
+          if (qr.modules[row * qr.size + col]) ctx.fillRect((col + quiet) * scale, (row + quiet) * scale, scale, scale);
+        }
+      }
+      ctx.textAlign = "center";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText(anchor.label, canvas.width / 2, modules * scale + 26);
+      ctx.font = "14px sans-serif";
+      ctx.fillText(`${formatMarkerSizeCm(anchor.physicalSizeM)} · ${anchor.id}`, canvas.width / 2, modules * scale + 48);
+      if (typeof canvas.toBlob === "function") {
+        canvas.toBlob((blob) => {
+          if (blob) this._downloadBlob(blob, `marker-${anchor.id}.png`);
+        }, "image/png");
+      } else if (typeof canvas.toDataURL === "function") {
+        const link = document.createElement("a");
+        link.href = canvas.toDataURL("image/png");
+        link.download = `marker-${anchor.id}.png`;
+        if (typeof link.click === "function") link.click();
+      }
+      if (this.markerQrMetaEl) this.markerQrMetaEl.textContent = "QR PNG를 저장했습니다 — 실제 크기로 인쇄하세요";
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /** 아웃라이너(목록) — 구역·개체를 눌러 바로 선택한다 */
   renderOutliner(info) {
     if (!this.outlinerEl || !info) return;
@@ -1843,6 +2264,7 @@ export class HudController {
     geoFineStep = false,
     security = null,
     field = null,
+    marker = null,
   } = {}) {
     // ===== 0.29.0 — 플랫폼 2축: 일반 사용자 뷰 / 관리자·설계자·기술자 콘솔 =====
     const isViewer = platformMode === PLATFORM_MODES.VIEWER;
@@ -2187,6 +2609,8 @@ export class HudController {
       }
     }
     this.renderQr(qr);
+    // 0.44.0 — QR·마커 현장 고정(마커 앵커 목록·보정 상태·테스트용 QR 카드·뷰어 시트)
+    this._renderMarkerSection(marker, isViewer);
 
     // 공유 링크 — 만들기는 대기 중에도, 받은 장면 열기는 대기 중에도 가능
     this._setDisabled(this.btnSceneShare, false);

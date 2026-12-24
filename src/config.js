@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장, AI 명령 인터페이스 상수 정의
 
-export const APP_VERSION = "0.43.0";
+export const APP_VERSION = "0.44.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
@@ -375,6 +375,50 @@ export const QR_CONFIG = {
   maxPayloadBytes: 861, // 20-L 데이터 코드워드
   packHashKey: "pack",
   packPrefix: "P1",
+};
+
+/**
+ * QR·마커 기반 현장 고정(Anchor) (0.44.0) — 비용 0원·외부 계정/유료 API 없이
+ * 현장에 붙인 QR 마커로 장면 원점을 다시 맞춘다.
+ *  - 페이로드: `arspace://anchor?v=1&scene=<projectId>&zone=<zoneId>&id=<anchorId>[&label=…]`
+ *  - 마커 위치(worldOffset)·방향(yawDeg)은 장면 로컬 좌표계 기준이며 레지스트리(장면 JSON anchor.markers)에 저장한다.
+ *    (QR 에는 식별자만 담아, 오프셋을 고쳐도 QR 을 다시 인쇄하지 않아도 된다)
+ *  - 실제 카메라 인식은 브라우저 내장 BarcodeDetector(Android Chrome 등)만 쓰며, 3D 자세는 주지 않으므로
+ *    화면상 위치·겉보기 크기로 근사 추정한다(정밀 SLAM/ARCore 앵커 아님 — 문서에 명시).
+ */
+export const MARKER_CONFIG = {
+  payloadScheme: "arspace://anchor",
+  payloadVersion: 1,
+  payloadMaxLength: 256,
+  sceneIdMaxLength: 64,
+  zoneIdMaxLength: 48,
+  anchorIdMaxLength: 48,
+  labelMaxLength: 24,
+  maxAnchors: 32,
+  defaultPhysicalSizeM: 0.2,
+  minPhysicalSizeM: 0.05,
+  maxPhysicalSizeM: 1.0,
+  sizeStepM: 0.05,
+  yawStepDeg: 15,
+  offsetStepM: 0.05,
+  maxOffsetAbsM: 50,
+  maxDetectionAbsM: 1000,
+  maxDetectionDistanceM: 12,
+  defaultFovDeg: 60,
+  qrMaxVersion: 12,
+  qrPixelSize: 6,
+  qrQuietZoneModules: 4,
+  scanIntervalMs: 250, // 카메라 QR 스캔 주기(BarcodeDetector.detect)
+  staleMs: 10 * 60 * 1000, // 마지막 인식 후 이 시간이 지나면 신뢰도에 감점·안내
+  health: { goodScore: 75, fairScore: 45 },
+  simulateDriftM: { x: 0.3, y: 0, z: -0.2 }, // [테스트 마커 인식] 이 가정하는 인식 오차(시뮬레이션)
+  simulateYawDriftDeg: 5,
+  history: {
+    addLabel: "마커 앵커 등록",
+    updateLabel: "마커 앵커 수정",
+    removeLabel: "마커 앵커 삭제",
+    applyLabel: "마커 앵커 적용",
+  },
 };
 
 /** 1인칭 워크스루 시뮬레이터 (0.17.0) — WebXR 없이도 걸어 다니며 구역·반응을 체험 */
@@ -1103,6 +1147,11 @@ export const GOVERNANCE_CONFIG = {
     "anchor.lock": "기준점 고정",
     "anchor.recalibrate": "기준점 재보정",
     "anchor.move": "기준점 수동 이동",
+    "anchor.marker.add": "마커 앵커 등록",
+    "anchor.marker.update": "마커 앵커 수정",
+    "anchor.marker.remove": "마커 앵커 삭제",
+    "anchor.marker.apply": "마커 앵커 적용",
+    "anchor.marker.clear": "마커 보정 해제",
     "perf.action": "성능 정리·세이프 모드",
     "audit.export": "감사 로그 내보내기",
     "audit.clear": "감사 로그 비우기",

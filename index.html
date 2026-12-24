@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.43.0)</title>
+    <title>AR 공간 플랫폼 (v0.44.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1785,6 +1785,34 @@
       .field-anchor-detail.poor { border-color: rgba(255, 107, 107, 0.5); color: #ffd6d6; }
       .field-perf-detail.warn { border-color: rgba(255, 209, 102, 0.5); color: #ffefc7; }
       .field-perf-detail.over { border-color: rgba(255, 107, 107, 0.6); color: #ffd6d6; }
+
+      /* ===== 0.44.0 — QR·마커 현장 고정(마커 앵커) ===== */
+      .marker-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      .marker-form .text-input { flex: 1 1 140px; min-width: 0; }
+      .marker-form .chip-btn { flex: 0 0 auto; }
+      .marker-list { display: flex; flex-direction: column; gap: 5px; width: 100%; }
+      .marker-row { width: 100%; text-align: left; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14); color: #dbe9f5; font-size: 11.5px; line-height: 1.4; word-break: break-word; }
+      .marker-row.active { border-color: rgba(92, 225, 230, 0.75); background: rgba(92, 225, 230, 0.12); }
+      .marker-row.is-applied { box-shadow: inset 3px 0 0 #7cf29c; }
+      .marker-empty { font-size: 11px; color: #8ea4b8; padding: 4px 2px; }
+      .marker-adjust-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .marker-inline { margin: 0; }
+      #group-anchor .chip-btn { min-height: 36px; }
+      .field-anchor-detail.good { border-color: rgba(124, 242, 156, 0.55); color: #d9ffe4; }
+      .marker-qr-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 12px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); }
+      .marker-qr-head { display: flex; flex-direction: column; gap: 2px; }
+      .marker-qr-title { font-size: 11.5px; font-weight: 700; color: #e7f0f8; }
+      .marker-qr-box { display: flex; justify-content: center; padding: 6px; border-radius: 10px; background: #ffffff; }
+      .marker-qr-box[hidden] { display: none; }
+      .marker-qr-box img { width: min(220px, 62vw); height: auto; display: block; image-rendering: pixelated; }
+      .marker-scan-box { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 70; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px; border-radius: 14px; background: rgba(12, 18, 26, 0.94); border: 1px solid rgba(92, 225, 230, 0.55); pointer-events: auto; }
+      .marker-scan-box[hidden] { display: none; }
+      .marker-scan-video { width: min(300px, 78vw); height: auto; max-height: 42vh; border-radius: 10px; background: #000; }
+      .marker-sheet-card { width: min(340px, 92vw); max-height: 86vh; overflow-y: auto; }
+      .marker-sheet-list { display: flex; flex-wrap: wrap; gap: 6px; }
+      .marker-sheet-list:empty { display: none; }
+      .marker-sheet-chip.active { background: rgba(124, 242, 156, 0.2); border-color: rgba(124, 242, 156, 0.65); }
+      .lock-card-row .chip-btn[hidden] { display: none; }
     </style>
     <script type="importmap">
       {
@@ -1839,7 +1867,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.43.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.44.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -2219,6 +2247,64 @@
               <button id="btn-copy-diagnostics" class="chip-btn" type="button">진단 정보 복사</button>
             </div>
             <div id="diagnostics-summary" class="hud-note">진단 — [진단 정보 복사]로 현재 상태를 한 줄로 복사합니다</div>
+            <!-- 0.44.0 — QR·마커 현장 고정(Anchor): 현장에 붙인 QR 마커로 장면 원점을 다시 맞춘다 -->
+            <div class="drawer-section-title">QR·마커 현장 고정 (마커 앵커)</div>
+            <div id="marker-summary" class="hud-note">마커 앵커 0개 — [＋ 마커 앵커 추가]로 구역·현장 기준점을 고정할 마커를 등록하세요</div>
+            <div class="marker-form">
+              <input id="marker-label-input" class="text-input" type="text" maxlength="24" placeholder="마커 이름 (예: 정문 입구)" aria-label="마커 이름" />
+              <select id="marker-zone-select" class="text-input" aria-label="연결 구역">
+                <option value="">구역 연결 없음</option>
+              </select>
+            </div>
+            <div class="chip-group" role="group" aria-label="마커 앵커 추가·삭제">
+              <button id="btn-marker-add" class="chip-btn" type="button">＋ 마커 앵커 추가</button>
+              <button id="btn-marker-delete" class="chip-btn danger-chip" type="button" disabled>선택 삭제</button>
+            </div>
+            <div id="marker-list" class="marker-list" aria-label="마커 앵커 목록"></div>
+            <div class="marker-adjust-row">
+              <span id="marker-size-label" class="hud-note marker-inline">크기 —</span>
+              <button id="btn-marker-size-minus" class="chip-btn" type="button" disabled>크기 −5cm</button>
+              <button id="btn-marker-size-plus" class="chip-btn" type="button" disabled>크기 ＋5cm</button>
+            </div>
+            <div class="marker-adjust-row">
+              <span id="marker-yaw-label" class="hud-note marker-inline">방향 —</span>
+              <button id="btn-marker-yaw-minus" class="chip-btn" type="button" disabled>방향 −15°</button>
+              <button id="btn-marker-yaw-plus" class="chip-btn" type="button" disabled>방향 ＋15°</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="마커 위치 미세 조정 (장면 로컬 좌표, 5cm)">
+              <button id="btn-marker-x-minus" class="chip-btn" type="button" disabled>X−</button>
+              <button id="btn-marker-x-plus" class="chip-btn" type="button" disabled>X＋</button>
+              <button id="btn-marker-y-minus" class="chip-btn" type="button" disabled>Y−(높이)</button>
+              <button id="btn-marker-y-plus" class="chip-btn" type="button" disabled>Y＋(높이)</button>
+              <button id="btn-marker-z-minus" class="chip-btn" type="button" disabled>Z−</button>
+              <button id="btn-marker-z-plus" class="chip-btn" type="button" disabled>Z＋</button>
+              <button id="btn-marker-offset-reset" class="chip-btn" type="button" disabled>위치 0</button>
+            </div>
+            <div class="marker-form">
+              <input id="marker-code-input" class="text-input" type="text" maxlength="256" placeholder="마커 코드 직접 입력 (arspace://anchor?… 또는 m_…)" aria-label="마커 코드" />
+              <button id="btn-marker-code-apply" class="chip-btn" type="button">코드로 위치 맞추기</button>
+            </div>
+            <div class="chip-group" role="group" aria-label="마커 인식 테스트·스캔">
+              <button id="btn-marker-simulate" class="chip-btn" type="button" disabled>테스트 마커 인식</button>
+              <button id="btn-marker-scan" class="chip-btn" type="button" disabled>QR 카메라 스캔</button>
+              <button id="btn-marker-clear-apply" class="chip-btn" type="button" disabled>보정 해제</button>
+            </div>
+            <div id="marker-health" class="hud-note field-anchor-detail">마커 앵커 신뢰도 — 등록된 마커가 없습니다.</div>
+            <div id="marker-transform" class="hud-note">마커 보정 상태 — 아직 적용 전</div>
+            <div class="marker-qr-card">
+              <div class="marker-qr-head">
+                <span id="marker-qr-title" class="marker-qr-title">테스트용 QR 카드</span>
+                <span id="marker-qr-meta" class="hud-note marker-inline">마커를 등록하면 QR이 만들어집니다</span>
+              </div>
+              <div id="marker-qr-box" class="marker-qr-box" hidden>
+                <img id="marker-qr-image" alt="마커 QR 코드" />
+              </div>
+              <div class="chip-group" role="group" aria-label="QR 저장">
+                <button id="btn-marker-qr-png" class="chip-btn" type="button" disabled>QR PNG 저장</button>
+                <button id="btn-marker-qr-svg" class="chip-btn" type="button" disabled>QR SVG 저장</button>
+              </div>
+              <div class="hud-note">인쇄할 때는 '실제 크기'로 인쇄하고, 인쇄 후 자로 재어 크기를 맞췄는지 확인해 [크기]에 반영하세요.</div>
+            </div>
             <div class="drawer-section-title">전체 지우기 (두 번 눌러 확인)</div>            <div class="chip-group" role="group" aria-label="전체 지우기">
               <button id="btn-clear" class="chip-btn danger-chip" type="button" disabled>전체 지우기</button>
             </div>
@@ -2449,6 +2535,7 @@
           <span id="viewer-anchor-chip" class="badge viewer-anchor-chip" hidden>📡 위치 기준</span>
           <div class="viewer-top-actions">
             <button id="btn-viewer-unlock" class="badge mode-switch-btn" type="button" title="관리 콘솔 잠금 해제" hidden>🔒 잠금 해제</button>
+            <button id="btn-viewer-marker" class="badge mode-switch-btn" type="button" title="현장의 QR 마커로 현재 위치를 맞춥니다 (이 세션에서만)">📍 QR 스캔으로 위치 맞추기</button>
             <button id="btn-viewer-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">모드 전환</button>
           </div>
         </div>
@@ -2501,6 +2588,33 @@
             <button id="btn-viewer-preview" class="action-btn secondary" type="button">미리보기</button>
             <button id="btn-viewer-stop" class="action-btn secondary" type="button" disabled>종료</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 0.44.0 — 카메라 QR 스캔 미리보기(BarcodeDetector 지원 기기에서만) -->
+    <div id="marker-scan-box" class="marker-scan-box" hidden data-ui-control="true">
+      <video id="marker-scan-video" class="marker-scan-video" playsinline muted></video>
+      <button id="btn-marker-scan-stop" class="chip-btn" type="button">스캔 멈추기</button>
+    </div>
+
+    <!-- 0.44.0 — 일반 사용자: QR·마커로 위치 맞추기 시트 -->
+    <div id="marker-sheet" class="lock-modal" hidden data-ui-control="true" role="dialog" aria-modal="true" aria-label="QR 마커로 위치 맞추기">
+      <div class="lock-card marker-sheet-card">
+        <div class="lock-card-title">📍 QR·마커로 위치 맞추기</div>
+        <div class="lock-card-msg">현장에 붙인 QR 마커를 카메라로 비추거나 마커 코드를 입력하세요. 이 세션에서만 위치가 맞춰지며 장면 데이터는 바뀌지 않습니다.</div>
+        <div id="marker-sheet-current" class="hud-note">적용 중인 마커 없음</div>
+        <div class="chip-group" role="group" aria-label="QR 카메라 스캔">
+          <button id="btn-sheet-marker-scan" class="chip-btn" type="button">📷 QR 카메라 스캔</button>
+        </div>
+        <div class="lock-card-row">
+          <input id="sheet-marker-code-input" class="text-input" type="text" maxlength="256" placeholder="마커 코드 (arspace://anchor?… 또는 m_…)" aria-label="마커 코드" />
+          <button id="btn-sheet-marker-code-apply" class="chip-btn" type="button">맞추기</button>
+        </div>
+        <div id="marker-sheet-list" class="marker-sheet-list"></div>
+        <div class="lock-card-row">
+          <button id="btn-sheet-marker-clear" class="chip-btn" type="button" hidden>보정 해제</button>
+          <button id="btn-sheet-marker-close" class="chip-btn" type="button">닫기</button>
         </div>
       </div>
     </div>
@@ -2956,6 +3070,45 @@
         },
         onNudgeStep: (meters) => {
           if (controller) controller.setNudgeStep(meters);
+        },
+        // 0.44.0 — QR·마커 현장 고정(마커 앵커)
+        onMarkerAdd: ({ label, zoneId } = {}) => {
+          if (controller) controller.addMarkerAnchor({ label, zoneId });
+        },
+        onMarkerDelete: () => {
+          if (controller) controller.removeMarkerAnchor();
+        },
+        onMarkerSelect: (id) => {
+          if (controller) controller.selectMarkerAnchor(id);
+        },
+        onMarkerSize: (direction) => {
+          if (controller) controller.nudgeMarkerAnchorSize(null, direction);
+        },
+        onMarkerYaw: (direction) => {
+          if (controller) controller.rotateMarkerAnchorYaw(null, direction);
+        },
+        onMarkerOffset: (axis, sign) => {
+          if (controller) controller.nudgeMarkerAnchorOffset(null, axis, sign);
+        },
+        onMarkerOffsetReset: () => {
+          if (controller) controller.resetMarkerAnchorOffset(null);
+        },
+        onMarkerZoneLink: (zoneId) => {
+          if (controller) controller.updateMarkerAnchor(null, { zoneId });
+        },
+        onMarkerSimulate: (id) => {
+          if (controller) controller.simulateMarkerRecognition(id || null);
+        },
+        onMarkerScan: () => {
+          if (!controller) return;
+          if (controller._markerScan) controller.stopMarkerScan();
+          else controller.startMarkerScan();
+        },
+        onMarkerCodeApply: (text) => {
+          if (controller) controller.applyMarkerCode(text);
+        },
+        onMarkerClearApply: () => {
+          if (controller) controller.clearMarkerAlignment();
         },
       });
 

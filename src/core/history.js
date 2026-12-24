@@ -146,14 +146,16 @@ export function diffSlate(before, after) {
 
 /** 두 장면 스냅샷의 델타(되돌리기/다시 실행이 실제로 건드릴 항목만) */
 export function diffSceneSnapshots(before, after) {
-  const b = before || { strokes: [], zones: [], entities: [], chains: [], slate: null };
-  const a = after || { strokes: [], zones: [], entities: [], chains: [], slate: null };
+  const b = before || { strokes: [], zones: [], entities: [], chains: [], markers: [], slate: null };
+  const a = after || { strokes: [], zones: [], entities: [], chains: [], markers: [], slate: null };
   return {
     strokes: diffStrokeList(b.strokes || [], a.strokes || []),
     zones: diffItemList(b.zones || [], a.zones || []),
     entities: diffItemList(b.entities || [], a.entities || [], { runtimeFields: ENTITY_RUNTIME_FIELDS }),
     // 0.39.0 — 연쇄 규칙도 델타에 포함한다(추가·삭제·토글/수정). 규칙은 평범한 데이터라 런타임 필드가 없다
     chains: diffItemList(b.chains || [], a.chains || []),
+    // 0.44.0 — QR·마커 현장 고정 앵커도 델타에 포함한다(등록·수정·삭제 되돌리기)
+    markers: diffItemList(b.markers || [], a.markers || []),
     slate: diffSlate(b.slate ?? null, a.slate ?? null),
   };
 }
@@ -165,6 +167,7 @@ export function patchHasChanges(patch) {
   const z = patch.zones || {};
   const e = patch.entities || {};
   const c = patch.chains || {};
+  const m = patch.markers || {};
   return Boolean(
     (s.added && s.added.length) ||
       (s.removed && s.removed.length) ||
@@ -177,6 +180,9 @@ export function patchHasChanges(patch) {
       (c.added && c.added.length) ||
       (c.removed && c.removed.length) ||
       (c.updated && c.updated.length) ||
+      (m.added && m.added.length) ||
+      (m.removed && m.removed.length) ||
+      (m.updated && m.updated.length) ||
       patch.slate
   );
 }
@@ -317,12 +323,13 @@ export class HistoryManager {
  * 스냅샷을 만드는 도우미 — 획 레코드는 캐시(객체 동일성)로 재사용하고 구역·개체는 복제한다.
  * captureStrokes 는 StrokeManager.exportStrokesCached 를 그대로 넘기면 된다.
  */
-export function createSceneSnapshot({ strokes = [], zones = [], entities = [], chains = [], slate = null } = {}) {
+export function createSceneSnapshot({ strokes = [], zones = [], entities = [], chains = [], markers = [], slate = null } = {}) {
   return {
     strokes,
     zones: cloneJson(zones) || [],
     entities: cloneJson(entities) || [],
     chains: cloneJson(chains) || [],
+    markers: cloneJson(markers) || [],
     slate,
   };
 }
@@ -337,5 +344,6 @@ export function snapshotsEqual(a, b) {
   const zonesA = JSON.stringify(a.zones || []);
   const zonesB = JSON.stringify(b.zones || []);
   if (zonesA !== zonesB) return false;
+  if (JSON.stringify(a.markers || []) !== JSON.stringify(b.markers || [])) return false;
   return JSON.stringify(a.entities || []) === JSON.stringify(b.entities || []);
 }
