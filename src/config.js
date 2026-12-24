@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장, AI 명령 인터페이스 상수 정의
 
-export const APP_VERSION = "0.42.0";
+export const APP_VERSION = "0.43.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
@@ -469,6 +469,8 @@ export const HIT_TEST_CONFIG = {
   reticleOuterRadius: 0.08,
   reticleColor: 0x5ce1e6,
   reticleAirColor: 0xffb703,
+  // 0.43.0 — 개체 탭·드래그 광선이 윤곽선(LineSegments)을 맞히는 허용 거리(m). three 기본 1m 는 가까운 다른 개체의 윤곽선까지 잡았다
+  pickLineThresholdMeters: 0.02,
   brushTipSphereRadius: 0.012,
   brushTipRingInnerRadius: 0.018,
   brushTipRingOuterRadius: 0.025,
@@ -960,6 +962,25 @@ export const SELECTION_CONFIG = {
   kindLabels: { entity: "개체", zone: "구역", stroke: "그린 선" },
   positionStepMeters: 0.05,
   sizeStepMeters: 0.05,
+};
+
+/**
+ * 선택 개체 정밀 이동 — 방향키(D-pad) (0.43.0)
+ *  - 빠르게 크게 옮길 때는 손가락 드래그, cm 단위 미세 조정은 방향키.
+ *  - 방향은 지금 카메라가 바라보는 수평 기준(앞·뒤·좌·우) + 높이(Y) 위·아래.
+ *  - 꾹 누르면 연속 이동하되 손을 떼거나 포인터가 취소되면 즉시 멈춘다(한 번의 누름 = 이력 한 단계).
+ */
+export const NUDGE_CONFIG = {
+  steps: [
+    { id: "fine", meters: 0.05, label: "정밀 0.05m" },
+    { id: "normal", meters: 0.15, label: "보통 0.15m" },
+    { id: "large", meters: 0.5, label: "크게 0.5m" },
+  ],
+  defaultStepMeters: 0.15,
+  repeatDelayMs: 380, // 꾹 누르고 있으면 첫 연속 이동까지 기다리는 시간
+  repeatIntervalMs: 110, // 연속 이동 간격
+  historyLabel: "방향키 이동",
+  dragHistoryLabel: "개체 드래그 이동",
 };
 
 /**

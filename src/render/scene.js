@@ -913,6 +913,8 @@ export class SceneManager {
 
     const group = new THREE.Group();
     group.name = `entity_${entity.id}`;
+    // 0.43.0 — 모델처럼 내부 자식 메시가 따로 있는 개체도 광선이 닿은 자식을 거슬러 올라가 개체를 찾을 수 있게
+    group.userData.entityId = entity.id;
 
     const isModel = entity.kind === ENTITY_CONFIG.KINDS.MODEL;
     let geometry = null;
@@ -1578,9 +1580,22 @@ export class SceneManager {
     this.scene.updateMatrixWorld(true);
     cam.updateMatrixWorld();
     this._pickRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), cam);
+    // 0.43.0 — 선분(윤곽선)은 three 기본 허용치(1m)에서 가까운 '다른' 개체의 윤곽선까지 잡혀
+    //   엉뚱한 개체가 선택·드래그됐다. 윤곽선·점은 아주 가까이 닿았을 때만 맞히게 좁힌다.
+    this._pickRaycaster.params.Line = { threshold: HIT_TEST_CONFIG.pickLineThresholdMeters };
+    this._pickRaycaster.params.Points = { threshold: HIT_TEST_CONFIG.pickLineThresholdMeters };
 
     const entityHits = this._pickRaycaster.intersectObjects(this.entityGroup.children, true);
-    const entityPick = this._firstHitId(entityHits.map((h) => h.object));
+    // 0.43.0 — 꺼져 있는 보조물(비선택 개체의 윤곽선·글로우, 숨긴 개체)은 탭·드래그 대상이 아니다
+    const visibleHits = entityHits.filter((hit) => {
+      let node = hit.object;
+      while (node && node !== this.entityGroup) {
+        if (node.visible === false) return false;
+        node = node.parent;
+      }
+      return true;
+    });
+    const entityPick = this._firstHitId(visibleHits.map((h) => h.object));
     if (entityPick) return entityPick;
 
     // 구역은 부피라서 광선이 여러 구역을 통과할 수 있다.

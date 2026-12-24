@@ -37,6 +37,7 @@ import {
   PILOT_CONFIG,
   LONG_PRESS_CONFIG,
   SELECTION_CONFIG,
+  NUDGE_CONFIG,
   MODEL_EDIT_CONFIG,
   PEN_CONFIG,
   DOCK_FAVORITE_CONFIG,
@@ -110,6 +111,15 @@ import {
   headingDegrees,
 } from "./pilot.js";
 import { LongPressTracker } from "./long-press.js";
+import {
+  cameraHeadingBasis,
+  nudgeDelta,
+  normalizeNudgeStep,
+  applyNudgeDelta,
+  nudgeStepLabel,
+  nudgeDirectionLabel,
+  isNudgeDirection,
+} from "./nudge.js";
 import { PenTracker, pressureWidthScale, tiltDegrees } from "./pen.js";
 import {
   loadFavorites,
@@ -389,6 +399,13 @@ export class XRSessionController {
     this._pointerNdc = { ndcX: 0, ndcY: 0 };
     this._draggingEntityId = null;
     this._dragPlaneY = 0;
+    // 0.43.0 — 드래그 시작~끝을 한 단계로 묶고, 놓을 때 충돌을 판정하기 위한 기록
+    this._dragStartCenter = null;
+    this._dragLastValidCenter = null;
+    this._dragMoved = false;
+    // 0.43.0 — 방향키(D-pad) 정밀 이동 보폭과 꾹 누르기(연속 이동) 한 번의 묶음
+    this.nudgeStepMeters = NUDGE_CONFIG.defaultStepMeters;
+    this._nudgeBurst = { active: false, changed: false };
     this._pendingPick = null; // 'motionA' | 'motionB' | 'route' | 'wall' | 'spiral'
     this._pickState = null;
     this._routePoints = [];
@@ -668,6 +685,8 @@ export class XRSessionController {
         activeAxis: this._gizmoDrag ? this._gizmoDrag.axis : null,
       },
       selection: this._selectionInfo(),
+      // 0.43.0 — 선택 개체 정밀 이동(방향키) 사용 가능 여부·현재 보폭
+      nudge: this._nudgeInfo(selectedEntity),
       pilot: pilotSnapshot(this.pilotState),
       pilotMode: this.drawMode === DRAW_MODES.PILOT,
       pen: this.penTracker.snapshot(),
@@ -3309,8 +3328,23 @@ export class XRSessionController {
     return true;
   }
 
+  /**
+   * 0.43.0 — 진행 중인 꾹 누르기 준비를 접는다(링 숨김 포함).
+   * 개체 드래그를 시작하는 손짓은 인식용 꾹 누르기가 아니라서, 450ms 뒤에 "꾹 누르기 인식"이
+   * 끼어들어 포인터 추적을 끊고 다른 대상을 고르는 사고를 막는다.
+   */
+  _cancelLongPress() {
+    const wasActive = this._longPressActive || this.longPress.phase !== "idle";
+    this._longPressActive = false;
+    this.longPress.reset();
+    if (wasActive) this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+    return wasActive;
+  }
+
   _updateLongPressFrame(now = Date.now()) {
     if (!this._longPressActive) return;
+    // 0.43.0 — 개체를 끌고 있는 동안에는 인식 타이머를 진행하지 않는다(방어)
+    if (this._draggingEntityId || this._gizmoDrag) return;
     this.longPress.tick(now);
     if (this.longPress.isFired) {
       if (this.longPress.consumeFired()) this._fireLongPress();
@@ -3330,6 +3364,12 @@ export class XRSessionController {
   /** 꾹 누른 지점의 대상을 인식해 즉시 편집으로 들어간다 */
   _fireLongPress() {
     if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      this._longPressActive = false;
+      this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+      return null;
+    }
+    // 0.43.0 — 끌고 있는 중에는 인식이 끼어들지 않는다(방어: 포인터 추적과 선택을 끊지 않게)
+    if (this._draggingEntityId || this._gizmoDrag) {
       this._longPressActive = false;
       this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
       return null;
@@ -5873,6 +5913,9 @@ export class XRSessionController {
     this._pendingPick = null;
     this._pickState = null;
     this._draggingEntityId = null;
+    this._dragStartCenter = null;
+    this._dragLastValidCenter = null;
+    this._dragMoved = false;
     this._routePoints = [];
     this.editMode = nextMode;
     this._syncBrushTipIndicatorVisibility();
@@ -6785,6 +6828,146 @@ export class XRSessionController {
     return result.entity;
   }
 
+  // ===================== 0.43.0 — 선택 개체 정밀 이동(방향키 D-pad) =====================
+
+  /** 방향키 보폭 선택(0.05·0.15·0.5m) — 허용되지 않은 값은 기본 보폭으로 돌아간다 */
+  setNudgeStep(meters = null) {
+    const next = normalizeNudgeStep(meters);
+    this.nudgeStepMeters = next;
+    this._emitState();
+    this._status(`이동 보폭 ${nudgeStepLabel(next)} — 방향키 한 번에 ${next}m 씩 옵깁니다.`);
+    return next;
+  }
+
+  /** 지금 카메라가 바라보는 수평 기준(전방·오른쪽) — 위·아래만 보거나 카메라가 없으면 기본 -Z */
+  _nudgeCameraBasis() {
+    const camera = this.sceneManager.camera;
+    let forward = { x: 0, z: -1 };
+    if (camera) {
+      camera.updateMatrixWorld();
+      const direction = new THREE.Vector3();
+      camera.getWorldDirection(direction);
+      forward = { x: direction.x, z: direction.z };
+    }
+    return cameraHeadingBasis(forward);
+  }
+
+  /**
+   * 방향키로 선택 개체를 옮길 수 있는지 — 한 곳에서 판단한다.
+   * 일반 사용자 뷰(viewer)·세션 미실행·선택 없음·권한(can('edit'))·남의 구역 소유권 순으로 막고 까닭을 돌려준다.
+   */
+  _nudgeAvailability(entity) {
+    if (this.platformMode === PLATFORM_MODES.VIEWER) {
+      return { enabled: false, code: "viewer", reason: "일반 사용자 뷰에서는 개체를 옮길 수 없습니다." };
+    }
+    if (!this.isRunning) {
+      return { enabled: false, code: "idle", reason: "미리보기나 AR을 시작하면 방향키로 개체를 옮길 수 있습니다." };
+    }
+    if (!entity) {
+      return { enabled: false, code: "noSelection", reason: "개체를 선택하면 방향키가 나타납니다." };
+    }
+    const verdict = this.canAction("edit");
+    if (!verdict || !verdict.allowed) {
+      return { enabled: false, code: "forbidden", reason: (verdict && verdict.message) || "이 작업 권한이 없습니다." };
+    }
+    const zone = entity.zoneId ? this.zoneManager.get(entity.zoneId) : null;
+    if (this._isForeignZone(zone)) {
+      return { enabled: false, code: "foreign", reason: `${zone.owner} 님의 구역 “${zone.label}” 안 개체는 옮길 수 없습니다.` };
+    }
+    return { enabled: true, code: "ok", reason: "" };
+  }
+
+  /** HUD 방향키 패드가 쓰는 상태 — 보폭·사용 가능 여부·막힌 까닭 */
+  _nudgeInfo(entity = null) {
+    const target = entity === null ? this.entityManager.get(this.entityManager.selectedId) : entity;
+    const avail = this._nudgeAvailability(target);
+    return { step: this.nudgeStepMeters, enabled: avail.enabled, code: avail.code, reason: avail.reason };
+  }
+
+  /** 방향키를 꾹 누르는 동안의 연속 이동을 한 단계의 이력으로 묶는다(누를 때 시작) */
+  beginNudgeBurst() {
+    this._nudgeBurst = { active: true, changed: false };
+    return true;
+  }
+
+  /** 방향키에서 손을 뗐을 때 — 버스트 안에 실제로 움직였으면 그제서야 한 단계로 기록한다 */
+  endNudgeBurst() {
+    const burst = this._nudgeBurst || { active: false, changed: false };
+    this._nudgeBurst = { active: false, changed: false };
+    if (burst.changed) {
+      this._recordHistory(NUDGE_CONFIG.historyLabel);
+      return { ok: true, recorded: true };
+    }
+    return { ok: true, recorded: false };
+  }
+
+  /**
+   * 0.43.0 — 선택 개체를 방향키로 옮긴다.
+   * direction: forward|back|left|right (카메라 수평 기준) · up|down (Y축)
+   * 충돌·구역 클램프·소유권·권한은 기존 이동 경로(moveTo + resolvePlacement)를 그대로 거친다.
+   */
+  nudgeSelectedEntityDirection(direction, { step = null } = {}) {
+    if (!isNudgeDirection(direction)) return { ok: false, reason: "direction" };
+    const entity = this.entityManager.get(this.entityManager.selectedId);
+    const avail = this._nudgeAvailability(entity);
+    if (!avail.enabled) {
+      this._status(avail.reason);
+      if (avail.code === "forbidden" && entity) {
+        // 권한 거부는 감사에 남긴다 — 거부 기록이 다시 상태 갱신을 부르지 않도록 한 번만 쓴다
+        const verdict = this.canAction("edit");
+        this._audit("entity.nudge", {
+          target: entity.id,
+          result: "denied",
+          detail: (verdict && verdict.message) || avail.reason,
+        });
+        this._emitStateOnly();
+      }
+      return { ok: false, reason: avail.code };
+    }
+
+    const meters = normalizeNudgeStep(step === null || step === undefined ? this.nudgeStepMeters : step);
+    const delta = nudgeDelta(direction, this._nudgeCameraBasis(), meters);
+    if (!delta) return { ok: false, reason: "direction" };
+
+    const before = [...entity.center];
+    const target = applyNudgeDelta(before, delta);
+    const zone = entity.zoneId ? this.zoneManager.get(entity.zoneId) : null;
+    const desired = zone
+      ? this.zoneManager.clampCenter(zone.id, target, entity.size, ENTITY_CONFIG.zoneMarginMeters)
+      : target;
+    const result = this.entityManager.moveTo(entity.id, desired, {
+      container: this._zoneContainerFor(entity),
+      extraObstacles: this._extraObstaclesFor(entity),
+    });
+    if (!result.ok) {
+      this._flashWarning({
+        entityIds: result.blockedBy,
+        message:
+          result.reason === "tooLarge"
+            ? "개체가 구역보다 커서 옮길 수 없습니다."
+            : "그 방향으로는 더 못 갑니다 — 다른 개체나 구역 끝에 닿았습니다.",
+      });
+      return { ok: false, reason: "blocked", blockedBy: result.blockedBy || [] };
+    }
+
+    const after = result.entity.center;
+    const moved = Math.hypot(after[0] - before[0], after[1] - before[1], after[2] - before[2]);
+    if (moved < 1e-5) {
+      this._status("그 방향으로는 더 못 갑니다 — 구역 끝에 닿았습니다.");
+      return { ok: false, reason: "clamped" };
+    }
+
+    this._syncObjects();
+    this._touchScene();
+    if (this._nudgeBurst.active) this._nudgeBurst.changed = true;
+    else this._recordHistory(NUDGE_CONFIG.historyLabel);
+    this._status(
+      `${ENTITY_CONFIG.labels[entity.kind] || "개체"} ${nudgeDirectionLabel(direction)} ${meters}m — 위치 (${after[0].toFixed(2)}, ${after[1].toFixed(2)}, ${after[2].toFixed(2)})`
+    );
+    this._emitState();
+    return { ok: true, entity: result.entity, center: [...after], step: meters };
+  }
+
   /** 아웃라이너(목록)에서 항목 선택 */
   selectFromOutliner(kind, id) {
     if (kind === "zone") {
@@ -7586,7 +7769,19 @@ export class XRSessionController {
     }
   }
 
+  /**
+   * 0.43.0 — 손가락 드래그 이동.
+   *  - 드래그 중에는 선택 개체 ID 를 고정한다(지나가는 다른 개체·빈 공간이 선택을 바꾸지 않는다).
+   *  - 다른 개체 위를 지나가는 것은 막지 않는다(미리보기 이동). 진짜 충돌 판정은 놓을 때 _finishEntityDrag 가 한다.
+   *  - 구역에 속한 개체는 구역 안쪽으로만 접힌다(구역 이탈은 드래그 중에도 막는다).
+   */
   _dragEntityToPointer(pointer) {
+    // 0.43.0 — 끌기 중에는 꾹 누르기 준비를 진행하지 않는다
+    if (this._longPressActive || this.longPress.phase === "pending") {
+      this.longPress.cancel();
+      this._longPressActive = false;
+      this.onLongPress({ visible: false, progress: 0, x: 0, y: 0 });
+    }
     const entity = this.entityManager.get(this._draggingEntityId);
     if (!entity) {
       this._draggingEntityId = null;
@@ -7605,23 +7800,87 @@ export class XRSessionController {
     );
     if (!point) return;
 
-    const result = this.entityManager.moveTo(
+    const container = this._zoneContainerFor(entity);
+    const moved = this.entityManager.previewMoveTo(
       entity.id,
       [this._snapValue(point.x), entity.center[1], this._snapValue(point.z)],
-      { container: this._zoneContainerFor(entity), extraObstacles: this._extraObstaclesFor(entity) }
+      { container }
     );
+    if (!moved.ok) return;
 
-    if (!result.ok) {
-      this._flashWarning({
-        entityIds: result.blockedBy,
-        message: "다른 개체와 겹칩니다 — 여기로는 옮길 수 없습니다.",
-      });
-      return;
+    // 지나온 자리 중 마지막으로 '놓아도 되는' 자리를 기억한다 — 놓을 때 겹치면 여기로 돌린다
+    const check = this.entityManager.checkMove(entity.id, entity.center, {
+      container,
+      extraObstacles: this._extraObstaclesFor(entity),
+    });
+    if (check.ok) this._dragLastValidCenter = [...entity.center];
+    if (this._dragStartCenter) {
+      const dx = entity.center[0] - this._dragStartCenter[0];
+      const dz = entity.center[2] - this._dragStartCenter[2];
+      if (Math.hypot(dx, dz) > 1e-4) this._dragMoved = true;
     }
 
     this._syncObjects();
     this._touchScene();
     this._emitState();
+  }
+
+  /**
+   * 0.43.0 — 드래그 끝 처리: 놓을 자리를 검사해 확정한다.
+   *  - 유효한 자리면 그대로 두고 이력에 한 단계로 기록한다(드래그 시작~끝 = 1델타).
+   *  - 다른 개체와 겹치는 자리면 지나온 마지막 유효 자리(없으면 원래 자리)로 돌리고 까닭을 알린다.
+   */
+  _finishEntityDrag() {
+    const entityId = this._draggingEntityId;
+    const entity = entityId ? this.entityManager.get(entityId) : null;
+    const startCenter = this._dragStartCenter ? [...this._dragStartCenter] : null;
+    const lastValid = this._dragLastValidCenter ? [...this._dragLastValidCenter] : null;
+    const moved = Boolean(this._dragMoved);
+    this._draggingEntityId = null;
+    this._dragStartCenter = null;
+    this._dragLastValidCenter = null;
+    this._dragMoved = false;
+    if (!entity || !moved) return { moved: false, ok: false, outcome: "none" };
+
+    const container = this._zoneContainerFor(entity);
+    const extraObstacles = this._extraObstaclesFor(entity);
+    const check = this.entityManager.checkMove(entity.id, entity.center, { container, extraObstacles });
+    let outcome = "kept";
+    let blockedBy = [];
+    if (!check.ok) {
+      blockedBy = check.blockedBy || [];
+      const sameAsStart = (c) => Boolean(startCenter) && Math.hypot(c[0] - startCenter[0], c[2] - startCenter[2]) < 1e-4;
+      const fallback = lastValid && !sameAsStart(lastValid) ? lastValid : startCenter;
+      if (fallback) {
+        const res = this.entityManager.moveTo(entity.id, fallback, { container, extraObstacles });
+        if (!res.ok) {
+          entity.center = [...fallback];
+          if (entity.motion && !entity.motion.path) entity.motionBase = [...fallback];
+        }
+      }
+      outcome = lastValid && !sameAsStart(lastValid) ? "fallback" : "reverted";
+    }
+
+    const finalCenter = entity.center;
+    const changed = !startCenter || Math.hypot(finalCenter[0] - startCenter[0], finalCenter[1] - startCenter[1], finalCenter[2] - startCenter[2]) > 1e-4;
+    this._syncObjects();
+    this._touchScene();
+    if (changed) this._recordHistory(NUDGE_CONFIG.dragHistoryLabel);
+    if (outcome === "kept") {
+      if (changed) this._status("개체를 옮겼습니다 — 미세 조정은 아래 방향키로 이어서 하세요.");
+      this._emitState();
+    } else if (outcome === "fallback") {
+      this._flashWarning({
+        entityIds: blockedBy,
+        message: "다른 개체와 겹쳐서 그 자리에 놓을 수 없어, 겹치지 않던 마지막 자리에 두었습니다.",
+      });
+    } else {
+      this._flashWarning({
+        entityIds: blockedBy,
+        message: "다른 개체와 겹쳐서 그 자리에 놓을 수 없습니다 — 원래 자리로 돌아갔습니다.",
+      });
+    }
+    return { moved: true, ok: outcome === "kept", outcome, changed, blockedBy };
   }
 
   _handleDrawStart(pointer) {
@@ -7667,6 +7926,11 @@ export class XRSessionController {
           this._draggingEntityId = hit.id;
           const entity = this.entityManager.get(hit.id);
           this._dragPlaneY = entity ? entity.center[1] : 0;
+          // 0.43.0 — 이 손짓은 '드래그'다: 꾹 누르기 타이머를 끄고, 놓을 때 충돌을 판정할 기준 자리를 적어 둔다
+          this._cancelLongPress();
+          this._dragStartCenter = entity ? [...entity.center] : null;
+          this._dragLastValidCenter = entity ? [...entity.center] : null;
+          this._dragMoved = false;
           this._syncObjects();
           this._emitState();
           this._status("개체를 잡았습니다 — 손가락을 끌어 옮기고, 그냥 떼면 선택만 됩니다.");
@@ -7903,6 +8167,9 @@ export class XRSessionController {
     if (longPressResult.fired) {
       this._pointerStartNdc = null;
       this._draggingEntityId = null;
+      this._dragStartCenter = null;
+      this._dragLastValidCenter = null;
+      this._dragMoved = false;
       this._emitState();
       return;
     }
@@ -7934,10 +8201,18 @@ export class XRSessionController {
 
     if (wasEditMode) {
       const wasDragging = Boolean(this._draggingEntityId);
-      this._draggingEntityId = null;
+      // 0.43.0 — 실제로 개체가 움직인 드래그는 탭이 아니다(짧은 끌기 뒤 탭 처리로 선택이 풀리지 않게)
+      const dragMoved = wasDragging && this._dragMoved;
+      if (wasDragging) {
+        this._finishEntityDrag();
+      } else {
+        this._dragStartCenter = null;
+        this._dragLastValidCenter = null;
+        this._dragMoved = false;
+      }
       this._pointerStartNdc = null;
       // 손가락이 거의 움직이지 않았으면 개체를 잡았더라도 '탭'으로 본다(탭 반응·선택이 동작하도록)
-      if (wasTap && this.isRunning) {
+      if (wasTap && !dragMoved && this.isRunning) {
         this._handleTap();
       } else if (wasDragging) {
         this._emitState();
@@ -8305,6 +8580,10 @@ export class XRSessionController {
     this._pendingPick = null;
     this._pickState = null;
     this._draggingEntityId = null;
+    this._dragStartCenter = null;
+    this._dragLastValidCenter = null;
+    this._dragMoved = false;
+    this._nudgeBurst = { active: false, changed: false };
     this._pointerStartNdc = null;
     this._lastSurfaceHit = null;
     this._lastFrameMs = 0;

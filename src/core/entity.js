@@ -406,6 +406,42 @@ export class EntityManager {
     return { ok: true, entity, box: result.box, blockedBy: [] };
   }
 
+  /**
+   * 0.43.0 — 드래그 중 미리보기 이동. 다른 개체와 겹쳐 지나가는 것은 허용하고(손가락이 자유롭게 가로지름),
+   * 구역 컨테이너(있으면) 안쪽으로만 박스를 접는다. 진짜 충돌 판정은 놓을 때 checkMove 로 한다.
+   */
+  previewMoveTo(id, center, { container = null } = {}) {
+    const entity = this.get(id);
+    if (!entity) return { ok: false, reason: "missing", entity: null };
+    let next = [Number(center[0]) || 0, Number(center[1]) || 0, Number(center[2]) || 0];
+    let clampedToContainer = false;
+    if (container) {
+      const clampedBox = clampBoxInside(boxFromCenterSize(next, entity.size), container);
+      const clampedCenter = boxCenter(clampedBox);
+      clampedToContainer =
+        Math.abs(clampedCenter[0] - next[0]) > 1e-9 ||
+        Math.abs(clampedCenter[2] - next[2]) > 1e-9;
+      next = clampedCenter;
+    }
+    entity.center = next;
+    if (entity.motion && !entity.motion.path) entity.motionBase = [...next];
+    return { ok: true, entity, clamped: clampedToContainer };
+  }
+
+  /** 0.43.0 — 상태를 바꾸지 않고 '여기 놓아도 되는지'만 검사한다(드래그 드롭 판정용) */
+  checkMove(id, center, { container = null, extraObstacles = [] } = {}) {
+    const entity = this.get(id);
+    if (!entity) return { ok: false, reason: "missing", blockedBy: [] };
+    const desired = boxFromCenterSize(center, entity.size);
+    const { boxes, ids } = this._obstacles(id, extraObstacles);
+    const result = resolvePlacement({ box: desired, obstacles: boxes, container, allowPush: false });
+    return {
+      ok: result.ok,
+      reason: result.ok ? null : result.reason || "overlap",
+      blockedBy: result.blockedBy.map((i) => ids[i]).filter(Boolean),
+    };
+  }
+
   /** 크기 조절 — 구역을 벗어나거나 다른 개체와 겹치면 차단 */
   scale(id, factor, { container = null, extraObstacles = [] } = {}) {
     const entity = this.get(id);

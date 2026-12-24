@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.42.0)</title>
+    <title>AR 공간 플랫폼 (v0.43.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -673,6 +673,114 @@
         text-align: right;
         user-select: text;
         touch-action: auto;
+      }
+      /* 0.43.0 — 선택 개체 정밀 이동 방향키(D-pad) */
+      .nudge-pad {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        width: 100%;
+        max-width: 380px;
+        align-self: center;
+        padding: 7px 8px 8px;
+        border-radius: 13px;
+        border: 1px solid rgba(92, 225, 230, 0.35);
+        background: rgba(92, 225, 230, 0.07);
+        pointer-events: auto;
+      }
+      .nudge-pad[hidden] {
+        display: none;
+      }
+      .nudge-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .nudge-title {
+        font-size: 11.5px;
+        font-weight: 800;
+        color: #dff9fb;
+        white-space: nowrap;
+      }
+      .nudge-summary {
+        font-size: 10px;
+        font-weight: 600;
+        color: #9fb4c9;
+        white-space: nowrap;
+      }
+      .nudge-body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+      }
+      .nudge-cross {
+        display: grid;
+        grid-template-columns: repeat(3, 44px);
+        grid-template-rows: repeat(3, 44px);
+        gap: 3px;
+      }
+      .nudge-up { grid-column: 2; grid-row: 1; }
+      .nudge-left { grid-column: 1; grid-row: 2; }
+      .nudge-down { grid-column: 2; grid-row: 3; }
+      .nudge-right { grid-column: 3; grid-row: 2; }
+      .nudge-btn {
+        pointer-events: auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 44px;
+        min-height: 44px;
+        padding: 0 4px;
+        border-radius: 12px;
+        border: 1px solid rgba(92, 225, 230, 0.4);
+        background: rgba(92, 225, 230, 0.14);
+        color: #e8fbfd;
+        font-size: 15px;
+        font-weight: 800;
+        line-height: 1;
+        cursor: pointer;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .nudge-btn:active {
+        background: #5ce1e6;
+        color: #091017;
+      }
+      .nudge-btn:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
+      .nudge-side {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .nudge-y {
+        min-width: 68px;
+        min-height: 44px;
+        font-size: 11.5px;
+        font-weight: 700;
+      }
+      .nudge-steps {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 4px;
+      }
+      .nudge-note {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #ffd166;
+        line-height: 1.35;
+        text-align: center;
+      }
+      .nudge-note[hidden] {
+        display: none;
       }
       .danger-chip {
         color: #fff5f5;
@@ -1731,7 +1839,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.42.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.43.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -1780,6 +1888,31 @@
               <button id="btn-context-close" class="chip-btn" type="button">닫기</button>
             </div>
             <div id="context-meta" class="hud-note">—</div>
+            <!-- 0.43.0 — 선택 개체 정밀 이동 방향키(D-pad): 빠른 이동은 드래그, 세밀한 위치 조정은 방향키 -->
+            <div id="nudge-pad" class="nudge-pad" role="group" aria-label="선택 개체 정밀 이동" hidden>
+              <div class="nudge-head">
+                <span class="nudge-title">🕹 방향키 정밀 이동</span>
+                <span id="nudge-summary" class="nudge-summary">카메라 기준 · 보폭 0.15m</span>
+              </div>
+              <div class="nudge-body">
+                <div class="nudge-cross" role="group" aria-label="수평 이동">
+                  <button id="btn-nudge-forward" class="nudge-btn nudge-up" type="button" aria-label="앞으로 이동" title="카메라가 보는 앞쪽으로">▲</button>
+                  <button id="btn-nudge-left" class="nudge-btn nudge-left" type="button" aria-label="왼쪽 이동" title="카메라 기준 왼쪽으로">◀</button>
+                  <button id="btn-nudge-back" class="nudge-btn nudge-down" type="button" aria-label="뒤로 이동" title="카메라 쪽으로">▼</button>
+                  <button id="btn-nudge-right" class="nudge-btn nudge-right" type="button" aria-label="오른쪽 이동" title="카메라 기준 오른쪽으로">▶</button>
+                </div>
+                <div class="nudge-side" role="group" aria-label="높이 이동">
+                  <button id="btn-nudge-y-up" class="nudge-btn nudge-y" type="button" aria-label="위로 이동">높이 ▲</button>
+                  <button id="btn-nudge-y-down" class="nudge-btn nudge-y" type="button" aria-label="아래로 이동">높이 ▼</button>
+                </div>
+              </div>
+              <div class="nudge-steps" role="group" aria-label="이동 보폭">
+                <button id="btn-nudge-step-fine" class="chip-btn" type="button" data-nudge-meters="0.05">정밀 0.05m</button>
+                <button id="btn-nudge-step-normal" class="chip-btn active" type="button" data-nudge-meters="0.15">보통 0.15m</button>
+                <button id="btn-nudge-step-large" class="chip-btn" type="button" data-nudge-meters="0.5">크게 0.5m</button>
+              </div>
+              <div id="nudge-note" class="nudge-note" hidden></div>
+            </div>
             <input id="context-name-input" class="text-input" type="text" maxlength="24" placeholder="이름" />
             <div class="context-grid">
               <label class="ctx-field"><span>X</span><input id="ctx-pos-x" type="number" step="0.01" inputmode="decimal" /></label>
@@ -2808,6 +2941,21 @@
         },
         onTrimStrokes: () => {
           if (controller) controller.trimOldestStrokes();
+        },
+        // 0.43.0 — 선택 개체 정밀 이동 방향키(D-pad): 한 번의 누름(꾹 누르기 포함)을 이력 한 단계로 묶는다
+        onNudgeStart: (direction) => {
+          if (!controller) return;
+          controller.beginNudgeBurst();
+          controller.nudgeSelectedEntityDirection(direction);
+        },
+        onNudgeRepeat: (direction) => {
+          if (controller) controller.nudgeSelectedEntityDirection(direction);
+        },
+        onNudgeEnd: () => {
+          if (controller) controller.endNudgeBurst();
+        },
+        onNudgeStep: (meters) => {
+          if (controller) controller.setNudgeStep(meters);
         },
       });
 

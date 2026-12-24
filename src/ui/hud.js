@@ -1,6 +1,6 @@
 // [MODULE] src/ui/hud.js — AR 공간 플랫폼 2축 구조(일반 사용자 뷰/관리자·설계자·기술자 콘솔), 허브 모드 선택, 편집 탭(공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유/AI 명령), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
 
-import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG, AI_COMMAND_CONFIG, GOVERNANCE_CONFIG } from "../config.js";
+import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG, AI_COMMAND_CONFIG, GOVERNANCE_CONFIG, NUDGE_CONFIG } from "../config.js";
 import { PLATFORM_MODES, categoryChipLabel, categoryLabel, categoryIcon, describeAnchorDetail, adminConsoleSummaryLine, describeViewerReaction } from "../core/platform.js";
 
 const LAYER_ORDER = [
@@ -145,6 +145,10 @@ export class HudController {
     onToggleGeoFineStep,
     onToggleSafeMode,
     onTrimStrokes,
+    onNudgeStart,
+    onNudgeRepeat,
+    onNudgeEnd,
+    onNudgeStep,
   } = {}) {
     this._onSelectPlatformMode = onSelectPlatformMode || null;
     this._onViewerSelect = onViewerSelect || null;
@@ -480,6 +484,24 @@ export class HudController {
     this.btnContextDelete = document.getElementById("btn-context-delete");
     this.btnContextClose = document.getElementById("btn-context-close");
 
+    // 0.43.0 — 선택 개체 정밀 이동 방향키(D-pad): 카메라 기준 앞·뒤·좌·우 + 높이(Y) + 보폭 칩
+    this.nudgePad = document.getElementById("nudge-pad");
+    this.nudgeSummary = document.getElementById("nudge-summary");
+    this.nudgeNote = document.getElementById("nudge-note");
+    this.nudgeButtons = [
+      { el: document.getElementById("btn-nudge-forward"), direction: "forward" },
+      { el: document.getElementById("btn-nudge-back"), direction: "back" },
+      { el: document.getElementById("btn-nudge-left"), direction: "left" },
+      { el: document.getElementById("btn-nudge-right"), direction: "right" },
+      { el: document.getElementById("btn-nudge-y-up"), direction: "up" },
+      { el: document.getElementById("btn-nudge-y-down"), direction: "down" },
+    ].filter((entry) => Boolean(entry.el));
+    this.nudgeStepButtons = NUDGE_CONFIG.steps
+      .map((step) => ({ el: document.getElementById(`btn-nudge-step-${step.id}`), meters: step.meters }))
+      .filter((entry) => Boolean(entry.el));
+    this._nudgeHold = null;
+    this._lastNudge = null;
+
     // 0.24.0 — 모델 편집 심화(재질·색 틴트·파츠·컷) 컨텍스트 패널 그룹
     this.contextModelEdit = document.getElementById("context-model-edit");
     this.btnModelStyle = document.getElementById("btn-model-style");
@@ -627,6 +649,7 @@ export class HudController {
     }
 
     this._bindPilotControls({ onPilotSteer, onPilotThrottle, onPilotBrake, onPilotAltitude, onPilotDraw, onPilotReset });
+    this._bindNudgeControls({ onNudgeStart, onNudgeRepeat, onNudgeEnd, onNudgeStep });
 
     this._applyPanelVisibility();
 
@@ -1202,7 +1225,7 @@ export class HudController {
     }
     // 도구함을 접으면 마지막 선택 패널을 다시 보여 준다(아직 선택이 살아 있으면)
     if (this.contextPanel && this._lastSelection && this._lastSelection.kind && this._editMode !== EDIT_MODES.PAINT) {
-      this.renderSelection(this._lastSelection);
+      this.renderSelection(this._lastSelection, this._lastNudge);
     }
     return true;
   }
@@ -1241,9 +1264,10 @@ export class HudController {
     }
   }
 
-  /** 컨텍스트 패널 — 꾹 눌러 인식한 대상의 이름·위치·크기·동작 */
-  renderSelection(selection = null) {
+  /** 컨텍스트 패널 — 꾹 눌러 인식한 대상의 이름·위치·크기·동작 (0.43.0: 방향키 패드 포함) */
+  renderSelection(selection = null, nudge = undefined) {
     const panel = this.contextPanel;
+    if (nudge !== undefined) this._lastNudge = nudge;
     if (!panel) return;
     this._lastSelection = selection && selection.kind ? { ...selection } : null;
     const has = Boolean(selection && selection.kind);
@@ -1306,6 +1330,8 @@ export class HudController {
     for (const el of [this.btnGizmoMove, this.btnGizmoRotate, this.btnGizmoScale, this.btnGizmoSnap, this.btnDropFloor, this.btnResetPivot]) {
       this._setHidden(el, !isEntity);
     }
+    // 0.43.0 — 선택 개체가 있을 때만 방향키 패드(권한·소유권으로 막히면 비활성 + 까닭)
+    this._renderNudgePad(selection, isEntity, this._lastNudge);
     this._setHidden(this.btnContextDuplicate, !isEntity);
     this._setHidden(this.btnContextDelete, !isEntity && !isZone);
     this._setHidden(this.btnDeleteStroke, !isStroke);
@@ -1409,6 +1435,84 @@ export class HudController {
     this._bind(this.btnPilotUp, () => onPilotAltitude && onPilotAltitude(1));
     this._bind(this.btnPilotDown, () => onPilotAltitude && onPilotAltitude(-1));
     this._bind(this.btnPilotReset, () => onPilotReset && onPilotReset());
+  }
+
+  /**
+   * 0.43.0 — 방향키(D-pad) 배선: 누르면 한 번(또는 꾹 누르면 연속) 이동, 손을 떼거나 취소하면 즉시 정지.
+   * 한 번의 누름(pointerdown~pointerup)을 컨트롤러의 버스트(begin/end)로 묶어 이력은 한 단계만 남는다.
+   */
+  _bindNudgeControls({ onNudgeStart, onNudgeRepeat, onNudgeEnd, onNudgeStep } = {}) {
+    const release = () => {
+      const hold = this._nudgeHold;
+      if (!hold) return;
+      this._nudgeHold = null;
+      if (hold.delayTimer !== null) clearTimeout(hold.delayTimer);
+      if (hold.repeatTimer !== null) clearInterval(hold.repeatTimer);
+      if (onNudgeEnd) onNudgeEnd();
+    };
+    this._releaseNudgeHold = release;
+    for (const { el, direction } of this.nudgeButtons || []) {
+      if (!el || typeof el.addEventListener !== "function") continue;
+      el.addEventListener("pointerdown", (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        if (el.disabled) return;
+        release();
+        if (onNudgeStart) onNudgeStart(direction);
+        const hold = { direction, pointerId: event ? event.pointerId : null, delayTimer: null, repeatTimer: null };
+        this._nudgeHold = hold;
+        if (typeof setTimeout === "function") {
+          hold.delayTimer = setTimeout(() => {
+            if (this._nudgeHold !== hold) return;
+            hold.delayTimer = null;
+            if (onNudgeRepeat) onNudgeRepeat(direction);
+            if (typeof setInterval === "function") {
+              hold.repeatTimer = setInterval(() => {
+                if (this._nudgeHold !== hold) return;
+                if (onNudgeRepeat) onNudgeRepeat(direction);
+              }, NUDGE_CONFIG.repeatIntervalMs);
+            }
+          }, NUDGE_CONFIG.repeatDelayMs);
+        }
+      });
+    }
+    for (const { el, meters } of this.nudgeStepButtons || []) {
+      this._bind(el, () => onNudgeStep && onNudgeStep(meters));
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pointerup", release);
+      window.addEventListener("pointercancel", release);
+      window.addEventListener("blur", release);
+    }
+  }
+
+  /** 방향키 패드 상태 — 선택 개체가 있을 때만 보이고, 권한·소유권으로 막히면 비활성 + 까닭을 적는다 */
+  _renderNudgePad(selection, isEntity, nudge = null) {
+    const pad = this.nudgePad;
+    if (!pad) return;
+    const show = Boolean(isEntity);
+    this._setHidden(pad, !show);
+    if (!show) return;
+    const info = nudge || {
+      step: NUDGE_CONFIG.defaultStepMeters,
+      enabled: Boolean(selection && selection.editable),
+      reason: "",
+    };
+    const allowed = Boolean(info.enabled) && !(selection && selection.editable === false);
+    const step = Number(info.step) > 0 ? Number(info.step) : NUDGE_CONFIG.defaultStepMeters;
+    for (const { el } of this.nudgeButtons || []) this._setDisabled(el, !allowed);
+    for (const { el, meters } of this.nudgeStepButtons || []) {
+      this._setActive(el, Math.abs(meters - step) < 1e-6);
+    }
+    if (this.nudgeSummary) {
+      const label = (NUDGE_CONFIG.steps.find((item) => Math.abs(item.meters - step) < 1e-6) || {}).label || `${step}m`;
+      const text = `카메라 기준 · 보폭 ${step}m (${label.replace(`${step}m`, "").trim() || label})`;
+      if (this.nudgeSummary.textContent !== text) this.nudgeSummary.textContent = text;
+    }
+    if (this.nudgeNote) {
+      const reason = allowed ? "" : info.reason || "이 개체는 지금 방향키로 옮길 수 없습니다.";
+      this._setHidden(this.nudgeNote, !reason);
+      if (reason && this.nudgeNote.textContent !== reason) this.nudgeNote.textContent = reason;
+    }
   }
 
   _applyPanelVisibility() {
@@ -1720,6 +1824,7 @@ export class HudController {
     models = null,
     gizmo = null,
     selection = null,
+    nudge = null,
     pilot = null,
     pilotMode = false,
     themeLabel = null,
@@ -2210,7 +2315,7 @@ export class HudController {
     }
     this._setDisabled(this.btnDropFloor, !gizmoVisible);
     this._setDisabled(this.btnResetPivot, !gizmoVisible);
-    this.renderSelection(selection);
+    this.renderSelection(selection, nudge);
 
     // 0.25.0 — S펜·스타일러스 배지 및 설정 요약
     if (pen) {
