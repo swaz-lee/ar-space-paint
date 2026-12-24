@@ -2,7 +2,7 @@
 
 > 이 파일은 Gemini CLI가 이 저장소에서 작업을 시작할 때 가장 먼저 읽는 **요약 지침**입니다.
 > 상세 규칙·디렉터리 구조·알려진 공백은 루트 [`AGENTS.md`](../AGENTS.md)를 따릅니다.
-> 기준 시점: `APP_VERSION 0.42.0` · `SCHEMA_VERSION 8` (`src/config.js`).
+> 기준 시점: `APP_VERSION 0.43.0` · `SCHEMA_VERSION 8` (`src/config.js`).
 
 ## 정체성 (한 줄)
 
@@ -16,24 +16,25 @@
 4. **경계에서 검증하고 이스케이프한다** — 장면 JSON 가져오기(`importSceneData`/`parseSceneJson`), Patch(`parseScenePatch`), 모델 업로드(`model-import.js`), 이미지 자산(`assets.js`), 외부 LLM 응답(스키마 엄격 검증, 위반 시 계획 전체 거부). 사용자 문자열을 `innerHTML`에 넣지 않고 `textContent`/`createElement`를 쓴다.
 5. **권한·감사 우회 금지** — 모든 권한 판단은 `can(capability)`(`src/core/governance.js`). PIN 잠금·시도 제한·세션 자동 잠금·`AuditLog` 기록을 건너뛰지 않는다. 상태 변경은 반드시 검증된 경로로: AI는 `validateToolCall` → `previewPlan` → `executePlan`, 이동·배치는 `resolvePlacement` + OBB SAT, 되돌리기는 개별 항목 델타(`src/core/history.js` — 움직이는 개체의 `runtime` 필드는 제외).
 6. **스키마 호환** — 장면 형식을 바꾸면 `SCHEMA_VERSION` 올림 + `migrateToVn` + 마이그레이션 테스트. 기존 v8 장면과 `ar_space_paint:v2:*` 저장분이 그대로 열려야 한다.
-7. **커밋은 Conventional Commits** — `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci` (+ 한국어 요약, 버전 관련이면 `(v0.42.0)`). 외부 LLM 전송은 사용자가 [외부 AI로 해석]을 누를 때만.
+7. **커밋은 Conventional Commits** — `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci` (+ 한국어 요약, 버전 관련이면 `(v0.43.0)`). 외부 LLM 전송은 사용자가 [외부 AI로 해석]을 누를 때만.
 
 ## 검증 (완료 전 필수)
 
 ```bash
-cd .dev && node test.mjs     # 헤드리스 동작 검사 — 2026-12-24 기준 1991개 통과, 0 실패
+cd .dev && node test.mjs     # 헤드리스 동작 검사 — 2026-12-24 기준 2052개 통과, 0 실패
 ```
 
 - `.dev/`는 `.gitignore` 대상 로컬 하네스라 저장소·배포에 없다(새 클론에는 없음). 하네스를 저장소에 커밋하지 않는다.
-- 버그 수정·새 기능은 `.dev/test.mjs`에 같은 형식(`check("0.42.0 — …", …)`)의 회귀 체크를 **먼저** 추가한다.
+- 버그 수정·새 기능은 `.dev/test.mjs`에 같은 형식(`check("0.43.0 — …", …)`)의 회귀 체크를 **먼저** 추가한다.
 - 완료 전 `git status`/`git diff`로 런타임 코드 무변경·범위 일치를 확인하고, UI 변경이면 **390×844 세로 화면**에서 확인한다. 검증용 임시 페이지는 남기지 않는다.
-- README의 `work/verify/check-graph.mjs`는 저장소 밖 로컬 스크립트이며 버전 단언이 낡았을 수 있다(2026-12-24: 75 통과 / 2 실패, 모두 `0.28.0`/스키마 7 기대 때문).
+- README의 `work/verify/check-graph.mjs`는 저장소 밖 로컬 스크립트다 — v0.43.0에서 `0.43.0`/스키마 8·nudge 검사를 더해 2026-12-24 기준 80 통과 / 0 실패.
 
 ## 리뷰·설계 요청 때 체크할 프로젝트 고유 포인트
 
 | 포인트 | 확인할 것 |
 | --- | --- |
 | **2축 화면 분리** | 일반 사용자 뷰(`#viewer-hud`, `viewer` 역할)에 관리·편집·AI·내부 id가 새지 않는가. 관리자 콘솔(`#hud`)과 모드 전환(`btn-platform-switch`)·역할 게이트가 일관적인가. |
+| **드래그·방향키(v0.43.0)** | 드래그 중 꾹 누르기 인식이 끼어들지 않는가(`_cancelLongPress`) · 드래그 중 다른 개체 통과 후 놓을 때만 충돌 판정(`_finishEntityDrag`/`checkMove`) · 드래그 1단계 이력 · 방향키는 카메라 수평 기준·Y축·보폭·버스트 1단계·권한/소유권 가드(`_nudgeAvailability`) · `pick()` 선분 허용치·숨긴 개체 제외. |
 | **개별 객체 델타 undo/redo** | 되돌리기가 그 동작이 만진 항목·필드만 되돌리는가. `runtime` 움직이는 개체(`ENTITY_RUNTIME_FIELDS`)가 휩쓸리지 않는가. 삭제 복구(`_removedTail`)·연쇄 규칙·획 되돌리기·AI 실행 되돌리기가 한 단계로 동작하는가. |
 | **RBAC / PIN / 감사 로그** | 새 기능이 `can(capability)`를 거치는가. 잠긴 콘솔 우회 경로(허브 역할 선택·직접 호출)가 막혀 있는가. 민감 행위가 `AuditLog`에 남는가. 권한 없는 조회가 감사 항목을 쌓아 갱신 루프를 만들지 않는가. |
 | **AI 도구 가드레일** | 도구 추가·수정 시 JSON Schema(`additionalProperties:false`)·`validateToolCall`·`executePlan` 재검증·권한(`aiWrite`)·뷰어 모드 차단·충돌/잠긴 구역/남의 구역 차단·이력 한 단계가 모두 유지되는가. 외부 LLM 응답은 계획 전체 거부 원칙인가. |

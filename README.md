@@ -1,9 +1,46 @@
-# AR 공간 플랫폼 — 새벽 4인 토론 고도화 v0.37.0 ~ v0.42.0 (거버넌스 · 동기화 · AI 계층 · 현장 안정성 · UX QA · 마감 수정)
+# AR 공간 플랫폼 — v0.43.0 개체 드래그 안정화 · 방향키(D-pad) 정밀 이동 (이전: v0.37.0 ~ v0.42.0 새벽 4인 토론 고도화)
 
-> 저장소·URL(`ar-space-paint`)과 UI 표기 **AR 공간 플랫폼** 은 그대로입니다. `APP_VERSION 0.42.0` · `SCHEMA_VERSION 8` (저장 형식 변화 없음 — 기존 v8 장면·localStorage 데이터를 그대로 엽니다).
+> 저장소·URL(`ar-space-paint`)과 UI 표기 **AR 공간 플랫폼** 은 그대로입니다. `APP_VERSION 0.43.0` · `SCHEMA_VERSION 8` (저장 형식 변화 없음 — 기존 v8 장면·localStorage 데이터를 그대로 엽니다).
+
+## v0.43.0에 달라진 것 — 「끌어서 옮기기」 안정화 + 방향키 정밀 이동
+
+2026-12-24 승주 님 실기기 피드백: *"위치조정이나 할때 끌어서 옮기기보다는 방향키로 조정하는게 더 좋을거같은데? 꾹 눌러서 개체를 선택하는건 좋은데, 끌어서 옮기다가 객체선택이 풀리고 다른 객체랑 겹쳐서 지나갈때 문제도 생길거같네. 아니면 왜 객체선택이 풀리는지 모르겠는데 끝까지 내가 원하는곳으로 잘 안옮겨졌어. 빠르게 위치이동시킬땐 끌어서 옮기는게 편한게 맞는데, 방향키 기능도 있어야할거같아."*
+
+두 축을 함께 고쳤습니다 — **드래그 이동의 끊김·풀림 제거**와 **선택 개체용 방향키(D-pad) 정밀 이동**.
+
+### 1) 드래그 문제의 원인(코드 근거)과 수정
+
+| 증상 | 원인 (파일·함수) | v0.43.0 수정 |
+| --- | --- | --- |
+| 끌다가 450ms쯤 되면 **선택이 풀리고/바뀌고 손끝을 따라오지 않음** | `xr-session.js` `_handleDrawStart`(ENTITY 모드)가 개체를 잡으면서 **꾹 누르기 타이머를 켠 채** 드래그를 시작했고, `_handleDrawMove`의 드래그 분기는 `longPress.move`를 부르지 않고 바로 반환해 **드래그하는 동안에도 타이머가 계속 흘렀습니다.** 프레임 루프(`_updateLongPressFrame`)가 450ms에 `_fireLongPress`를 발동 → `pointerManager.reset()`으로 **포인터 추적이 끊기고**, `_recognizeAtNdc`가 **드래그를 시작했던 옛 화면 지점**을 다시 인식해(그 자리에 있던 구역·다른 개체를 선택, editMode를 ZONE으로 전환) 선택 패널이 바뀜 — 개체는 그 자리에 멈춰 “끝까지 안 옮겨짐” | 개체 드래그를 시작하는 손짓은 `_cancelLongPress()`로 꾹 누르기 타이머를 끊는다. `_updateLongPressFrame`·`_fireLongPress`·`_dragEntityToPointer`에도 드래그 중이면 인식하지 않는 방어를 넣었다. (그리기·구역 모드의 “꾹 눌러 개체 선택”은 그대로 동작) |
+| 다른 개체 위를 지나가면 **그 자리에서 막혀** 목적지까지 못 감 | `_dragEntityToPointer`가 매 이동마다 `entityManager.moveTo`(장애물 충돌 검사)를 돌렸고, 겹치는 프레임은 통째로 거부 + 경고 반복 | 드래그 중에는 `entityManager.previewMoveTo`(다른 개체 통과 허용·구역 컨테이너 안쪽만 클램프)로 손가락을 자유롭게 따라간다. **놓을 때** `_finishEntityDrag`가 `entityManager.checkMove`로 그 자리를 검사해, 겹치면 **지나온 마지막 유효 자리**(없으면 원래 자리)로 되돌리고 까닭을 안내한다(같은 `resolvePlacement` 충돌 규칙 유지) |
+| 살짝 끌고 빠르게 떼면 **선택이 풀리거나 탭 반응이 실행됨** | `_handleDrawEnd`의 `wasTap`이 “개체가 실제로 움직였는지”를 보지 않아, 화면 이동량 < 2.5%(NDC)·0.7초 이내면 드래그 뒤에도 `_handleTap()`을 불러 그 자리 대상을 다시 고르거나 빈 곳이면 선택을 풀었음 | 실제로 개체가 움직인 손짓은 `dragMoved`로 표시해 탭 처리를 건너뛰고 드래그로 확정한다 |
+| 드래그 이동이 **되돌리기 이력에 없거나**, 다음 동작의 되돌리기에 섞임 | `_dragEntityToPointer`·`_handleDrawEnd` 어디에서도 `_recordHistory`를 부르지 않았음(델타는 다음에 기록되는 동작에 합쳐져 함께 되돌아감) | 드래그 시작~끝을 `_finishEntityDrag`에서 **1단계(`개체 드래그 이동`)로 기록** — 그 개체의 `center`만 델타로 남는다(움직이는 개체의 런타임 필드는 제외 규칙 그대로) |
+| 가까운 **다른 개체가 탭·드래그 대상으로 잡힘** | `scene.js` `pick()`이 `_pickRaycaster.params.Line`을 지정하지 않아 three 기본 허용치(**1m**)로 윤곽선(`LineSegments`, 비선택 개체 것은 숨김 상태여도 광선에 걸림)을 맞혔고, 실제 메시보다 먼저 윤곽선이 잡히면 그 개체가 선택됐음 | `HIT_TEST_CONFIG.pickLineThresholdMeters`(0.02m)로 좁히고, 꺼진 보조물(비선택 윤곽선·글로우·숨긴 개체)은 건너뛰며, 모델 개체도 `group.userData.entityId`로 자식 메시에서 개체를 찾게 했다 |
+
+### 2) 방향키(D-pad) 정밀 이동 — 꾹 눌러 개체를 고르면 선택 패널에 나타남
+
+| 구성 | 내용 |
+| --- | --- |
+| **십자 방향키** `↑ ↓ ← →` | 지금 **카메라가 바라보는 수평 기준**으로 앞·뒤·좌·우 이동(카메라 시선을 XZ로 평탄화, 위·아래만 보면 기본 -Z). 순수 계산은 `src/core/nudge.js`(`cameraHeadingBasis`·`nudgeDelta`·`applyNudgeDelta`) |
+| **높이 `높이 ▲ / 높이 ▼`** | Y축 위·아래 이동(격자 높이 범위 −2~3m 안) |
+| **보폭 칩** | `정밀 0.05m` · **`보통 0.15m`(기본)** · `크게 0.5m` — `NUDGE_CONFIG.steps` |
+| **꾹 누르기 연속 이동** | 누르고 380ms 뒤부터 110ms 간격으로 반복, `pointerup`/`pointercancel`/`blur`에서 즉시 정지. 한 번의 누름 전체가 **이력 1단계**(`beginNudgeBurst`→`endNudgeBurst`) |
+| **개별 객체 델타 되돌리기** | 방향키로 옮긴 개체의 `center`만 델타로 기록 — 다른 개체·움직이는 개체는 건드리지 않음 |
+| **권한·소유권 가드** | `viewer` 모드·세션 미실행·`can('edit')` 거부(감사 기록)·남의 구역 안 개체는 `_nudgeAvailability`가 막고, 패드는 **비활성 + 까닭 표시**. 일반 사용자 뷰에서는 선택 패널 자체가 없어 노출되지 않는다 |
+| **충돌·구역** | 이동은 기존 `entityManager.moveTo`+`resolvePlacement` 경로 — 다른 개체·구역 끝에 닿으면 막히고 안내(`그 방향으로는 더 못 갑니다`), 구역 밖으로는 나가지 않는다 |
+| **위치** | 선택 패널(`#context-panel`) 머리 바로 아래 `#nudge-pad` — 44×44px 버튼(390×844 세로 화면에서 엄지 크기), `touch-action: none`, 선택 개체가 있을 때만 보인다 |
+
+- 검증: 헤드리스 테스트 **2052개 통과**(1991 + 0.43.0 **61개** 추가 — nudge 순수 계산, 드래그 중 꾹 누르기 차단, 다른 개체 통과·겹침 드롭 폴백, 포인터 취소·짧은 끌기, 드래그·방향키 개별 델타 undo/redo, 보폭·Y축·연속 이동 버스트, 권한·소유권·구역 끝 제한, 윤곽선 오선택, HUD 패드·배선·마크업). `cd .dev && node test.mjs`.
+- 변경 파일: `index.html`, `src/config.js`, `src/core/xr-session.js`, `src/core/entity.js`, `src/core/nudge.js`(신규), `src/render/scene.js`, `src/ui/hud.js`.
+- 알려진 한계: 개체에는 별도 `locked` 필드가 없어(구역 잠금은 구역 자체의 크기·회전·삭제 잠금) 방향키 가드는 `viewer` 모드·역할(`can('edit')`)·남의 구역 소유권 기준입니다. 드래그 평면은 개체 중심 높이의 수평면(기존과 동일)이며, 카메라가 수평선을 바라보면 평면 교점이 멀어져 드래그 감도가 둔해집니다. 실기기(AR)에서의 방향키 크기·위치는 390×844 미리보기 기준으로 확인했습니다.
+
+---
 
 2026-12-23 새벽, 승주 님 위임("더더욱 토론해서 발전시켜놔줄래? … 7시쯤 올테니 그전까지 토론하고 수정하고 발전시켜줘")으로
 4인 토론(PM·시스템 아키텍트·현장 기술자·서비스 전략가) → 설계 → 구현 → 헤드리스 테스트 → 배포를 6라운드 반복했습니다.
+
+### v0.37.0 ~ v0.42.0 — 새벽 4인 토론 6라운드 (거버넌스 · 동기화 · AI 계층 · 현장 안정성 · UX QA · 마감 수정)
 
 | 버전 | 라운드 | 핵심 계약·기능 | 테스트(누적) |
 | --- | --- | --- | --- |
@@ -467,19 +504,21 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 | **[장면] 탭** — 자동 저장, JSON 내보내기/가져오기, 기준점 놓기, **공유 링크/공유 장면 열기** | 됨 |
 | 다른 기기끼리 실시간 동기화·서버 저장·프로젝트 목록 | 아직 없음 (2~3단계) |
 
-## 폰에서 확인하는 순서 (4줄)
+## 폰에서 확인하는 순서 (5줄)
 
 1. **[그리기] → `스케치판`** → 판이 눈앞에 서면 판 안쪽을 드래그해 글씨를 써 봅니다. `[고정]`을 눌러 폰을 움직여도 판이 남는지 봅니다.
 2. **[개체] → `큐브`** → 개체를 탭해 선택 → `[근접 반응]` → 개체 쪽으로 다가가면 재생·강조되고 땅의 반경 링이 켜집니다. 멀어지면 멈춥니다.
-3. **[장면] → `공유 링크`** 로 복사한 주소를 다른 기기/브라우저 창에 붙여 열면 같은 장면이 보입니다.
-4. **[장면] → `지금 저장`** 후 새로고침 → **[미리보기]** → 구역·개체·반응·선이 복원되는지 확인합니다. `[전체 지우기]`는 **두 번 탭**해야 지워집니다.
+3. **개체를 꾹 누르거나 탭해 고르면** 선택 패널 맨 위에 **방향키 패드** — `▲▼◀▶`(카메라 기준 앞·뒤·좌·우) · `높이 ▲▼` · `정밀 0.05m / 보통 0.15m / 크게 0.5m` · 꾹 누르면 연속 이동. 빠르게 크게 옮길 땐 선택 패널 위에서 **손가락으로 끌어** 옮깁니다(다른 개체 위를 지나쳐도 됩니다 · 겹친 자리에 놓으면 마지막 유효 자리로 돌아옵니다).
+4. **[장면] → `공유 링크`** 로 복사한 주소를 다른 기기/브라우저 창에 붙여 열면 같은 장면이 보입니다.
+5. **[장면] → `지금 저장`** 후 새로고침 → **[미리보기]** → 구역·개체·반응·선이 복원되는지 확인합니다. `[전체 지우기]`는 **두 번 탭**해야 지워집니다.
 
 ## 파일 구조 (의존 방향: `config → core → render/input → ui` 단방향)
 
 | 파일 | 책임 |
 | --- | --- |
 | `index.html` | 화면 골격·HUD(관리 콘솔 **도크 7개** — 공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유/AI 명령/권한·감사 + 접이식 도구함·선택 패널·조종판, 일반 사용자 뷰어 `#viewer-hud`, 시작 허브 `#start-hub`), importmap(`three@0.170.0` + `three/addons/`), 세로 화면 규칙 |
-| `src/config.js` | `APP_VERSION 0.42.0`·`SCHEMA_VERSION 8`·`PLATFORM_CONFIG`·`AI_COMMAND_CONFIG`·`GOVERNANCE_CONFIG`·`FIELD_CONFIG`·`MODEL_CONFIG`·`MODEL_EDIT_CONFIG`·`PEN_CONFIG`·`DOCK_FAVORITE_CONFIG`·`MODEL_OPTIMIZE_CONFIG`·`ROOM_CONFIG`·`GIZMO_CONFIG`·`PILOT_CONFIG`·`LONG_PRESS_CONFIG`·`SELECTION_CONFIG` |
+| `src/config.js` | `APP_VERSION 0.43.0`·`SCHEMA_VERSION 8`·`PLATFORM_CONFIG`·`AI_COMMAND_CONFIG`·`GOVERNANCE_CONFIG`·`FIELD_CONFIG`·`MODEL_CONFIG`·`MODEL_EDIT_CONFIG`·`PEN_CONFIG`·`DOCK_FAVORITE_CONFIG`·`MODEL_OPTIMIZE_CONFIG`·`ROOM_CONFIG`·`GIZMO_CONFIG`·`PILOT_CONFIG`·`LONG_PRESS_CONFIG`·`SELECTION_CONFIG`·`NUDGE_CONFIG` |
+| `src/core/nudge.js` | 선택 개체 정밀 이동(방향키) 순수 계산(0.43.0) — 카메라 수평 기준(`cameraHeadingBasis`), 방향별 오프셋(`nudgeDelta`), 보폭 정규화(`normalizeNudgeStep`), 좌표 클램프(`applyNudgeDelta`) (three 비의존) |
 | `src/core/platform.js` | AR 공간 플랫폼 2축 구조(0.29.0) — 콘텐츠 카테고리 정규화·집계·뷰어 필터·관리 콘솔 섹션 목록 (three 비의존) |
 | `src/core/ai-tools.js` | AI 명령 인터페이스(0.35.0) — Tool Registry(23개 도구: `zone.*`·`entity.*`·`trigger.*`·`layer.visibility`·`scene.*`·`diagnostics.inspect`·`chain.*`), 검증 가드레일(dry-run), 실행기, 내장 결정론적 한/영 파서 (three 비의존) |
 | `src/core/ai-llm.js` | 외부 LLM 어댑터 계약 v2(0.35.0, 0.39.0) — BYO Gemini / OpenAI 호환 JSON 엔드포인트, 키는 localStorage 전용, 응답은 Tool Registry로 엄격 검증 |
@@ -558,7 +597,7 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 ## 검증 (로컬 자동 검사)
 
 - 모듈·마크업 검사(`work/verify/check-graph.mjs`): import·명명 심볼·DOM id·스키마 일치·모듈별 API/마크업 검사 — **77/77 통과**
-- 헤드리스 동작 검사(`.dev/test.mjs`, three.js 실제 모듈 + WebGLRenderer 목): **1991/1991 통과** (v0.42.0 · 스키마 8 기준)
+- 헤드리스 동작 검사(`.dev/test.mjs`, three.js 실제 모듈 + WebGLRenderer 목): **2052/2052 통과** (v0.43.0 · 스키마 8 기준)
   - 0.8.0: 스케치판 단위(기저·교점·경계·분할·추종·힌트) + 통합 59건
   - 0.9.0: 이력·지우개·색/굵기·접기 33건
   - 0.10.0: 반응 상태기계·트리거 저장/마이그레이션 43건
@@ -589,12 +628,13 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
   - 0.40.0: 현장 안정성 — 앵커 신뢰도 점수·성능 예산 가드·세이프 모드·오래된 획 정리 36건 (→ 1950)
   - 0.41.0: 온보딩·IA·통합 QA — 허브 안내문·뷰어 무결성·UI element id 배선·새 사용자 여정 통합 21건 (→ 1971)
   - 0.42.0: 마감 수정 — 획 점 수 캐시·GPS 종료 시 앵커 표본 초기화·잠긴 콘솔 허브 우회 PIN 안내·역할 칩 복귀·권한 없는 감사 조회 루프 수정·390px 뷰어 상단 배지 줄바꿈 방지 20건 (→ 1991)
+  - 0.43.0: 개체 드래그 안정화(꾹 누르기 타이머 차단·다른 개체 통과 후 드롭 판정·포인터 취소·짧은 끌기·1단계 이력·윤곽선 오선택 수정) + 방향키(D-pad) 정밀 이동(카메라 기준·Y축·보폭·연속 이동 버스트·개별 델타 undo·권한/소유권 가드·HUD) 61건 (→ 2052)
 
 ## 개발용 검사 실행
 
 ```bash
-cd .dev && node test.mjs                  # 헤드리스 동작 검사(1991)
-node ../work/verify/check-graph.mjs ..    # 모듈/마크업 검사(77)
+cd .dev && node test.mjs                  # 헤드리스 동작 검사(2052)
+node ../work/verify/check-graph.mjs ..    # 모듈/마크업 검사(80)
 ```
 
 `.dev/` 는 배포에 포함되지 않습니다(`.gitignore` + `.nojekyll`).

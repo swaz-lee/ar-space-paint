@@ -2,7 +2,7 @@
 
 > 이 문서는 이 저장소에서 일하는 모든 AI 코딩 에이전트(Gemini CLI, Claude Code, Codex 등)를 위한 공통 운영 규칙입니다.
 > Gemini CLI는 먼저 [`.gemini/GEMINI.md`](.gemini/GEMINI.md)를 읽고, 상세 규칙은 이 문서를 따릅니다.
-> 기준 시점: `APP_VERSION 0.42.0` · `SCHEMA_VERSION 8` (`src/config.js`).
+> 기준 시점: `APP_VERSION 0.43.0` · `SCHEMA_VERSION 8` (`src/config.js`).
 
 ## 0. 먼저 알아둘 것 — 이 저장소는 무엇인가
 
@@ -61,13 +61,13 @@
 ## 3. 테스트·검증 명령어 (파일에서 직접 확인한 것만)
 
 ```bash
-# 헤드리스 동작 검사 (three.js 실제 모듈 + WebGLRenderer 목) — 2026-12-24 기준 1991개 통과, 0 실패
+# 헤드리스 동작 검사 (three.js 실제 모듈 + WebGLRenderer 목) — 2026-12-24 기준 2052개 통과, 0 실패
 cd .dev && node test.mjs
 ```
 
-- `.dev/test.mjs`는 `../src`를 `.dev/src`로 복사해 실행하며, 각 버전의 단언을 `check("0.42.0 — …", 조건, 상세)` 형식으로 누적합니다. 새 동작을 추가하면 **같은 형식으로 회귀 체크를 덧붙인 뒤** 전체 통과를 확인합니다.
+- `.dev/test.mjs`는 `../src`를 `.dev/src`로 복사해 실행하며, 각 버전의 단언을 `check("0.43.0 — …", 조건, 상세)` 형식으로 누적합니다. 새 동작을 추가하면 **같은 형식으로 회귀 체크를 덧붙인 뒤** 전체 통과를 확인합니다.
 - `.dev/`는 `.gitignore`에 있고 저장소·배포에 포함되지 않습니다(로컬 하네스). 새 클론에는 없으므로, 없다고 해서 테스트 하네스를 저장소에 새로 커밋하지 않습니다.
-- README의 `node ../work/verify/check-graph.mjs ..`는 **저장소 밖 로컬 스크립트**입니다. 2026-12-24 실행 기준 75 통과 / 2 실패였고, 실패 2건은 모두 스크립트가 오래된 `0.28.0`/스키마 7을 기대해서 생긴 것입니다(변경분과 무관). 실행한다면 실패 원인이 내 변경인지 먼저 구분합니다.
+- README의 `node ../work/verify/check-graph.mjs ..`는 **저장소 밖 로컬 스크립트**입니다. v0.43.0에서 `0.43.0`/스키마 8과 nudge 모듈 검사를 더해 **2026-12-24 실행 기준 80 통과 / 0 실패**입니다. 실행한다면 실패 원인이 내 변경인지 먼저 구분합니다.
 - **모바일 확인**: 390×844 세로 화면에서 확인합니다. 검증용 임시 HTML·iframe 페이지는 확인 후 반드시 제거합니다(과거 `chore: ... 임시 iframe 페이지` → 제거 커밋 관례).
 - **배포 확인**: `main` 푸시 후 GitHub Pages 배포 성공 여부와 라이브 URL `https://swaz-lee.github.io/ar-space-paint/` HTTP 200을 확인합니다.
 
@@ -76,6 +76,7 @@ cd .dev && node test.mjs
 1. **계획 먼저** — 큰 기능·리팩터링은 건드릴 파일, 지켜야 할 계약, 검증 방법을 먼저 적고 시작합니다.
 2. **테스트 우선** — 버그 수정은 재현 체크를 먼저, 새 기능은 계약 체크를 먼저 추가한 뒤 구현합니다. 특히 아래 회귀를 내지 않습니다.
    - **개별 객체 델타 되돌리기**(`src/core/history.js`): 이력에는 그 동작이 바꾼 항목·필드만 델타로 기록하고, 되돌리기/다시 실행은 그 항목·필드만 되돌립니다. 재생 중(`runtime`) 개체의 `center`·`motionTime`·회전·`scaleMul`·`billboard`(`ENTITY_RUNTIME_FIELDS`)는 비교·복원에서 제외 — 사용자가 건드리지 않은 움직이는 개체가 되감기면 안 됩니다. 삭제 복구는 `_removedTail`.
+   - **개체 드래그·방향키 정밀 이동**(v0.43.0): 드래그를 시작하는 손짓은 꾹 누르기 인식(`_fireLongPress`)이 끼어들지 않아야 하고(`_cancelLongPress`), 드래그 중에는 선택 개체 ID 를 고정한 채 다른 개체 통과를 허용하되 **놓을 때** `checkMove` 로 충돌을 판정합니다(겹치면 마지막 유효 자리/원래 자리로). 드래그 시작~끝은 이력 1단계(`개체 드래그 이동`)이며, 실제로 움직인 드래그는 탭(`_handleTap`)으로 처리하지 않습니다. 방향키(`nudgeSelectedEntityDirection`)는 카메라 수평 기준 + Y축, 보폭 `NUDGE_CONFIG.steps`(0.05·0.15·0.5m), 꾹 누르기 버스트 1단계, `_nudgeAvailability`(viewer·권한 `can('edit')`·남의 구역) 가드를 지킵니다. 광선 `pick()` 은 선분 허용치(`HIT_TEST_CONFIG.pickLineThresholdMeters`)를 좁혀 윤곽선이 이웃 개체를 대신 고르지 않게 합니다.
    - **RBAC·PIN·감사**(`src/core/governance.js`): 권한은 `can(capability)` 단일 판단. PIN 실패 5회 → 30초 잠금, 세션 타임아웃 자동 잠금(잠기면 뷰어로 내려감), PIN은 솔트+SHA-256 해시만 저장. **권한 없는 읽기(예: `listAuditLog` 거부)가 감사 항목을 남겨 상태 갱신 루프를 만들지 않아야 합니다**(v0.42.0 회귀 수정).
    - **충돌 검사**: 이동·회전·배치·AI 도구는 `resolvePlacement`(AABB)와 회전 OBB SAT(`obbIntersectInfo`/`obbPushOut`, 구역 이탈 포함)를 거칩니다.
    - **AI 가드레일**: 모든 도구 호출은 `validateToolCall`을 통과해야 하고 `executePlan`은 실행 직전 전부 재검증합니다. unknown tool · invalid params · 구역/개체 충돌 · 잠긴 구역(`locked`) · 남의 구역/개체(`foreign_owner`) · 뷰어 모드(`viewer_mode`) · 세션 미실행(`not_running`)은 차단입니다.
@@ -95,7 +96,7 @@ cd .dev && node test.mjs
 
 ## 6. 커밋·배포 규칙
 
-- **Conventional Commits**: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`. 기존 이력처럼 한국어 요약을 쓰고, 버전 관련 변경이면 `(v0.42.0)`을 붙입니다. 예: `docs: add ECC-based AGENTS.md and .gemini/GEMINI.md guidelines`, `fix(v0.42.0): ...`.
+- **Conventional Commits**: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`. 기존 이력처럼 한국어 요약을 쓰고, 버전 관련 변경이면 `(v0.43.0)`을 붙입니다. 예: `docs: add ECC-based AGENTS.md and .gemini/GEMINI.md guidelines`, `fix(v0.43.0): ...`.
 - 한 커밋 = 한 목적. 테스트 통과 후 커밋합니다. 임시 검증 파일은 커밋 전에 제거합니다.
 - **`main` 푸시 = 배포**입니다. 푸시 후 GitHub Pages 배포 성공과 라이브 URL을 확인합니다. GitHub Pages 캐시는 ~10분 남을 수 있습니다.
 - `.nojekyll`이 있어 Jekyll을 거치지 않고 루트 파일을 정적으로 서빙합니다. `.gemini/`·`AGENTS.md` 같은 점 폴더/문서는 앱 런타임 자원(`index.html`, `src/`)에 포함되지 않으므로 서빙·동작에 영향이 없습니다. 다만 커밋·푸시되는 파일은 공개 저장소에 보이므로 민감정보를 넣지 않습니다.
@@ -115,7 +116,7 @@ cd .dev && node test.mjs
 
 ## 8. 출처
 
-이 문서의 작업·보안·커밋 규칙 골격은 **`affaan-m/ECC`**(MIT 라이선스)의 공개 `.gemini/GEMINI.md`가 제시하는 핵심 지침 패턴(plan → test → implement → review → verify, 불변·최소 변경, 경계 입력 검증, 비밀값 하드코딩 금지, HTML 이스케이프/XSS 방지, 권한 확인, conventional commits)을 이 프로젝트의 구조와 현재 상태(`v0.42.0`, 스키마 8, 2축 플랫폼, RBAC/PIN/감사, Patch 병합, AI 도구 계층, 앵커 신뢰도/성능 예산)에 맞게 **경량 적응**한 것입니다. ECC의 전체 에이전트·스킬·훅·명령은 컨텍스트 비대화를 막기 위해 가져오지 않았습니다.
+이 문서의 작업·보안·커밋 규칙 골격은 **`affaan-m/ECC`**(MIT 라이선스)의 공개 `.gemini/GEMINI.md`가 제시하는 핵심 지침 패턴(plan → test → implement → review → verify, 불변·최소 변경, 경계 입력 검증, 비밀값 하드코딩 금지, HTML 이스케이프/XSS 방지, 권한 확인, conventional commits)을 이 프로젝트의 구조와 현재 상태(`v0.43.0`, 스키마 8, 2축 플랫폼, RBAC/PIN/감사, Patch 병합, AI 도구 계층, 앵커 신뢰도/성능 예산)에 맞게 **경량 적응**한 것입니다. ECC의 전체 에이전트·스킬·훅·명령은 컨텍스트 비대화를 막기 위해 가져오지 않았습니다.
 
 ```text
 MIT License — Copyright (c) 2026 Affaan Mustafa
