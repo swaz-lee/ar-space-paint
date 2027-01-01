@@ -1,6 +1,6 @@
 // [MODULE] src/config.js — 앱/스키마 버전, 플랫폼 2축(일반 사용자 뷰/관리 콘솔) 카테고리·레이어, 도구함(도크) 탭, 그리기 모드·스케치판·파일럿, 범용 모션(경로+레이어), 3D 모델·기즈모, 모델 편집·S펜·즐겨찾기·경량화·공간 실측, GPS 기준점·장면 저장, AI 명령 인터페이스 상수 정의
 
-export const APP_VERSION = "0.44.0";
+export const APP_VERSION = "0.45.0";
 export const SCHEMA_VERSION = 8;
 
 export const DRAW_MODES = {
@@ -420,6 +420,82 @@ export const MARKER_CONFIG = {
     applyLabel: "마커 앵커 적용",
   },
 };
+
+/**
+ * 체험 리포트 — 계측 최소선 (0.45.0) · 완전 0원·외부 전송 없음.
+ *  - 방문자·세션 단위 이벤트를 이 브라우저 localStorage 에만 기록한다(서버·계정·쿠키 없음).
+ *  - 개인정보 최소화: 이름·전화번호·정확 GPS·카메라 프레임·UA 원문은 저장하지 않는다.
+ *    남기는 것은 익명 세션 ID·타임스탬프·이벤트 종류·구역 ID·상태 코드, 그리고 세션 시작의
+ *    굵은 기기 유형(android/ios/desktop/other)과 AR 지원 여부(boolean)뿐이다.
+ *  - 저장 상한: 최근 maxEvents 건 + 직렬화 바이트 maxBytes(초과 시 오래된 것부터 순환 제거).
+ */
+export const TELEMETRY_CONFIG = {
+  tabMode: "telemetry", // 도크의 체험 리포트 탭(엔진 EDIT_MODES 와 분리된 HUD 전용 모드 값)
+  storageKey: "ar_space_paint:v2:telemetry",
+  maxEvents: 400,
+  maxBytes: 120000, // localStorage 값 길이 상한(문자 수 기준 — 대략 120KB)
+  maxSessionIdLength: 32,
+  maxZoneIdLength: 48,
+  maxCodeLength: 32,
+  uiRecentLimit: 6,
+  types: {
+    SESSION_START: "session_start",
+    MARKER_SCAN: "marker_scan",
+    ZONE_ENTER: "zone_enter",
+    OBJECT_INTERACT: "object_interact",
+    EXPERIENCE_COMPLETE: "experience_complete",
+  },
+  typeLabels: {
+    session_start: "세션 시작",
+    marker_scan: "마커 스캔",
+    zone_enter: "구역 진입",
+    object_interact: "개체 상호작용",
+    experience_complete: "체험 완주",
+  },
+  deviceLabels: {
+    android: "Android",
+    ios: "iPhone·iPad",
+    desktop: "PC",
+    other: "기타 기기",
+  },
+  sessionModeLabels: {
+    ar: "AR 세션",
+    preview: "미리보기 세션",
+    admin: "관리 콘솔",
+  },
+  hourlyBuckets: 24,
+  history: {
+    clearLabel: "체험 리포트 초기화",
+  },
+};
+
+/**
+ * 현장 5분 셋업 마법사 (0.45.0) — 운영자 직원이 개발자 없이 마커 크기 입력 → 스캔 → 신뢰도 → 빠른 테스트 →
+ * 발행 준비 요약까지 따라 하는 단계별 안내. 기존 markerAnchor 자산(스캔 루프·resolveAnchorTransform·
+ * evaluateMarkerAnchorHealth)을 그대로 재사용하며, 이 모듈은 단계 규칙·문구·백업 페이로드만 순수하게 다룬다.
+ */
+export const SETUP_WIZARD_CONFIG = {
+  tabMode: "setup",
+  storageKey: "ar_space_paint:v2:setupWizard",
+  stepCount: 5,
+  steps: [
+    { step: 1, id: "size", short: "크기", title: "마커 실제 크기 입력" },
+    { step: 2, id: "scan", short: "스캔", title: "QR·마커 스캔" },
+    { step: 3, id: "health", short: "신뢰도", title: "보정량·앵커 신뢰도 확인" },
+    { step: 4, id: "test", short: "테스트", title: "빠른 테스트" },
+    { step: 5, id: "publish", short: "완료", title: "발행 준비 완료" },
+  ],
+  defaultPhysicalSizeM: 0.2, // A4 한 장에 크게 인쇄한 QR 기준(≈20cm)
+  physicalSizePresets: [
+    { id: "a4", label: "A4 가득 (20cm)", meters: 0.2 },
+    { id: "a5", label: "A5 (15cm)", meters: 0.15 },
+    { id: "small", label: "A6 (10cm)", meters: 0.1 },
+    { id: "large", label: "대형 (30cm)", meters: 0.3 },
+  ],
+  backupFormat: "ar-space-paint-setup-wizard",
+  backupVersion: 1,
+};
+
 
 /** 1인칭 워크스루 시뮬레이터 (0.17.0) — WebXR 없이도 걸어 다니며 구역·반응을 체험 */
 export const WALK_CONFIG = {
@@ -1103,6 +1179,9 @@ export const GOVERNANCE_CONFIG = {
     auditView: "감사 로그 보기",
     auditExport: "감사 로그 내보내기(JSON·CSV)",
     auditClear: "감사 로그 비우기",
+    telemetryView: "체험 리포트 보기",
+    telemetryExport: "체험 리포트 내보내기(JSON·CSV)",
+    telemetryClear: "체험 리포트 기록 초기화",
     sync: "동기화 어댑터·변경분(Patch) 병합 적용",
     anchor: "기준점·좌표 보정(세션·잠금·수동 보정·좌표 놓기)",
     diagnostics: "진단 리포트·앵커 신뢰도 상세",
@@ -1110,9 +1189,9 @@ export const GOVERNANCE_CONFIG = {
   },
   roleCapabilities: {
     viewer: ["view"],
-    editor: ["view", "edit", "aiWrite", "diagnostics"],
-    admin: ["view", "edit", "aiWrite", "security", "auditView", "auditExport", "auditClear", "sync", "anchor", "diagnostics", "perf"],
-    engineer: ["view", "edit", "aiWrite", "sync", "anchor", "diagnostics", "perf", "auditView", "auditExport"],
+    editor: ["view", "edit", "aiWrite", "diagnostics", "telemetryView"],
+    admin: ["view", "edit", "aiWrite", "security", "auditView", "auditExport", "auditClear", "telemetryView", "telemetryExport", "telemetryClear", "sync", "anchor", "diagnostics", "perf"],
+    engineer: ["view", "edit", "aiWrite", "sync", "anchor", "diagnostics", "perf", "auditView", "auditExport", "telemetryView", "telemetryExport"],
   },
   actionLabels: {
     "role.change": "역할 변경",
@@ -1155,6 +1234,8 @@ export const GOVERNANCE_CONFIG = {
     "perf.action": "성능 정리·세이프 모드",
     "audit.export": "감사 로그 내보내기",
     "audit.clear": "감사 로그 비우기",
+    "telemetry.export": "체험 리포트 내보내기",
+    "telemetry.clear": "체험 리포트 초기화",
   },
 };
 

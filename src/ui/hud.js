@@ -1,6 +1,6 @@
 // [MODULE] src/ui/hud.js — AR 공간 플랫폼 2축 구조(일반 사용자 뷰/관리자·설계자·기술자 콘솔), 허브 모드 선택, 편집 탭(공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유/AI 명령), 그리기 모드·거리 칩, 구역·개체·모션 조합·기준점·장면 저장 버튼, 상태 표시 제어
 
-import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG, AI_COMMAND_CONFIG, GOVERNANCE_CONFIG, NUDGE_CONFIG } from "../config.js";
+import { APP_VERSION, SCHEMA_VERSION, DRAW_MODES, DRAW_CONFIG, EDIT_MODES, MOTION_CONFIG, UX_CONFIG, AI_COMMAND_CONFIG, GOVERNANCE_CONFIG, NUDGE_CONFIG, TELEMETRY_CONFIG, SETUP_WIZARD_CONFIG } from "../config.js";
 import { PLATFORM_MODES, categoryChipLabel, categoryLabel, categoryIcon, describeAnchorDetail, adminConsoleSummaryLine, describeViewerReaction } from "../core/platform.js";
 import { buildMarkerAnchorQr, formatMarkerSizeCm } from "../core/markerAnchor.js";
 
@@ -231,6 +231,11 @@ export class HudController {
     // 0.37.0 — 권한·잠금·감사 로그 탭(도크 전용 모드)
     this.tabSecurity = document.getElementById("btn-edit-security");
     this.groupSecurity = document.getElementById("group-security");
+    // 0.45.0 — 체험 리포트 탭 · 현장 5분 셋업 마법사 탭(도크 전용 모드)
+    this.tabTelemetry = document.getElementById("btn-edit-telemetry");
+    this.groupTelemetry = document.getElementById("group-telemetry");
+    this.tabSetup = document.getElementById("btn-edit-setup");
+    this.groupSetup = document.getElementById("group-setup");
     this.btnViewerUnlock = document.getElementById("btn-viewer-unlock");
     this._aiTabActive = false;
     this._customTabActive = false;
@@ -823,6 +828,40 @@ export class HudController {
         this.setEditMode(mode);
       }
     });
+    // 0.45.0 — 체험 리포트 탭: 엔진 편집 모드는 그대로 두고 콘솔 도크에서 리포트 패널만 연다
+    this._bind(this.tabTelemetry, () => {
+      this._createToolsOpen = false;
+      this._createScope = "all";
+      const mode = TELEMETRY_CONFIG.tabMode;
+      if (this._drawerEnabled) {
+        const alreadyOpen = this._editMode === mode && !this._collapsed;
+        if (alreadyOpen) {
+          this.closeDrawer();
+          return;
+        }
+        this.setEditMode(mode);
+        this.openDrawer(mode);
+      } else {
+        this.setEditMode(mode);
+      }
+    });
+    // 0.45.0 — 현장 5분 셋업 마법사 탭: 엔진 편집 모드는 그대로 두고 콘솔 도크에서 셋업 패널만 연다
+    this._bind(this.tabSetup, () => {
+      this._createToolsOpen = false;
+      this._createScope = "all";
+      const mode = SETUP_WIZARD_CONFIG.tabMode;
+      if (this._drawerEnabled) {
+        const alreadyOpen = this._editMode === mode && !this._collapsed;
+        if (alreadyOpen) {
+          this.closeDrawer();
+          return;
+        }
+        this.setEditMode(mode);
+        this.openDrawer(mode);
+      } else {
+        this.setEditMode(mode);
+      }
+    });
 
     this._bind(this.btnSceneSave, () => onSceneSave && onSceneSave());
     this._bind(this.btnSceneExport, () => onSceneExport && onSceneExport());
@@ -1226,6 +1265,8 @@ export class HudController {
     [EDIT_MODES.ANCHOR]: "설정·기준점",
     [AI_COMMAND_CONFIG.tabMode]: "AI 명령",
     [GOVERNANCE_CONFIG.tabMode]: "권한·감사",
+    [TELEMETRY_CONFIG.tabMode]: "체험 리포트",
+    [SETUP_WIZARD_CONFIG.tabMode]: "현장 5분 셋업",
   };
 
   /** 도구함을 연다 — 같은 탭을 다시 누르면 접힌다(도크 버튼이 호출) */
@@ -1555,6 +1596,8 @@ export class HudController {
       [EDIT_MODES.SCENE]: this.groupScene,
       [AI_COMMAND_CONFIG.tabMode]: this.groupAI,
       [GOVERNANCE_CONFIG.tabMode]: this.groupSecurity,
+      [TELEMETRY_CONFIG.tabMode]: this.groupTelemetry,
+      [SETUP_WIZARD_CONFIG.tabMode]: this.groupSetup,
     };
     for (const [key, panel] of Object.entries(panels)) {
       this._setHidden(panel, this._collapsed || key !== mode);
@@ -1573,8 +1616,10 @@ export class HudController {
     const isScene = editMode === EDIT_MODES.SCENE;
     const isAI = editMode === AI_COMMAND_CONFIG.tabMode;
     const isSecurity = editMode === GOVERNANCE_CONFIG.tabMode;
+    const isTelemetry = editMode === TELEMETRY_CONFIG.tabMode;
+    const isSetup = editMode === SETUP_WIZARD_CONFIG.tabMode;
     this._aiTabActive = isAI;
-    this._customTabActive = isAI || isSecurity;
+    this._customTabActive = isAI || isSecurity || isTelemetry || isSetup;
 
     this._setActive(this.tabPaint, isPaint);
     this._setActive(this.tabZone, isZone);
@@ -1583,6 +1628,8 @@ export class HudController {
     this._setActive(this.tabScene, isScene);
     this._setActive(this.tabAI, isAI);
     this._setActive(this.tabSecurity, isSecurity);
+    this._setActive(this.tabTelemetry, isTelemetry);
+    this._setActive(this.tabSetup, isSetup);
 
     this._editMode = editMode;
     this._applyPanelVisibility();

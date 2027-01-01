@@ -47,6 +47,7 @@ import {
   GOVERNANCE_CONFIG,
   FIELD_CONFIG,
   MARKER_CONFIG,
+  TELEMETRY_CONFIG,
   APP_VERSION,
   SCHEMA_VERSION,
 } from "../config.js";
@@ -264,6 +265,12 @@ import {
   applyMarkerListPatch,
 } from "./markerAnchor.js";
 import {
+  TelemetryStore,
+  classifyDevice,
+  createSessionId,
+  evaluateExperienceCompletion,
+} from "./telemetry.js";
+import {
   LocalSceneAdapter,
   RemoteSceneAdapter,
   listSyncAdapters,
@@ -461,6 +468,12 @@ export class XRSessionController {
     this.security = new SecurityManager(this.storage);
     this.audit = new AuditLog(this.storage);
     this._lastAutoLockCheck = 0;
+    // 체험 리포트 (0.45.0) — 익명 세션 이벤트를 이 브라우저 localStorage 에만 기록한다(외부 전송 없음)
+    this.telemetry = new TelemetryStore(this.storage, { now: () => Date.now() });
+    this._telemetrySessionId = "";
+    this._telemetryCompletedSessions = new Set();
+    this._telemetrySummaryCache = null;
+    this._telemetryDirty = true;
     // 동기화 어댑터·변경분(Patch) (0.38.0) — 저장/불러오기를 어댑터 계약으로 분리, 기본은 로컬 어댑터
     this.syncAdapter = new LocalSceneAdapter(this.storage, { saveImpl: saveToStorage, loadImpl: loadFromStorage });
     this.remoteAdapter = new RemoteSceneAdapter({});
@@ -773,6 +786,7 @@ export class XRSessionController {
       },
       security: this._securityInfo(),
       audit: this._auditInfo(),
+      telemetry: this._telemetryInfo(),
       sync: this._syncInfo(),
       field: this._fieldInfo(),
       // 0.44.0 — QR·마커 현장 고정(앵커 목록·보정 상태·신뢰도·스캔 지원 여부)
@@ -1224,6 +1238,8 @@ export class XRSessionController {
       message: "",
     };
     const sourceText = resolved.simulated ? "테스트(시뮬레이션) 인식" : effectiveSource === "camera" ? "카메라 QR 인식" : "코드 입력";
+    // 체험 리포트 — 마커 인식·적용 성공은 marker_scan 으로 남긴다(익명 세션·구역·상태 코드만)
+    this._recordTelemetry(TELEMETRY_CONFIG.types.MARKER_SCAN, { zoneId: anchor.zoneId || null, code: effectiveSource });
     if (viewerMode) {
       this._status(
         `QR 마커로 위치를 맞췄습니다 — '${anchor.label}' (${sourceText}) · 이 세션에서만 적용되며 장면 데이터는 바뀌지 않습니다.`
@@ -1695,6 +1711,130 @@ export class XRSessionController {
     const removed = this.audit.clear();
     this._audit("audit.clear", { target: "audit", detail: `${removed}건 비움` });
     this._status(`감사 로그를 비웠습니다 (${removed}건).`);
+    this._emitState();
+    return { ok: true, removed };
+  }
+
+  // ===================== 체험 리포트 — 계측 최소선 (0.45.0) =====================
+  //  세션 시작·마커 스캔·구역 진입·개체 상호작용·체험 완주를 익명 이벤트로만 남긴다.
+  //  이름·전화번호·정확 GPS·카메라 프레임은 기록하지 않는다(src/core/telemetry.js 화이트리스트).
+
+  _telemetryDeviceKind() {
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.userAgent === "string") return classifyDevice(navigator.userAgent);
+    } catch (_) {}
+    return "other";
+  }
+
+  /** 체험 리포트 상태 스냅샷 — 요약(캐시)·최근 이벤트·권한·저장 상태 */
+  _telemetryInfo() {
+    if (this._telemetryDirty || !this._telemetrySummaryCache) {
+      this._telemetrySummaryCache = this.telemetry.summary();
+      this._telemetryDirty = false;
+    }
+    const summary = this._telemetrySummaryCache;
+    const zoneName = new Map(this.zoneManager.list().map((zone) => [zone.id, zone.label]));
+    const zones = summary.zones.map((row) => ({ ...row, label: zoneName.get(row.zoneId) || "", exists: zoneName.has(row.zoneId) }));
+    return {
+      summary: { ...summary, zones },
+      recent: this.telemetry.events.slice(-TELEMETRY_CONFIG.uiRecentLimit).map((event) => ({ ...event, typeLabel: TELEMETRY_CONFIG.typeLabels[event.type] || event.type })),
+      storageOk: this.telemetry.storageOk,
+      device: this._telemetryDeviceKind(),
+      canView: this.security.can("telemetryView").allowed,
+      canExport: this.security.can("telemetryExport").allowed,
+      canClear: this.security.can("telemetryClear").allowed,
+      version: 1,
+    };
+  }
+
+  /** 현재 세션 ID 확보 — 체험(미리보기·AR) 시작 전 관리 콘솔에서 먼저 기록해도 익명 세션을 하나 만든다 */
+  _ensureTelemetrySession() {
+    if (!this._telemetrySessionId) this._telemetrySessionId = createSessionId();
+    return this._telemetrySessionId;
+  }
+
+  /** 체험(미리보기/AR) 시작 = 새 익명 세션 — AR 지원 여부·굵은 기기 유형만 함께 남긴다 */
+  _startTelemetrySession(mode) {
+    if (!this.telemetry) return "";
+    const sid = createSessionId();
+    this._telemetrySessionId = sid;
+    const arSupported = Boolean(this._xrSupported);
+    const res = this.telemetry.record(TELEMETRY_CONFIG.types.SESSION_START, {
+      sid,
+      code: mode === "ar" ? "ar" : "preview",
+      device: this._telemetryDeviceKind(),
+      ar: mode === "ar" ? true : arSupported,
+    });
+    if (res && res.ok) this._telemetryDirty = true;
+    return sid;
+  }
+
+  /** 이벤트 1건 기록 — 허용된 type 만 통과하며, 완주 조건을 만족하면 experience_complete 를 잇따라 남긴다 */
+  _recordTelemetry(type, { zoneId = null, code = "" } = {}) {
+    if (!this.telemetry) return null;
+    const sid = this._ensureTelemetrySession();
+    const res = this.telemetry.record(type, { sid, zoneId, code });
+    if (res && res.ok) {
+      this._telemetryDirty = true;
+      this._maybeCompleteExperience();
+    }
+    return res;
+  }
+
+  /** 공개 훅 — 체험·미션 흐름이 이벤트를 남길 때 호출(완주 experience_complete 포함) */
+  recordTelemetryEvent(type, { zoneId = null, code = "" } = {}) {
+    return this._recordTelemetry(type, { zoneId, code });
+  }
+
+  /** 체험 완주 판정 — 세션 시작 후 모든 구역 진입 + 개체 상호작용(또는 구역 없으면 상호작용)이면 1회만 기록 */
+  _maybeCompleteExperience() {
+    if (!this.telemetry || !this._telemetrySessionId) return null;
+    const sid = this._telemetrySessionId;
+    if (this._telemetryCompletedSessions.has(sid)) return null;
+    const zoneIds = this.zoneManager.list().map((zone) => zone.id);
+    const verdict = evaluateExperienceCompletion({ events: this.telemetry.events, sessionId: sid, zoneIds });
+    if (!verdict.complete) return null;
+    this._telemetryCompletedSessions.add(sid);
+    const res = this.telemetry.record(TELEMETRY_CONFIG.types.EXPERIENCE_COMPLETE, { sid, code: verdict.reason });
+    if (res && res.ok) this._telemetryDirty = true;
+    return res;
+  }
+
+  /** 체험 리포트 조회 — 읽기는 감사 항목을 남기지 않는다(갱신 루프 방지) */
+  getTelemetryReport() {
+    const verdict = this.security.can("telemetryView");
+    if (!verdict.allowed) return { denied: true, summary: null, events: [] };
+    return {
+      denied: false,
+      summary: this.telemetry.summary(),
+      events: this.telemetry.events.map((event) => ({ ...event })),
+      storageOk: this.telemetry.storageOk,
+    };
+  }
+
+  /** 체험 리포트 내보내기(JSON·CSV) — telemetryExport 권한 + 감사 기록 */
+  exportTelemetry(format = "json") {
+    if (!this._guard("telemetryExport", "telemetry.export")) return { ok: false, code: "forbidden" };
+    const isCsv = String(format).toLowerCase() === "csv";
+    const count = this.telemetry.events.length;
+    const data = isCsv
+      ? this.telemetry.toCsv()
+      : this.telemetry.toJson({ appVersion: APP_VERSION, schemaVersion: SCHEMA_VERSION });
+    const filename = `ar-space-telemetry-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${isCsv ? "csv" : "json"}`;
+    this._audit("telemetry.export", { target: filename, detail: `${count}건 · ${isCsv ? "CSV" : "JSON"}` });
+    this._status(`체험 리포트를 ${isCsv ? "CSV" : "JSON"} 로 내보냈습니다 — ${filename} (${count}건)`);
+    return { ok: true, filename, mime: isCsv ? "text/csv" : "application/json", data, count };
+  }
+
+  /** 체험 리포트 기록 초기화 — telemetryClear 권한 + 감사 기록 */
+  clearTelemetryLog() {
+    if (!this._guard("telemetryClear", "telemetry.clear")) return { ok: false, code: "forbidden" };
+    const removed = this.telemetry.clear();
+    this._telemetryDirty = true;
+    this._telemetrySummaryCache = null;
+    this._telemetryCompletedSessions.clear();
+    this._audit("telemetry.clear", { target: "telemetry", detail: `${removed}건 비움` });
+    this._status(`체험 리포트 기록을 초기화했습니다 (${removed}건).`);
     this._emitState();
     return { ok: true, removed };
   }
@@ -2253,6 +2393,8 @@ export class XRSessionController {
       return null;
     }
     const nowMs = Date.now();
+    // 체험 리포트 — 뷰어가 개체를 탭한 것도 개체 상호작용(object_interact)으로 남긴다
+    this._recordTelemetry(TELEMETRY_CONFIG.types.OBJECT_INTERACT, { zoneId: entity.zoneId || null, code: "tap" });
     const tapEvent = this.interactionManager.evaluateTap(entity, nowMs);
     if (tapEvent) this._applyTriggerEvent(tapEvent);
     const chainCount = this._fireChainEvent({ type: CHAIN_CONFIG.EVENTS.TAP, entityId: entity.id, phase: "tap", nowMs });
@@ -4967,6 +5109,8 @@ export class XRSessionController {
       await this.hitTestManager.initForSession(session);
       await this.sceneManager.renderer.xr.setSession(session);
 
+      // 체험 리포트 — AR 세션 시작(AR 지원 true)을 익명으로 남긴다
+      this._startTelemetrySession("ar");
       this._syncObjects();
       this._emitState();
       const restoredHint = this._restoredScene && this._hasSceneContent();
@@ -5029,6 +5173,8 @@ export class XRSessionController {
     this._applyPreviewCameraOrbit();
     this._syncBrushTipIndicatorVisibility();
     this._syncObjects();
+    // 체험 리포트 — 미리보기 세션 시작을 익명으로 남긴다(AR 지원 여부·굵은 기기 유형 포함)
+    this._startTelemetrySession("preview");
 
     if (this.platformMode === PLATFORM_MODES.VIEWER) {
       // 뷰어는 붓끝·레티클 없이 장면만 보여 준다
@@ -5223,6 +5369,10 @@ export class XRSessionController {
     }
     this._syncHistoryBaselineEntity(entity.id);
     this._syncObjects();
+    if (event.phase === "enter" || event.phase === "gaze") {
+      // 체험 리포트 — 근접·시선 반응도 개체 상호작용으로 센다(탭은 _handleViewerTap 에서 기록)
+      this._recordTelemetry(TELEMETRY_CONFIG.types.OBJECT_INTERACT, { zoneId: entity.zoneId || null, code: event.phase });
+    }
     if (event.phase === "enter" || event.phase === "tap" || event.phase === "gaze") {
       const label = entity.kind && ENTITY_CONFIG.labels[entity.kind] ? ENTITY_CONFIG.labels[entity.kind] : "개체";
       const phaseLabel = event.phase === "tap" ? "탭" : event.phase === "gaze" ? "시선" : "근접";
@@ -5275,7 +5425,13 @@ export class XRSessionController {
       });
       gazeChanged = true;
     }
-    for (const event of chainEvents) this._fireChainEvent(event);
+    for (const event of chainEvents) {
+      this._fireChainEvent(event);
+      // 체험 리포트 — 구역 진입은 zone_enter 로 남긴다(구역 ID만)
+      if (event.type === CHAIN_CONFIG.EVENTS.ZONE_ENTER) {
+        this._recordTelemetry(TELEMETRY_CONFIG.types.ZONE_ENTER, { zoneId: event.zoneId, code: "walk" });
+      }
+    }
 
     const hadEvents = events.length + chainEvents.length + gazeEvents.length > 0;
     if (!hadEvents && !gazeChanged && !this._gazeDirty) return false;

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>AR 공간 플랫폼 (v0.44.0)</title>
+    <title>AR 공간 플랫폼 (v0.45.0)</title>
     <style>
       * {
         box-sizing: border-box;
@@ -1816,12 +1816,90 @@
       /* 좁은 화면에서도 뷰어 진입 버튼·마커 안내줄이 잘리지 않게(0.44.0) */
       #btn-viewer-marker { max-width: none; }
       #marker-summary, #marker-health, #marker-transform, #marker-sheet-current, #marker-qr-meta, .marker-sheet-list .hud-note { white-space: normal; line-height: 1.45; word-break: break-word; overflow: visible; text-overflow: clip; }
+
+      /* ===== 0.45.0 — 체험 리포트 · 현장 5분 셋업 마법사 · 오프라인 폴백 ===== */
+      .tab-panel.telemetry-panel, .tab-panel.setup-panel { align-items: stretch; text-align: left; gap: 7px; }
+      .tab-panel.telemetry-panel[hidden], .tab-panel.telemetry-panel.is-hidden,
+      .tab-panel.setup-panel[hidden], .tab-panel.setup-panel.is-hidden { display: none; }
+      .telemetry-body { display: flex; flex-direction: column; gap: 7px; width: 100%; }
+      .telemetry-body[hidden] { display: none; }
+      .telemetry-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; width: 100%; }
+      .telemetry-kpi { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px; border-radius: 10px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); min-width: 0; }
+      .telemetry-kpi-value { font-size: 13px; font-weight: 800; color: #e7f0f8; line-height: 1.1; white-space: nowrap; }
+      .telemetry-kpi-label { font-size: 9px; color: #8ea4b8; font-weight: 700; white-space: nowrap; }
+      .telemetry-block { width: 100%; border-radius: 12px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); padding: 7px 8px; display: flex; flex-direction: column; gap: 5px; box-sizing: border-box; }
+      .telemetry-block-title { font-size: 11px; font-weight: 700; color: #cfe3f1; }
+      .telemetry-zone-list, .telemetry-recent { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+      .telemetry-zone-row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11px; line-height: 1.35; padding: 4px 6px; border-radius: 8px; background: rgba(0,0,0,0.18); }
+      .telemetry-zone-name { font-weight: 700; color: #e7f0f8; word-break: break-word; min-width: 0; }
+      .telemetry-zone-meta { color: #9fb4c8; font-size: 10px; white-space: nowrap; flex: 0 0 auto; }
+      .telemetry-empty { font-size: 10.5px; color: #8ea4b8; padding: 3px 2px; line-height: 1.4; }
+      .telemetry-recent-row { font-size: 10.5px; line-height: 1.35; color: #b8ccdd; word-break: break-word; padding: 3px 6px; border-radius: 6px; background: rgba(0,0,0,0.16); }
+      .telemetry-hourly { display: flex; align-items: flex-end; gap: 2px; height: 64px; width: 100%; padding: 4px 2px 0; border-radius: 8px; background: rgba(0,0,0,0.2); box-sizing: border-box; overflow: hidden; }
+      .telemetry-bar { flex: 1 1 0; min-width: 0; height: 0; border-radius: 3px 3px 0 0; background: rgba(92,225,230,0.22); }
+      .telemetry-bar.has-data { background: linear-gradient(180deg, #5ce1e6, #2f8fb5); }
+      .telemetry-hourly-axis { display: flex; justify-content: space-between; font-size: 9px; color: #7f95a9; padding: 0 2px; }
+      .telemetry-panel .chip-btn { min-height: 38px; }
+      #telemetry-zone-list, #telemetry-recent, #telemetry-status, #telemetry-summary, #telemetry-device-line, #telemetry-hourly-caption { white-space: normal; line-height: 1.45; word-break: break-word; overflow: visible; text-overflow: clip; }
+
+      .setup-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; width: 100%; }
+      .setup-step-chip { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-height: 46px; min-width: 0; padding: 4px 1px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #cbd5e1; font-weight: 700; cursor: pointer; pointer-events: auto; touch-action: manipulation; }
+      .setup-step-chip .setup-step-num { font-size: 13px; line-height: 1.1; }
+      .setup-step-chip .setup-step-word { font-size: 9.5px; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+      .setup-step-chip.active { background: #5ce1e6; color: #091017; border-color: #5ce1e6; }
+      .setup-step-chip.done { border-color: rgba(124,242,156,0.6); color: #d9ffe4; }
+      .setup-step-chip.done.active { color: #091017; }
+      .setup-step-title { font-size: 12.5px; font-weight: 800; color: #e7f0f8; }
+      .setup-step-panel { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+      .setup-step-panel[hidden] { display: none; }
+      .setup-label { font-size: 11px; color: #9fb4c8; font-weight: 700; }
+      .setup-step-panel .chip-btn { min-height: 38px; }
+      .setup-step-panel .text-input { min-height: 38px; }
+      .setup-step-panel .chip-group { width: 100%; }
+      .setup-health-badge { align-self: flex-start; font-size: 13px; font-weight: 800; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06); color: #e7f0f8; }
+      .setup-health-badge.good { border-color: rgba(124,242,156,0.7); background: rgba(124,242,156,0.16); color: #d9ffe4; }
+      .setup-health-badge.fair { border-color: rgba(255,209,102,0.7); background: rgba(255,209,102,0.14); color: #fff1cc; }
+      .setup-health-badge.poor { border-color: rgba(255,107,107,0.75); background: rgba(255,107,107,0.16); color: #ffdada; }
+      .setup-health-score { font-size: 12px; font-weight: 800; color: #e7f0f8; }
+      .setup-summary { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+      .setup-summary-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 11px; line-height: 1.4; padding: 5px 7px; border-radius: 8px; background: rgba(0,0,0,0.18); }
+      .setup-summary-label { color: #9fb4c8; font-weight: 700; flex: 0 0 auto; }
+      .setup-summary-value { color: #e7f0f8; font-weight: 700; text-align: right; word-break: break-word; min-width: 0; }
+      .setup-test-list { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+      .setup-step-note { white-space: normal; line-height: 1.45; word-break: break-word; overflow: visible; text-overflow: clip; }
+      .setup-step-note.blocked { color: #ffdada; }
+      .setup-next-note { font-size: 10.5px; line-height: 1.45; color: #9fb4c8; padding: 6px 8px; border-radius: 8px; background: rgba(92,225,230,0.08); border: 1px solid rgba(92,225,230,0.3); }
+      .setup-nav { display: flex; gap: 8px; width: 100%; }
+      .setup-nav .action-btn { flex: 1 1 0; min-height: 48px; min-width: 0; padding: 10px 8px; font-size: 13.5px; touch-action: manipulation; }
+      .setup-nav .action-btn:disabled { opacity: 0.45; }
+      #setup-size-summary, #setup-size-status, #setup-scan-summary, #setup-scan-status, #setup-health-sentence, #setup-health-advice, #setup-health-transform, #setup-test-summary, #setup-test-status, #setup-telemetry-status, #setup-publish-status { white-space: normal; line-height: 1.45; word-break: break-word; overflow: visible; text-overflow: clip; }
+
+      /* 좁은 화면 — 도크 탭을 두 줄로 펼쳐 탭 폭을 지키고, 셋업/리포트 버튼을 엄지 크기로 */
+      @media (max-width: 560px) {
+        .dock-bar { flex-wrap: wrap; }
+        .dock-bar .dock-btn { flex: 1 1 calc(20% - 4px); min-height: 44px; padding: 5px 2px; }
+        .dock-bar .dock-collapse { flex: 1 1 calc(20% - 4px); min-height: 44px; }
+      }
+      @media (max-width: 420px) {
+        .telemetry-kpi-value { font-size: 12px; }
+        .telemetry-panel .chip-btn, .setup-step-panel .chip-btn { flex: 1 1 auto; min-height: 44px; }
+        .setup-nav .action-btn { min-height: 50px; }
+      }
+
+      /* 0.45.0 — 부팅 실패(라이브러리/리소스 로드 실패) 폴백 UI */
+      .boot-fallback { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(8, 12, 18, 0.96); pointer-events: auto; }
+      .boot-fallback[hidden] { display: none; }
+      .boot-fallback-card { width: min(340px, 92vw); display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: rgba(20, 26, 36, 0.98); border: 1px solid rgba(255,255,255,0.18); box-shadow: 0 14px 50px rgba(0,0,0,0.55); text-align: left; }
+      .boot-fallback-title { font-size: 15px; font-weight: 800; color: #e7f0f8; }
+      .boot-fallback-msg { font-size: 12px; line-height: 1.5; color: #b8ccdd; word-break: break-word; }
+      .boot-fallback-note { font-size: 11px; line-height: 1.45; color: #8ea4b8; word-break: break-word; }
+      .boot-fallback-retry { min-height: 48px; font-size: 14px; border-radius: 12px; width: 100%; }
     </style>
     <script type="importmap">
       {
         "imports": {
-          "three": "https://esm.sh/three@0.170.0",
-          "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/"
+          "three": "./vendor/three/three.module.min.js",
+          "three/addons/": "./vendor/three/addons/"
         }
       }
     </script>
@@ -1870,7 +1948,7 @@
       <div id="hud">
         <div class="hud-top-stack">
           <div class="hud-top">
-            <span id="version-label" class="badge">v0.44.0 · schema 8</span>
+            <span id="version-label" class="badge">v0.45.0 · schema 8</span>
             <span id="mode-label" class="badge">폰 붓(0.45m) · 대기 중</span>
             <button id="btn-peek-viewer" class="badge mode-peek-btn" type="button" title="관리자가 일반 사용자에게 보이는 모습을 바로 확인" aria-label="뷰어 보기">👀 <span class="peek-label">뷰어 보기</span></button>
             <button id="btn-platform-switch" class="badge mode-switch-btn" type="button" title="일반 사용자 / 관리자·설계자·기술자 모드 선택">🛠 모드 전환</button>
@@ -2492,6 +2570,120 @@
             </div>
           </div>
 
+          <!-- 0.45.0 — 체험 리포트(계측 최소선): 익명 세션 이벤트 요약·내보내기·초기화 -->
+          <div id="group-telemetry" class="tab-panel telemetry-panel" hidden>
+            <div class="drawer-section-title">체험 리포트 — 방문·체험 흐름을 익명으로 쌓아 보는 요약</div>
+            <div id="telemetry-permission" class="hud-note" hidden>체험 리포트를 볼 권한이 없습니다 — 관리자·현장 기술자 역할에서 확인하세요.</div>
+            <div id="telemetry-body" class="telemetry-body">
+              <div id="telemetry-summary" class="hud-note">총 세션 0 · 체험 시작 0 · 완주 0</div>
+              <div class="telemetry-kpis" role="group" aria-label="체험 리포트 핵심 지표">
+                <div class="telemetry-kpi"><span id="telemetry-kpi-sessions" class="telemetry-kpi-value">0</span><span class="telemetry-kpi-label">총 세션</span></div>
+                <div class="telemetry-kpi"><span id="telemetry-kpi-scans" class="telemetry-kpi-value">0</span><span class="telemetry-kpi-label">마커 스캔</span></div>
+                <div class="telemetry-kpi"><span id="telemetry-kpi-zones" class="telemetry-kpi-value">0</span><span class="telemetry-kpi-label">도달 구역</span></div>
+                <div class="telemetry-kpi"><span id="telemetry-kpi-completes" class="telemetry-kpi-value">0</span><span class="telemetry-kpi-label">완주</span></div>
+                <div class="telemetry-kpi"><span id="telemetry-kpi-rate" class="telemetry-kpi-value">0%</span><span class="telemetry-kpi-label">완주율</span></div>
+              </div>
+              <div id="telemetry-device-line" class="hud-note">기기 — Android 0 · iPhone·iPad 0 · PC 0 · 기타 0 · AR 지원 0</div>
+              <div class="telemetry-block">
+                <div class="telemetry-block-title">구역별 도달 수</div>
+                <div id="telemetry-zone-list" class="telemetry-zone-list"></div>
+              </div>
+              <div class="telemetry-block">
+                <div class="telemetry-block-title">시간대별 분포</div>
+                <div id="telemetry-hourly" class="telemetry-hourly" role="img" aria-label="시간대별 이벤트 분포"></div>
+                <div class="telemetry-hourly-axis"><span>0시</span><span>6시</span><span>12시</span><span>18시</span><span>23시</span></div>
+                <div id="telemetry-hourly-caption" class="hud-note">아직 시간대 기록이 없습니다.</div>
+              </div>
+              <div class="telemetry-block">
+                <div class="telemetry-block-title">최근 기록</div>
+                <div id="telemetry-recent" class="telemetry-recent"></div>
+              </div>
+              <div class="chip-group" role="group" aria-label="체험 리포트 내보내기">
+                <button id="btn-telemetry-export-json" class="chip-btn" type="button">JSON 내보내기</button>
+                <button id="btn-telemetry-export-csv" class="chip-btn" type="button">CSV 내보내기</button>
+                <button id="btn-telemetry-clear" class="chip-btn danger-chip" type="button">기록 초기화</button>
+              </div>
+              <div id="telemetry-status" class="hud-note"></div>
+              <div class="hud-note">🔒 개인정보 최소화 — 이름·전화번호·정확 GPS·카메라 영상은 저장하지 않고, 익명 세션 ID·시각·구역 ID·상태 코드와 굵은 기기 유형만 이 브라우저에 저장합니다.</div>
+            </div>
+          </div>
+
+          <!-- 0.45.0 — 현장 5분 셋업 마법사: 1 크기 → 2 스캔 → 3 신뢰도 → 4 빠른 테스트 → 5 발행 준비 -->
+          <div id="group-setup" class="tab-panel setup-panel" hidden>
+            <div class="drawer-section-title">현장 5분 셋업 — 마커 크기부터 발행 준비까지 5단계</div>
+            <div id="setup-steps" class="setup-steps" role="tablist" aria-label="셋업 단계">
+              <button class="setup-step-chip active" type="button" data-setup-step="1" role="tab" aria-selected="true"><span class="setup-step-num">1</span><span class="setup-step-word">크기</span></button>
+              <button class="setup-step-chip" type="button" data-setup-step="2" role="tab" aria-selected="false"><span class="setup-step-num">2</span><span class="setup-step-word">스캔</span></button>
+              <button class="setup-step-chip" type="button" data-setup-step="3" role="tab" aria-selected="false"><span class="setup-step-num">3</span><span class="setup-step-word">신뢰도</span></button>
+              <button class="setup-step-chip" type="button" data-setup-step="4" role="tab" aria-selected="false"><span class="setup-step-num">4</span><span class="setup-step-word">테스트</span></button>
+              <button class="setup-step-chip" type="button" data-setup-step="5" role="tab" aria-selected="false"><span class="setup-step-num">5</span><span class="setup-step-word">완료</span></button>
+            </div>
+            <div id="setup-step-title" class="setup-step-title">1단계 · 마커 실제 크기 입력</div>
+
+            <div id="setup-panel-1" class="setup-step-panel">
+              <div class="setup-label">종이에 인쇄한 QR 한 변의 실제 길이</div>
+              <div id="setup-size-presets" class="chip-group" role="group" aria-label="자주 쓰는 크기">
+                <button class="chip-btn active" type="button" data-setup-size="0.2">A4 가득 (20cm)</button>
+                <button class="chip-btn" type="button" data-setup-size="0.15">A5 (15cm)</button>
+                <button class="chip-btn" type="button" data-setup-size="0.1">A6 (10cm)</button>
+                <button class="chip-btn" type="button" data-setup-size="0.3">대형 (30cm)</button>
+              </div>
+              <div class="lock-card-row">
+                <input id="setup-size-input" class="text-input" type="number" inputmode="decimal" min="5" max="100" step="0.5" placeholder="QR 한 변 (cm)" aria-label="마커 실제 크기(cm)" />
+                <button id="btn-setup-size-apply" class="chip-btn" type="button">크기 적용</button>
+              </div>
+              <div id="setup-size-summary" class="hud-note">지금 크기 · 20cm (A4 가득 기준)</div>
+              <div id="setup-size-status" class="hud-note"></div>
+            </div>
+
+            <div id="setup-panel-2" class="setup-step-panel" hidden>
+              <div id="setup-scan-summary" class="hud-note">마커를 아직 인식하지 않았습니다.</div>
+              <div class="chip-group" role="group" aria-label="마커 스캔">
+                <button id="btn-setup-scan" class="chip-btn" type="button">📷 카메라로 QR 스캔</button>
+                <button id="btn-setup-simulate" class="chip-btn" type="button">🧪 테스트 마커 인식</button>
+              </div>
+              <div class="lock-card-row">
+                <input id="setup-code-input" class="text-input" type="text" maxlength="256" autocomplete="off" placeholder="마커 코드 (arspace://anchor?… 또는 m_…)" aria-label="마커 코드" />
+                <button id="btn-setup-code-apply" class="chip-btn" type="button">코드로 맞추기</button>
+              </div>
+              <div id="setup-scan-status" class="hud-note"></div>
+            </div>
+
+            <div id="setup-panel-3" class="setup-step-panel" hidden>
+              <div id="setup-health-badge" class="setup-health-badge unknown">확인 전</div>
+              <div id="setup-health-score" class="setup-health-score">점수 —</div>
+              <div id="setup-health-sentence" class="hud-note"></div>
+              <div id="setup-health-advice" class="hud-note"></div>
+              <div id="setup-health-transform" class="hud-note"></div>
+            </div>
+
+            <div id="setup-panel-4" class="setup-step-panel" hidden>
+              <div id="setup-test-summary" class="hud-note">배치된 구역 0개 · 개체 0개</div>
+              <div id="setup-test-list" class="setup-test-list"></div>
+              <div class="chip-group" role="group" aria-label="빠른 테스트">
+                <button id="btn-setup-preview" class="chip-btn" type="button">▶ 미리보기로 확인</button>
+              </div>
+              <div id="setup-test-status" class="hud-note"></div>
+              <div id="setup-telemetry-status" class="hud-note"></div>
+            </div>
+
+            <div id="setup-panel-5" class="setup-step-panel" hidden>
+              <div id="setup-summary" class="setup-summary"></div>
+              <div class="chip-group" role="group" aria-label="발행 준비 저장">
+                <button id="btn-setup-save" class="chip-btn" type="button">💾 현재 설정 저장</button>
+                <button id="btn-setup-backup" class="chip-btn" type="button">⬇ JSON 백업</button>
+              </div>
+              <div id="setup-publish-status" class="hud-note"></div>
+              <div class="setup-next-note">다음 단계: <strong>현장 키트 발행</strong> — 인쇄용 QR 시트·안내 카드·체크리스트(기능 2)는 다음 버전에서 이어집니다. 지금은 [좌표 보정] 탭의 테스트용 QR 카드로 바로 인쇄할 수 있습니다.</div>
+            </div>
+
+            <div id="setup-step-note" class="hud-note setup-step-note"></div>
+            <div class="setup-nav">
+              <button id="btn-setup-prev" class="action-btn secondary" type="button">◀ 이전</button>
+              <button id="btn-setup-next" class="action-btn" type="button">다음 ▶</button>
+            </div>
+          </div>
+
             </div>
           </div>
 
@@ -2512,6 +2704,8 @@
             <button id="btn-edit-scene" class="dock-btn" type="button"><span class="dock-icon">🎬</span><span class="dock-label">장면·공유</span></button>
             <button id="btn-edit-ai" class="dock-btn" type="button" title="AI 명령 — 자연어로 공간 관리"><span class="dock-icon">🤖</span><span class="dock-label">AI 명령</span></button>
             <button id="btn-edit-security" class="dock-btn" type="button" title="권한·잠금·감사 로그"><span class="dock-icon">🔐</span><span class="dock-label">권한·감사</span></button>
+            <button id="btn-edit-telemetry" class="dock-btn" type="button" title="체험 리포트 — 세션·스캔·구역 도달·완주 요약"><span class="dock-icon">📊</span><span class="dock-label">체험 리포트</span></button>
+            <button id="btn-edit-setup" class="dock-btn" type="button" title="현장 5분 셋업 마법사"><span class="dock-icon">🧭</span><span class="dock-label">현장 셋업</span></button>
             <button id="btn-ui-collapse" class="dock-btn dock-collapse" type="button" title="도구함 접기">펼치기</button>
           </div>
 
@@ -2635,12 +2829,95 @@
       </div>
     </div>
 
+    <!-- 0.45.0 — 체험 리포트 기록 초기화 확인 모달(2단계 확인) -->
+    <div id="telemetry-clear-modal" class="lock-modal" hidden data-ui-control="true" role="dialog" aria-modal="true" aria-label="체험 리포트 기록 초기화 확인">
+      <div class="lock-card">
+        <div class="lock-card-title">📊 체험 리포트 기록 초기화</div>
+        <div id="telemetry-clear-message" class="lock-card-msg">기록을 모두 지웁니다.</div>
+        <div class="lock-card-row">
+          <button id="btn-telemetry-clear-cancel" class="chip-btn" type="button">취소</button>
+          <button id="btn-telemetry-clear-confirm" class="chip-btn danger-chip" type="button">지우기</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 0.45.0 — 부팅 실패(라이브러리·리소스 로드 실패) 폴백 UI: 하얀 화면 대신 한국어 안내 + 다시 시도 -->
+    <div id="boot-fallback" class="boot-fallback" hidden data-ui-control="true" role="alert">
+      <div class="boot-fallback-card">
+        <div class="boot-fallback-title">앱을 불러오지 못했습니다</div>
+        <div class="boot-fallback-msg">인터넷 연결이 불안정하거나 필요한 파일을 읽지 못했습니다. 저장해 둔 장면은 이 기기에 그대로 남아 있습니다.</div>
+        <div id="boot-fallback-note" class="boot-fallback-note">한 번 내려받은 앱은 오프라인에서도 열립니다 — 인터넷 연결을 확인한 뒤 [다시 시도]를 눌러 주세요.</div>
+        <button id="btn-boot-retry" class="action-btn boot-fallback-retry" type="button">다시 시도</button>
+      </div>
+    </div>
+
+    <!-- 0.45.0 — 부팅 감시(클래식 스크립트): 모듈·벤더 로드가 실패해 하얀 화면이 되는 대신 안내와 [다시 시도]를 보여 준다 -->
+    <script>
+      (function () {
+        var booted = false;
+        var fallbackShown = false;
+        var fallbackEl = document.getElementById("boot-fallback");
+        var timer = null;
+        function showBootFallback(reason) {
+          if (booted || fallbackShown || !fallbackEl) return;
+          fallbackShown = true;
+          fallbackEl.hidden = false;
+          var note = document.getElementById("boot-fallback-note");
+          if (note && reason) {
+            note.textContent = reason + " — 한 번 내려받은 앱은 오프라인에서도 열립니다. 인터넷 연결을 확인한 뒤 [다시 시도]를 눌러 주세요.";
+          }
+        }
+        window.__arMarkBooted = function () {
+          booted = true;
+          fallbackShown = false;
+          if (timer) clearTimeout(timer);
+          if (fallbackEl) fallbackEl.hidden = true;
+        };
+        window.__arShowBootFallback = showBootFallback;
+        // 모듈(three·src) 로드 실패·평가 오류 — 스크립트 요소 오류는 캡처 단계에서만 잡힌다
+        window.addEventListener(
+          "error",
+          function (event) {
+            var target = event && event.target;
+            if (target && (target.tagName === "SCRIPT" || target.tagName === "LINK")) {
+              showBootFallback("필요한 프로그램 파일을 불러오지 못했습니다");
+            }
+          },
+          true
+        );
+        window.addEventListener("unhandledrejection", function (event) {
+          var reason = event && event.reason;
+          var text = (reason && (reason.message || String(reason))) || "";
+          if (/Failed to fetch|dynamically imported module|Importing a module script failed/i.test(text)) {
+            showBootFallback("필요한 프로그램 파일을 불러오지 못했습니다");
+          }
+        });
+        var retry = document.getElementById("btn-boot-retry");
+        if (retry) {
+          retry.addEventListener("click", function () {
+            fallbackShown = false;
+            if (fallbackEl) fallbackEl.hidden = true;
+            try {
+              window.location.reload();
+            } catch (_) {
+              window.location.href = window.location.href;
+            }
+          });
+        }
+        timer = setTimeout(function () {
+          if (!booted) showBootFallback("앱을 여는 데 시간이 너무 오래 걸립니다");
+        }, 9000);
+      })();
+    </script>
+
     <script type="module">
       import { XRSessionController } from "./src/core/xr-session.js";
       import { HudController } from "./src/ui/hud.js";
       import { AICommandUI } from "./src/ui/ai-command.js";
       import { SecurityConsoleUI } from "./src/ui/security-console.js";
       import { SyncPanelUI } from "./src/ui/sync-panel.js";
+      import { TelemetryReportUI } from "./src/ui/telemetry-report.js";
+      import { SetupWizardUI } from "./src/ui/setup-wizard.js";
 
       const containerEl = document.getElementById("app");
       const hudEl = document.getElementById("hud");
@@ -3119,6 +3396,8 @@
       let aiUI = null;
       let securityUI = null;
       let syncUI = null;
+      let telemetryUI = null;
+      let setupUI = null;
       controller = new XRSessionController({
         container: containerEl,
         overlayRoot: hudEl,
@@ -3130,6 +3409,8 @@
           if (aiUI) aiUI.syncState(state);
           if (securityUI) securityUI.syncState(state);
           if (syncUI) syncUI.syncState(state);
+          if (telemetryUI) telemetryUI.syncState(state);
+          if (setupUI) setupUI.syncState(state);
         },
         onLongPress: (payload) => {
           hud.showLongPressRing(payload);
@@ -3163,16 +3444,42 @@
           errorBadge.textContent = `오류 · 동기화 패널 초기화 실패: ${err && err.message ? err.message : err}`;
         }
       }
+      try {
+        telemetryUI = new TelemetryReportUI({ controller });
+      } catch (err) {
+        const errorBadge = document.getElementById("error-badge");
+        if (errorBadge) {
+          errorBadge.hidden = false;
+          errorBadge.textContent = `오류 · 체험 리포트 패널 초기화 실패: ${err && err.message ? err.message : err}`;
+        }
+      }
+      try {
+        setupUI = new SetupWizardUI({ controller });
+      } catch (err) {
+        const errorBadge = document.getElementById("error-badge");
+        if (errorBadge) {
+          errorBadge.hidden = false;
+          errorBadge.textContent = `오류 · 셋업 마법사 초기화 실패: ${err && err.message ? err.message : err}`;
+        }
+      }
       window.__arPlatform = {
         controller,
         hud,
         get aiUI() { return aiUI; },
         get securityUI() { return securityUI; },
         get syncUI() { return syncUI; },
+        get telemetryUI() { return telemetryUI; },
+        get setupUI() { return setupUI; },
       };
 
       hud.setSessionState(controller.getStateSnapshot());
       hud.showHub();
+
+      // 0.45.0 — 부팅 성공 표시(폴백 숨김) + 서비스 워커 등록(앱 셸 오프라인 캐시)
+      if (typeof window.__arMarkBooted === "function") window.__arMarkBooted();
+      if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      }
 
       // 실행 중 예외를 화면에 남긴다(조용히 멈추는 일 방지 + QC 용)
       const errorBadge = document.getElementById("error-badge");
