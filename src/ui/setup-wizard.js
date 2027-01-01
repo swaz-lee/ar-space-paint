@@ -324,7 +324,7 @@ export class SetupWizardUI {
 
   _renderSteps() {
     if (!this.stepsEl) return;
-    const chips = Array.isArray(this.stepsEl.children) ? Array.from(this.stepsEl.children) : [];
+    const chips = Array.from((this.stepsEl && this.stepsEl.children) || []);
     for (const chip of chips) {
       const step = Number(chip.dataset && chip.dataset.setupStep);
       if (!step) continue;
@@ -355,7 +355,7 @@ export class SetupWizardUI {
     if (this.sizeInput && (typeof document === "undefined" || document.activeElement !== this.sizeInput)) {
       this.sizeInput.value = String(metersToCentimeters(size));
     }
-    const presetChips = this.presetsEl && Array.isArray(this.presetsEl.children) ? Array.from(this.presetsEl.children) : [];
+    const presetChips = Array.from((this.presetsEl && this.presetsEl.children) || []);
     for (const chip of presetChips) {
       if (chip.classList) chip.classList.toggle("active", Math.abs(Number(chip.dataset && chip.dataset.setupSize) - size) < 0.005);
     }

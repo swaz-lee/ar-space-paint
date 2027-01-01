@@ -62,7 +62,7 @@
 ## 3. 테스트·검증 명령어 (파일에서 직접 확인한 것만)
 
 ```bash
-# 헤드리스 동작 검사 (three.js 실제 모듈 + WebGLRenderer 목) — 2027-01-01 기준 2212개 통과, 0 실패
+# 헤드리스 동작 검사 (three.js 실제 모듈 + WebGLRenderer 목) — 2027-01-01 기준 2213개 통과, 0 실패
 cd .dev && node test.mjs
 ```
 
