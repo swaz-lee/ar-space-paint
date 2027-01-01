@@ -7,7 +7,7 @@
 //  · sw.js 자신은 캐시하지 않는다(브라우저가 갱신 확인).
 
 const CACHE_PREFIX = "ar-space-paint-shell-";
-const CACHE_VERSION = "v0.45.0-2";
+const CACHE_VERSION = "v0.45.0-3";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE = [
@@ -127,11 +127,14 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.endsWith("/sw.js")) return; // 워커 스크립트 자체는 캐시하지 않는다
 
   const isNavigation = req.mode === "navigate";
+  const scopeUrl = new URL(self.registration.scope);
+  // 앱 셸 내비게이션(저장소 루트 또는 index.html)만 캐시된 셸로 응답한다 — 같은 범위의 다른 HTML 은 네트워크로 보낸다
+  const isShellNavigation = isNavigation && (url.pathname === scopeUrl.pathname || url.pathname.endsWith("/index.html"));
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
       const shellUrl = new URL("./index.html", self.registration.scope).href;
-      if (isNavigation) {
+      if (isShellNavigation) {
         const shell = await cache.match(shellUrl);
         if (shell) return shell;
       }
@@ -140,6 +143,7 @@ self.addEventListener("fetch", (event) => {
       try {
         return await fetch(req);
       } catch (err) {
+        // 오프라인 fallback — 내비게이션이면 앱 셸을 돌려 폴백 UI 라도 뜨게 한다
         if (isNavigation) {
           const shell = await cache.match(shellUrl);
           if (shell) return shell;
