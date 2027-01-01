@@ -1870,6 +1870,8 @@
       .setup-step-note.blocked { color: #ffdada; }
       .setup-next-note { font-size: 10.5px; line-height: 1.45; color: #9fb4c8; padding: 6px 8px; border-radius: 8px; background: rgba(92,225,230,0.08); border: 1px solid rgba(92,225,230,0.3); }
       .setup-nav { display: flex; gap: 8px; width: 100%; }
+      /* 0.45.0 — 이전/다음은 도구함 스크롤과 무관하게 항상 보이게 아래에 고정(sticky) — 390px 한 손 조작 */
+      .setup-panel .setup-nav { position: sticky; bottom: -8px; z-index: 2; align-self: stretch; width: auto; margin: 0 -8px -8px; padding: 8px; background: rgba(18, 22, 30, 0.98); border-top: 1px solid rgba(255, 255, 255, 0.08); }
       .setup-nav .action-btn { flex: 1 1 0; min-height: 48px; min-width: 0; padding: 10px 8px; font-size: 13.5px; touch-action: manipulation; }
       .setup-nav .action-btn:disabled { opacity: 0.45; }
       #setup-size-summary, #setup-size-status, #setup-scan-summary, #setup-scan-status, #setup-health-sentence, #setup-health-advice, #setup-health-transform, #setup-test-summary, #setup-test-status, #setup-telemetry-status, #setup-publish-status { white-space: normal; line-height: 1.45; word-break: break-word; overflow: visible; text-overflow: clip; }
