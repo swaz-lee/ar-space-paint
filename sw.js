@@ -7,7 +7,7 @@
 //  · sw.js 자신은 캐시하지 않는다(브라우저가 갱신 확인).
 
 const CACHE_PREFIX = "ar-space-paint-shell-";
-const CACHE_VERSION = "v0.45.0-1";
+const CACHE_VERSION = "v0.45.0-2";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE = [
