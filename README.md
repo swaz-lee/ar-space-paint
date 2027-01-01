@@ -1,6 +1,24 @@
-# AR 공간 플랫폼 — v0.44.0 QR·마커 현장 고정(Anchor) (이전: v0.43.0 개체 드래그 안정화 · 방향키(D-pad) 정밀 이동)
+# AR 공간 플랫폼 — v0.45.0 체험 리포트 · 오프라인 안정화 · 현장 5분 셋업 마법사 (이전: v0.44.0 QR·마커 현장 고정)
 
-> 저장소·URL(`ar-space-paint`)과 UI 표기 **AR 공간 플랫폼** 은 그대로입니다. `APP_VERSION 0.44.0` · `SCHEMA_VERSION 8` (형식 호환 — `anchor.markers` 추가 필드만 더했고, 이 필드가 없는 기존 v8 장면·localStorage 데이터·백업은 **빈 목록으로 그대로** 열립니다).
+> 저장소·URL(`ar-space-paint`)과 UI 표기 **AR 공간 플랫폼** 은 그대로입니다. `APP_VERSION 0.45.0` · `SCHEMA_VERSION 8` (장면 형식 변경 없음 — 체험 리포트 이벤트와 셋업 마법사 진행 상태는 장면 JSON 과 분리된 이 브라우저 `localStorage` 키에만 저장되고, 기존 v8 장면·localStorage 데이터·백업은 그대로 열립니다).
+
+## v0.45.0에 달라진 것 — 체험 리포트 · 오프라인 안정화 · 현장 5분 셋업 마법사 · 완전 0원
+
+90일 로드맵 1단계 중 **0원 기능 1·3·5번**입니다. 외부 결제·유료 API·새 계정·서버는 없고, GitHub Pages 정적 배포 범위 안에서만 동작합니다(장면 스키마 8 유지 — 새로 저장되는 것은 모두 장면 JSON 밖 `localStorage` 키).
+
+| 구성 | 내용 |
+| --- | --- |
+| **1. 체험 리포트 — 계측 최소선** | 순수 모듈 `src/core/telemetry.js`(three·DOM 비의존) + `TelemetryStore`. 이벤트 5종: `session_start`(미리보기/AR 시작, 굵은 기기 유형 4종 + AR 지원 boolean) · `marker_scan`(마커 인식·적용 성공, source) · `zone_enter`(연쇄 규칙의 구역 존재 판정 훅) · `object_interact`(뷰어 탭 + 근접·시선 반응) · `experience_complete`(세션 시작 후 모든 구역 진입 + 개체 상호작용 — 구역이 없으면 상호작용만 — 1회 자동 기록). **개인정보 최소화**: `normalizeTelemetryEvent` 화이트리스트가 이름·전화번호·정확 GPS·카메라 프레임·UA 원문을 모두 버리고 익명 세션 ID·시각·구역 ID·상태 코드만 남깁니다. 저장 상한 `maxEvents 400` + `maxBytes 120000` 순환 버퍼, localStorage 실패(쿼터) 시 오래된 것부터 덜어내고 그래도 안 되면 메모리 유지(`storageOk:false`). 관리 콘솔 **[📊 체험 리포트]** 탭: 총 세션·마커 스캔·도달 구역·완주 수/완주율 KPI, 구역별 도달 수, 시간대별 분포(24칸 막대), 최근 기록, **JSON/CSV 내보내기**, **기록 초기화(확인 모달 2단계)**. 권한 `telemetryView/Export/Clear`(관리자 전체 · 현장 기술자 보기/내보내기 · 편집자 보기) + 감사 `telemetry.*` |
+| **3. 오프라인 안정화** | `index.html` importmap 을 외부 CDN(`esm.sh`) → **로컬 `vendor/three/`** 로 전환(three@0.170.0 min 빌드 + `GLTFLoader.js`·`OBJLoader.js`·`BufferGeometryUtils.js` + MIT LICENSE, 약 850KB). **`sw.js`** 서비스 워커: 앱 셸(`index.html`, 모든 `src/**/*.js`, vendor 4개)을 버전 키(`ar-space-paint-shell-v0.45.0-1`)로 미리 캐시 → 같은 출처 GET cache-first, 내비게이션은 앱 셸 폴백, activate 에서 구버전 캐시 정리, `skipWaiting`+`clients.claim`. 부팅 실패(스크립트·모듈 로드 실패, 9초 타임아웃) 시 하얀 화면 대신 **한국어 안내 + [다시 시도]** 폴백 UI(`#boot-fallback`, 클래식 스크립트 감시 + `__arMarkBooted`) |
+| **5. 현장 5분 셋업 마법사** | 관리 콘솔 **[🧭 현장 셋업]** 탭 — 순수 규칙 `src/core/setup-wizard.js` + `src/ui/setup-wizard.js`. 1 **마커 실제 크기**(A4 가득 20cm 기본 + A5 15 / A6 10 / 대형 30 프리셋 + cm 직접 입력, 선택 마커에 즉시 반영·없으면 새 마커 등록 — 기존 `addMarkerAnchor`/`updateMarkerAnchor` 경로·이력·감사 그대로) → 2 **QR·마커 스캔**(기존 `startMarkerScan` 카메라 루프 · [테스트 마커 인식] · 코드 직접 입력 폴백, 미지원 기기는 버튼 비활성 + 까닭 안내) → 3 **보정량·앵커 신뢰도**(`evaluateMarkerAnchorHealth` → 쉬운 배지 `좋음/보통/주의/확인 전` + 점수·문장·안내·보정 상태) → 4 **빠른 테스트**(배치 구역·개체 수, [미리보기로 확인], 체험 리포트 연동 상태) → 5 **발행 준비 완료**(요약, [현재 설정 저장], [JSON 백업] — 장면+마커+셋업 설정 한 파일, 다음 단계 현장 키트 안내). 단계 칩 5개(46px)·이전/다음 48px+ 한 손 조작, 390px 도크는 두 줄(44px 탭)로 펼침 |
+
+- 검증: 헤드리스 테스트 **2211개 통과**(2150 + 0.45.0 **61개** 추가 — telemetry 화이트리스트·프라이버시·링버퍼/바이트 상한·요약·완주 판정·CSV/JSON·쿼터 저장소, setup-wizard 크기·단계 게이트·배지·요약·백업, 컨트롤러 세션·스캔·진입·상호작용·완주 훅·내보내기·권한·초기화·재로드, HUD 탭 배선, 체험 리포트 패널·초기화 모달, 셋업 마법사 5단계 UI, vendor/importmap/sw.js/폴백 마크업·CSS). `cd .dev && node test.mjs`.
+- 모듈·마크업 검사(`work/verify/check-graph.mjs`): **97/97 통과**(v0.45.0 — telemetry·setup-wizard 순수성/마크업/배선, vendor·importmap·sw.js·폴백 10건 추가).
+- 변경 파일: `index.html`, `src/config.js`, `src/core/telemetry.js`(신규), `src/core/setup-wizard.js`(신규), `src/ui/telemetry-report.js`(신규), `src/ui/setup-wizard.js`(신규), `src/core/xr-session.js`, `src/ui/hud.js`, `sw.js`(신규), `vendor/three/*`(신규), `vendor/README.md`(신규), `README.md`, `AGENTS.md`, `.gemini/GEMINI.md`.
+- **알려진 한계(정직 표기)**: 체험 리포트는 이 브라우저 `localStorage`에만 쌓입니다(기기 간 집계·서버 수집 없음 — 운영자는 JSON/CSV 내보내기로 모읍니다). 미리보기 카메라가 고정된 동안에는 구역 진입 이벤트가 쌓이지 않고(걸어 들어오는 AR·워크스루에서 발생), 완주 판정은 '모든 구역 진입 + 개체 상호작용'이라는 최소 규칙입니다. 서비스 워커는 https(GitHub Pages)·localhost 에서만 등록되며, 첫 방문 직후 캐시가 다 차기 전에는 온라인이어야 합니다. 실제 오프라인 전환(비행기 모드)은 자동 QA 환경에서 흉내내지 못해 **캐시 완전성·등록·cache-first 응답**으로 검증했습니다 — 실기기 비행기 모드 확인이 필요합니다.
+- **다음 단계 후보(이번에 구현하지 않음)**: 기능 2 **현장 키트 발행**(인쇄용 QR 시트·안내 카드·체크리스트), 기능 4 **아이폰 라이트 체험 + 완주 미션**(완주 훅 `recordTelemetryEvent`·`EXPERIENCE_COMPLETE` 를 미션 흐름에 연결).
+
+---
 
 ## v0.44.0에 달라진 것 — QR·마커 현장 고정(Anchor) · 완전 0원
 
@@ -549,8 +567,12 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 
 | 파일 | 책임 |
 | --- | --- |
-| `index.html` | 화면 골격·HUD(관리 콘솔 **도크 7개** — 공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유/AI 명령/권한·감사 + 접이식 도구함·선택 패널·조종판, 일반 사용자 뷰어 `#viewer-hud`, 시작 허브 `#start-hub`), importmap(`three@0.170.0` + `three/addons/`), 세로 화면 규칙 |
-| `src/config.js` | `APP_VERSION 0.44.0`·`SCHEMA_VERSION 8`·`PLATFORM_CONFIG`·`AI_COMMAND_CONFIG`·`GOVERNANCE_CONFIG`·`FIELD_CONFIG`·`MODEL_CONFIG`·`MODEL_EDIT_CONFIG`·`PEN_CONFIG`·`DOCK_FAVORITE_CONFIG`·`MODEL_OPTIMIZE_CONFIG`·`ROOM_CONFIG`·`GIZMO_CONFIG`·`PILOT_CONFIG`·`LONG_PRESS_CONFIG`·`SELECTION_CONFIG`·`NUDGE_CONFIG`·`MARKER_CONFIG` |
+| `index.html` | 화면 골격·HUD(관리 콘솔 **도크 9개** — 공간·구역/개체·레이어/좌표 보정/제작 도구/장면·공유/AI 명령/권한·감사/체험 리포트/현장 셋업 + 접이식 도구함·선택 패널·조종판, 일반 사용자 뷰어 `#viewer-hud`, 시작 허브 `#start-hub`, 부팅 실패 폴백 `#boot-fallback`), importmap(**로컬 `./vendor/three/`** + `three/addons/`), 세로 화면 규칙, 서비스 워커 등록 |
+| `src/config.js` | `APP_VERSION 0.45.0`·`SCHEMA_VERSION 8`·`PLATFORM_CONFIG`·`AI_COMMAND_CONFIG`·`GOVERNANCE_CONFIG`·`FIELD_CONFIG`·`MODEL_CONFIG`·`MODEL_EDIT_CONFIG`·`PEN_CONFIG`·`DOCK_FAVORITE_CONFIG`·`MODEL_OPTIMIZE_CONFIG`·`ROOM_CONFIG`·`GIZMO_CONFIG`·`PILOT_CONFIG`·`LONG_PRESS_CONFIG`·`SELECTION_CONFIG`·`NUDGE_CONFIG`·`MARKER_CONFIG`·`TELEMETRY_CONFIG`·`SETUP_WIZARD_CONFIG` |
+| `src/core/telemetry.js` | 체험 리포트 계측 최소선(0.45.0) — 이벤트 화이트리스트 정규화·익명 세션 ID·기기 4분류·순환 버퍼·요약 집계·완주 판정·CSV/JSON·`TelemetryStore` (three·DOM 비의존) |
+| `src/core/setup-wizard.js` | 현장 5분 셋업 마법사 순수 규칙(0.45.0) — 크기 보정·단계 게이트·신뢰도 배지 문구·요약·JSON 백업 (three·DOM 비의존) |
+| `src/ui/telemetry-report.js` · `src/ui/setup-wizard.js` | 📊 체험 리포트 패널(요약·시간대 막대·내보내기·초기화 모달) / 🧭 5단계 셋업 마법사 UI(0.45.0) |
+| `sw.js` · `vendor/three/` | 서비스 워커(앱 셸 오프라인 캐시, 버전 키 정리) · three@0.170.0 로컬 벤더(런타임+addons 3+MIT 라이선스) (0.45.0) |
 | `src/core/markerAnchor.js` | QR·마커 현장 고정(Anchor) 순수 로직(0.44.0) — 마커 레지스트리 정규화·생성·수정·삭제, 페이로드 인코딩/디코딩, `resolveAnchorTransform`(마커 인식→장면 원점 보정), 시뮬레이션·카메라 상자 자세 추정, `evaluateMarkerAnchorHealth`, 표준 QR 생성, 마커 목록 이력 델타 (three·DOM 비의존) |
 | `src/core/nudge.js` | 선택 개체 정밀 이동(방향키) 순수 계산(0.43.0) — 카메라 수평 기준(`cameraHeadingBasis`), 방향별 오프셋(`nudgeDelta`), 보폭 정규화(`normalizeNudgeStep`), 좌표 클램프(`applyNudgeDelta`) (three 비의존) |
 | `src/core/platform.js` | AR 공간 플랫폼 2축 구조(0.29.0) — 콘텐츠 카테고리 정규화·집계·뷰어 필터·관리 콘솔 섹션 목록 (three 비의존) |
@@ -630,8 +652,8 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
 
 ## 검증 (로컬 자동 검사)
 
-- 모듈·마크업 검사(`work/verify/check-graph.mjs`): import·명명 심볼·DOM id·스키마 일치·모듈별 API/마크업 검사 — **87/87 통과**
-- 헤드리스 동작 검사(`.dev/test.mjs`, three.js 실제 모듈 + WebGLRenderer 목): **2150/2150 통과** (v0.44.0 · 스키마 8 기준)
+- 모듈·마크업 검사(`work/verify/check-graph.mjs`): import·명명 심볼·DOM id·스키마 일치·모듈별 API/마크업 검사 — **97/97 통과**
+- 헤드리스 동작 검사(`.dev/test.mjs`, three.js 실제 모듈 + WebGLRenderer 목): **2211/2211 통과** (v0.45.0 · 스키마 8 기준)
   - 0.8.0: 스케치판 단위(기저·교점·경계·분할·추종·힌트) + 통합 59건
   - 0.9.0: 이력·지우개·색/굵기·접기 33건
   - 0.10.0: 반응 상태기계·트리거 저장/마이그레이션 43건
@@ -664,12 +686,13 @@ v0.35.0은 **하이브리드 AI-네이티브 구조**의 첫 단계입니다 —
   - 0.42.0: 마감 수정 — 획 점 수 캐시·GPS 종료 시 앵커 표본 초기화·잠긴 콘솔 허브 우회 PIN 안내·역할 칩 복귀·권한 없는 감사 조회 루프 수정·390px 뷰어 상단 배지 줄바꿈 방지 20건 (→ 1991)
   - 0.43.0: 개체 드래그 안정화(꾹 누르기 타이머 차단·다른 개체 통과 후 드롭 판정·포인터 취소·짧은 끌기·1단계 이력·윤곽선 오선택 수정) + 방향키(D-pad) 정밀 이동(카메라 기준·Y축·보폭·연속 이동 버스트·개별 델타 undo·권한/소유권 가드·HUD) 61건 (→ 2052)
   - 0.44.0: QR·마커 현장 고정(Anchor) — 페이로드 인코딩/디코딩·마커 레지스트리·원점 보정 변환·테스트/카메라 자세 추정·anchorHealth·테스트용 QR 카드(PNG/SVG 저장)·scene-store `anchor.markers` 호환·마커 델타 undo/redo·RBAC/감사·뷰어 세션 적용·HUD/마크업/배선 98건 (→ 2150)
+  - 0.45.0: 체험 리포트(익명 이벤트·요약·완주 훅·CSV/JSON·초기화 모달·RBAC/감사) · 오프라인 안정화(로컬 vendor three·서비스 워커·부팅 폴백) · 현장 5분 셋업 마법사(5단계·신뢰도 배지·JSON 백업) 61건 (→ 2211)
 
 ## 개발용 검사 실행
 
 ```bash
-cd .dev && node test.mjs                  # 헤드리스 동작 검사(2150)
-node ../work/verify/check-graph.mjs ..    # 모듈/마크업 검사(87)
+cd .dev && node test.mjs                  # 헤드리스 동작 검사(2211)
+node ../work/verify/check-graph.mjs ..    # 모듈/마크업 검사(97)
 ```
 
 `.dev/` 는 배포에 포함되지 않습니다(`.gitignore` + `.nojekyll`).
