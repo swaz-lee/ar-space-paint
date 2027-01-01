@@ -62,7 +62,7 @@ export class SetupWizardUI {
     this.controller = controller || null;
     this.onPreview = onPreview;
     this.group = document.getElementById("group-setup");
-    this.drawerBody = document.getElementById("drawer-body");
+    this.toolDrawer = document.getElementById("tool-drawer");
     this.stepsEl = document.getElementById("setup-steps");
     this.stepTitle = document.getElementById("setup-step-title");
     this.panels = [1, 2, 3, 4, 5].map((n) => document.getElementById(`setup-panel-${n}`));
@@ -302,8 +302,8 @@ export class SetupWizardUI {
     this.wizard.step = next;
     this._saveState();
     this._render();
-    // 단계를 바꾸면 도구함 스크롤을 맨 위로 — 새 단계의 제목·안내가 가려지지 않게
-    if (this.drawerBody) this.drawerBody.scrollTop = 0;
+    // 단계를 바꾸면 도구함 스크롤을 맨 위로 — 새 단계의 제목·안내가 가려지지 않게(실제 스크롤 주체는 .tool-drawer)
+    if (this.toolDrawer) this.toolDrawer.scrollTop = 0;
     if (this.controller) this.syncState(this.controller.getStateSnapshot());
   }
 

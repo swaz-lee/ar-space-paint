@@ -458,7 +458,6 @@ export class HudController {
 
     // ===== 0.23.0 도구함(도크) + 꾹 누르기 + 3D 모델 + 기즈모 + 파일럿 =====
     this.toolDrawer = document.getElementById("tool-drawer");
-    this.drawerBody = document.getElementById("drawer-body");
     this.drawerTitle = document.getElementById("drawer-title");
     this.btnDrawerClose = document.getElementById("btn-drawer-close");
     this._drawerEnabled = Boolean(this.toolDrawer);
@@ -1285,8 +1284,8 @@ export class HudController {
     if (this.drawerTitle) {
       this.drawerTitle.textContent = HudController.DRAWER_TITLES[target] || "도구";
     }
-    // 0.45.0 — 패널을 새로 열 때 이전 패널의 스크롤 위치가 남아 첫 줄이 가려지지 않게 맨 위로 돌린다
-    if (this.drawerBody) this.drawerBody.scrollTop = 0;
+    // 0.45.0 — 패널을 새로 열 때 이전 패널의 스크롤 위치가 남아 첫 줄이 가려지지 않게 맨 위로 돌린다(실제 스크롤 주체는 .tool-drawer)
+    if (this.toolDrawer) this.toolDrawer.scrollTop = 0;
     return true;
   }
 
@@ -1637,7 +1636,7 @@ export class HudController {
     const changed = this._editMode !== editMode;
     this._editMode = editMode;
     this._applyPanelVisibility();
-    if (changed && this.drawerBody) this.drawerBody.scrollTop = 0;
+    if (changed && this.toolDrawer) this.toolDrawer.scrollTop = 0;
   }
 
   /** 장면 탭 상태줄 — 저장 시각·개수·경고(용량 초과 등)를 한 줄로 */
